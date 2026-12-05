@@ -2,7 +2,7 @@
 
 Date: 2026-12-05.
 
-Nine increments were verified, each on a fresh PostgreSQL 18.7 server:
+Ten increments were verified, each on a fresh PostgreSQL 18.7 server:
 
 1. **First run:** commit `e365ea4` plus the fixes and the native engine described below. These were committed afterwards as `766ad05`.
 2. **Second increment:** `766ad05` plus migration 0008 (restore from a backup), the unsafe variants and the test-harness changes. These were committed as `3de9e85`.
@@ -13,21 +13,22 @@ Nine increments were verified, each on a fresh PostgreSQL 18.7 server:
 7. **Seventh increment (settlement destinations):** `ef67898` plus migration 0011 (settlement destinations allowlisted by two people), its tests and unsafe variants U25–U28, committed as `4f6848b`.
 8. **Eighth increment (staff identities):** `84441b7` plus migration 0012 (merchant-facing logins read no login and no person), its tests and unsafe variants U29–U30, committed as `2f85a18`.
 9. **Ninth increment (resume and unfreeze):** `b8454c1` plus migration 0013 (a paused tenant resumes, and a frozen perimeter opens, only on two people's approval), its tests and unsafe variants U31–U41, committed as `0d902db`.
+10. **Tenth increment (count cash once):** `ea2272d` plus migration 0014 (a funding perimeter says what its account reference identifies, and one external account is one perimeter), its tests, an abstract model of a shared funding pool and unsafe variants U42–U44, committed as `25ae170`.
 
-The first three trees were uncommitted at the time of their runs. The fourth to ninth were committed before they ran, and their local `summary.json` names `111ff34`, `2a62200`, `d0f15cc`, `4f6848b`, `2f85a18` and `0d902db`, each with a clean tree. Since 2026-12-05 the repository has a private GitHub remote.
+The first three trees were uncommitted at the time of their runs. The fourth to tenth were committed before they ran, and their local `summary.json` names `111ff34`, `2a62200`, `d0f15cc`, `4f6848b`, `2f85a18`, `0d902db` and `25ae170`, each with a clean tree. Since 2026-12-05 the repository has a private GitHub remote.
 
 ## Verdict
 
-**Executable evidence: PASSED.** The full verification of the ninth increment passed on a fresh PostgreSQL 18.7 server with local binaries on macOS arm64. It covered:
+**Executable evidence: PASSED.** The full verification of the tenth increment passed on a fresh PostgreSQL 18.7 server with local binaries on macOS arm64. It covered:
 
 - typecheck;
-- 14 unit tests;
-- bootstrap and migrations 0001–0013;
-- all 94 PostgreSQL acceptance tests;
-- 41 deliberately unsafe kernel variants, each with its expected outcome: 40 killed, 1 held ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md));
+- 16 unit tests;
+- bootstrap and migrations 0001–0014;
+- all 97 PostgreSQL acceptance tests;
+- 44 deliberately unsafe kernel variants, each with its expected outcome: 42 killed, 2 held ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md));
 - the leak scan of its redacted logs and evidence: 7 files, no finding, and the canary came out redacted in all four places it was planted.
 
-The fourth to eighth increments (68, 75, 81, 87 and 89 tests) also passed with the Docker container in CI on Linux x64. CI runs the ninth increment on its pull request with the Docker engine; that run had not finished when this report was written.
+The fourth to ninth increments (68, 75, 81, 87, 89 and 94 tests) also passed with the Docker container in CI on Linux x64. CI runs the tenth increment on its pull request with the Docker engine; that run had not finished when this report was written.
 
 In the first run, after the fixes, five consecutive full runs passed 63/63.
 
@@ -60,13 +61,13 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | Check | Command | Status | Detail |
 |---|---|---|---|
 | Typecheck | `npm run typecheck` | **PASS** | `tsc --noEmit` exit 0 |
-| Unit tests | `npm run test:unit` | **PASS 14/14** | Money parsing and formatting; statement building refuses injected parameter names; redaction, including a scan of the repository; SCRAM verifiers against the RFC 7677 example. Outside `verify` the canary test is skipped. |
-| Bootstrap + migrations 0001–0013 | `npm run db:up` | **PASS** | Applied on a fresh server as `vr_migrator`. The catalog checks in 0007 and 0012 passed. |
-| PostgreSQL acceptance tests | `npm run test:pg` | **PASS 94/94** | 19 files, about 29 s. Outside `verify` the canary test is skipped. |
-| Unsafe variants | `npm run unsafe` | **PASS: 41/41 as expected** | 40 killed, 1 held, about 50 s. Each variant runs in its own disposable copy of the database. |
+| Unit tests | `npm run test:unit` | **PASS 16/16** | Money parsing and formatting; statement building refuses injected parameter names; redaction, including a scan of the repository; SCRAM verifiers against the RFC 7677 example; an abstract model of a funding pool shared by several merchants. Outside `verify` the canary test is skipped. |
+| Bootstrap + migrations 0001–0014 | `npm run db:up` | **PASS** | Applied on a fresh server as `vr_migrator`. The catalog checks in 0007 and 0012 passed. |
+| PostgreSQL acceptance tests | `npm run test:pg` | **PASS 97/97** | 20 files, about 31 s. Outside `verify` the canary test is skipped. |
+| Unsafe variants | `npm run unsafe` | **PASS: 44/44 as expected** | 42 killed, 2 held, about 54 s. Each variant runs in its own disposable copy of the database. |
 | Leak scan | part of `npm run verify` | **PASS: 0 findings** | 7 files: `summary.json`, `verify.log`, both JUnit reports, `postgres-server.log`, `unsafe-variants.json` and `docs/UNSAFE-VARIANTS.md`. The canary came out redacted in `verify.log`, both JUnit reports and `postgres-server.log`. |
-| Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T22:29:26Z for commit `0d902db`, clean tree: unit 14/0/0, postgres 94/0/0 (tests/failures/skipped), 41 unsafe variants as expected, redaction 0 findings. The database was removed afterwards. Earlier increments: 2026-12-05T07:47:37Z (unit 4/0/0, postgres 63/0/0), 2026-12-05T08:55:10Z (unit 4/0/0, postgres 65/0/0, 18 variants), 2026-12-05T09:46:38Z (unit 14/0/0, postgres 68/0/0, 18 variants, 0 findings), 2026-12-05T10:17:35Z (commit `111ff34`, clean tree: unit 14/0/0, postgres 68/0/0, 18 variants, 0 findings), 2026-12-05T10:57:47Z (commit `2a62200`, clean tree: unit 14/0/0, postgres 75/0/0, 21 variants, 0 findings), 2026-12-05T11:29:03Z (commit `d0f15cc`, clean tree: unit 14/0/0, postgres 81/0/0, 24 variants, 0 findings), 2026-12-05T12:35:39Z (commit `4f6848b`, clean tree: unit 14/0/0, postgres 87/0/0, 28 variants, 0 findings) and 2026-12-05T21:18:55Z (commit `2f85a18`, clean tree: unit 14/0/0, postgres 89/0/0, 30 variants, 0 findings). |
-| Full verification in CI | `npm run verify` in `.github/workflows/verify.yml` (Docker engine) | **PASSED** (fourth to eighth increments) | Eighth increment: GitHub Actions on Linux x64, finished 2026-12-05T21:25:52Z: unit 14/0/0, postgres 89/0/0, 30 unsafe variants as expected, redaction 0 findings. Seventh increment: GitHub Actions on Linux x64, finished 2026-12-05T12:41:26Z: unit 14/0/0, postgres 87/0/0, 28 unsafe variants as expected, redaction 0 findings. Sixth increment, finished 2026-12-05T11:32:51Z: unit 14/0/0, postgres 81/0/0, 24 unsafe variants as expected, redaction 0 findings. Fifth increment, finished 2026-12-05T11:06:51Z: unit 14/0/0, postgres 75/0/0, 21 unsafe variants as expected, redaction 0 findings. Fourth increment, finished 2026-12-05T10:19:51Z: unit 14/0/0, postgres 68/0/0, 18 unsafe variants as expected, redaction 0 findings. The container was removed afterwards. The run on `main` after the merge, finished 2026-12-05T10:22:44Z, gave the same results. See "CI run" below. |
+| Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T22:58:43Z for commit `25ae170`, clean tree: unit 16/0/0, postgres 97/0/0 (tests/failures/skipped), 44 unsafe variants as expected, redaction 0 findings. The database was removed afterwards. Earlier increments: 2026-12-05T07:47:37Z (unit 4/0/0, postgres 63/0/0), 2026-12-05T08:55:10Z (unit 4/0/0, postgres 65/0/0, 18 variants), 2026-12-05T09:46:38Z (unit 14/0/0, postgres 68/0/0, 18 variants, 0 findings), 2026-12-05T10:17:35Z (commit `111ff34`, clean tree: unit 14/0/0, postgres 68/0/0, 18 variants, 0 findings), 2026-12-05T10:57:47Z (commit `2a62200`, clean tree: unit 14/0/0, postgres 75/0/0, 21 variants, 0 findings), 2026-12-05T11:29:03Z (commit `d0f15cc`, clean tree: unit 14/0/0, postgres 81/0/0, 24 variants, 0 findings), 2026-12-05T12:35:39Z (commit `4f6848b`, clean tree: unit 14/0/0, postgres 87/0/0, 28 variants, 0 findings), 2026-12-05T21:18:55Z (commit `2f85a18`, clean tree: unit 14/0/0, postgres 89/0/0, 30 variants, 0 findings) and 2026-12-05T22:29:26Z (commit `0d902db`, clean tree: unit 14/0/0, postgres 94/0/0, 41 variants, 0 findings). |
+| Full verification in CI | `npm run verify` in `.github/workflows/verify.yml` (Docker engine) | **PASSED** (fourth to ninth increments) | Ninth increment: GitHub Actions on Linux x64, finished 2026-12-05T22:37:58Z: unit 14/0/0, postgres 94/0/0, 41 unsafe variants as expected, redaction 0 findings. Eighth increment, finished 2026-12-05T21:25:52Z: unit 14/0/0, postgres 89/0/0, 30 unsafe variants as expected, redaction 0 findings. Seventh increment: GitHub Actions on Linux x64, finished 2026-12-05T12:41:26Z: unit 14/0/0, postgres 87/0/0, 28 unsafe variants as expected, redaction 0 findings. Sixth increment, finished 2026-12-05T11:32:51Z: unit 14/0/0, postgres 81/0/0, 24 unsafe variants as expected, redaction 0 findings. Fifth increment, finished 2026-12-05T11:06:51Z: unit 14/0/0, postgres 75/0/0, 21 unsafe variants as expected, redaction 0 findings. Fourth increment, finished 2026-12-05T10:19:51Z: unit 14/0/0, postgres 68/0/0, 18 unsafe variants as expected, redaction 0 findings. The container was removed afterwards. The run on `main` after the merge, finished 2026-12-05T10:22:44Z, gave the same results. See "CI run" below. |
 
 ### Run history
 
@@ -120,6 +121,13 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | Ninth increment: `npm run unsafe` | the development server | 41 variants as expected. U40 was written for the part of the race test where an approval must wait for a recovery being declared. Its probe fails earlier, in the part where a recovery is declared during a resume: without the lock, that recovery does not wait either (see "Resume and unfreeze"). |
 | Ninth increment: `npm run unsafe -- --write-doc`, twice | fresh, each time | All as expected. In the first document U36 and U39 were killed at an earlier assertion than their guard's: an older approval was refused as stale (VR412), so the counterexample did not show the weakened command succeeding. The assertions about the deficit and the open recovery now come first. In the second document both counterexamples show the weakened command succeeding. Of the earlier counterexamples only two changed: U15 now edits `approve_resume`, whose result also names the recorded change, and U29 also finds the operations person and login that proposed a resume, as the identities test now resumes the tenant. Committed with the code. |
 | Ninth increment: `verify` | fresh | PASSED on commit `0d902db` with a clean tree: 94/94, 14 unit tests, 41 variants as expected, 0 findings; server and RAM disk removed |
+| Ninth increment: CI, Docker engine | fresh container | PASSED on the pull request: 94/94, 14 unit tests, 41 variants as expected, 0 findings; container removed |
+| Tenth increment: pool model (unit) | none | The first run failed in the safe model (D18). After the fix, 200 seeded runs passed, then 3,000, and the unsafe model produced its counterexample in both. |
+| Tenth increment: `backing` and `registry` tests | the development server | 10/10 at their first run |
+| Tenth increment: `npm run unsafe` | the development server | 44 variants as expected at their first run. U42 and U44 were killed because the weakened command succeeded; U43 was held by the table constraint. |
+| Tenth increment: `test:unit` and `test:pg` | none (unit tests); the development server (PostgreSQL tests) | 16 unit tests: 15 passed; 97 tests: 96 passed. In each, the canary test was skipped, as it is outside `verify`. |
+| Tenth increment: `npm run unsafe -- --write-doc` | fresh | All as expected. The document only gained U42–U44; every earlier counterexample came out unchanged. Committed with the code. |
+| Tenth increment: `verify` | fresh | PASSED on commit `25ae170` with a clean tree: 97/97, 16 unit tests, 44 variants as expected, 0 findings; server and RAM disk removed |
 
 ### CI run
 
@@ -138,6 +146,7 @@ The first execution of the Docker engine, in GitHub Actions.
 | Sixth increment | [47514796912](https://github.com/Gatsby01k/volumerail-core/actions/runs/47514796912), attempt 1: event `pull_request` for the corrections, 2026-12-05 11:30–11:33 UTC. Merge commit `d0e6b9c` (`962bf1d` into `ad64ff3`), the same tree as `962bf1d`. Same runner image, Node and image digest: postgres 81/0/0 in 51 s, 24 variants as expected (23 killed, 1 held) in 63 s, 0 findings, container removed. Artifact `evidence`: 43,867 bytes, SHA-256 `321968c143f338c88eb391a5a91253ee4de62caaed07c78a34c436e65bddb897`. The run on `main` after its merge was not checked. |
 | Seventh increment | [47520790851](https://github.com/Gatsby01k/volumerail-core/actions/runs/47520790851), attempt 1: event `pull_request` for the settlement destinations, 2026-12-05 12:39–12:41 UTC. Merge commit `aa4c048` (`ab44ca1` into `ef67898`), the same tree as `ab44ca1`. Same runner image and Node, and the same pinned image digest: postgres 87/0/0 in 48 s, 28 variants as expected (27 killed, 1 held) in 60 s, 0 findings, container removed. Artifact `evidence`: 47,962 bytes, SHA-256 `b211872cb07e13273630adf4bdd481858eaa0570681c32cd0cbd0f96bc1eae12`. The run on `main` after its merge was not checked. |
 | Eighth increment | [47570936776](https://github.com/Gatsby01k/volumerail-core/actions/runs/47570936776), attempt 1: event `pull_request` for the staff identities, 2026-12-05 21:23–21:26 UTC. Merge commit `6556e6d` (`3214cfe` into `84441b7`), the same tree as `3214cfe`. Same runner image and Node, and the same pinned image digest: postgres 89/0/0 in 42 s, 30 variants as expected (29 killed, 1 held) in 54 s, 0 findings, container removed. Artifact `evidence`: 49,219 bytes, SHA-256 `46c3583a02508e71f796ac6c13c84fb39f67e162d7ac4e14843cf2b0bcc51354`. The run on `main` after its merge was not checked. |
+| Ninth increment | [47577726248](https://github.com/Gatsby01k/volumerail-core/actions/runs/47577726248), attempt 1: event `pull_request` for resume and unfreeze, 2026-12-05 22:35–22:38 UTC. Merge commit `0d7170e` (`b3662d6` into `b8454c1`), the same tree as `b3662d6`. Same runner image and Node, and the same pinned image digest: postgres 94/0/0 in 52 s, 41 variants as expected (40 killed, 1 held) in 81 s, 0 findings, container removed. Artifact `evidence`: 56,189 bytes, SHA-256 `88ebc7906852ff0558b4190776947710404aa1ae43bc8521dea7ef5060c266e6`. The run on `main` after its merge was not checked. |
 | Run on `main` | [47508941147](https://github.com/Gatsby01k/volumerail-core/actions/runs/47508941147): event `push` of merge commit `a58a3eb`, which has the same tree, 2026-12-05 10:21–10:23 UTC. Same runner image, PostgreSQL 18.7 and results: postgres 68/0/0 in 22 s, 18 variants as expected in 32 s, 0 findings, container removed. Artifact `evidence`: 37,776 bytes, SHA-256 `2ad82138b5abd7bfc45577227cb7655757ebf765ed4c12e0ba3d9fc8db430564`. |
 
 ### PostgreSQL acceptance tests (all PASS)
@@ -162,6 +171,7 @@ The first execution of the Docker engine, in GitHub Actions.
 | `destinations.test.ts` | 6 | A new settlement destination is allowlisted by a finance maker and a different person, and settlement names it; an approval covers the exact destination, so a mutated proposal, an expired one and malformed input are refused; a change needs its own approval, and a stale approval or a superseded destination is refused; one operations person revokes at once, also while paused, and only two people restore settlement; destinations are tenant-scoped; a revocation waits for a settlement in flight, and concurrent approvals create each version once |
 | `identities.test.ts` | 2 | A merchant login is refused every identity column of the kernel, found from the catalog, and reads every other column; for an approval proposal and a destination version the values equal the superuser's. Staff and service logins read whole rows. After approvals, a correction, a payout, a settlement, a revocation and a resume, a search of everything a merchant login can read finds no login, person or person reference of the tenant, while the same search by a finance login finds every identity the rows record. |
 | `resume.test.ts` | 5 | A paused tenant resumes, and a frozen perimeter opens, only when operations proposes and a different person in finance approves the exact proposal before expiry, once; the approval covers the control state and exposure as proposed, so a pause since, a new incident, a recovery or an edited proposal refuses it; a deficit or a recovery gap keeps a perimeter frozen; nothing resumes or opens while a recovery is open; an approval and a recovery declared at the same time cannot miss each other |
+| `backing.test.ts` | 3 | A perimeter says what its account reference identifies, with evidence, and only a direct enforceable claim is accepted, by the command and by the table; one external account is one perimeter however its reference is written, and a perimeter has one book; a reservation is limited by the accessible backing as well as the entitlement, and a disputed debit lowers the backing, not the claim |
 | `redaction.test.ts` | 3 | Logins are created from SCRAM verifiers, and the server stores exactly the verifier; the server logs no statement text or parameters, in UTC; the canary reaches the server log through an error message |
 
 ## Defects found and fixed
@@ -239,6 +249,14 @@ No defect was found. Two existing tests changed because the kernel's behaviour c
 - **`ledger.test.ts`** moved a frozen book back to OPEN as a superuser and expected the state guard to refuse it. FROZEN → OPEN is now a transition, which `approve_unfreeze` makes, so the guard allows it; the test now tries a state outside the machine (VR412). The guard checks transitions, not who makes them: a superuser who writes the book row directly can now unfreeze it without an approval, which the guard refused before 0013. A superuser can also bypass the guards altogether, as the destination tests do on purpose.
 - **`payout.test.ts`** pauses a paused tenant. That pause now moves the control version and is recorded as an event, so the expected control version after the resume is 4 and the outbox has a second `tenant.paused`.
 
+### Tenth increment
+
+The new abstract pool model failed at its first run. No kernel defect was found: the `backing` and `registry` tests passed at their first run, then the full suite, and U42–U44 behaved as declared.
+
+| # | Where | Defect | Effect before the fix | Fix | Found by |
+|---|---|---|---|---|---|
+| D18 | `tests/unit/pool-model.test.ts` (test defect) | When a hold was executed, the pool's cash fell, but the restricted amount stayed as it was | False failure of the safe model: "the restriction (272) is outside the pool" (seed 20261221, step 60) | After an execution, a restriction is capped at the cash left | The first run of the model |
+
 ### Migration checksums
 
 The migrator pins these SHA-256 checksums in `vr_meta.schema_migrations` on first apply. The fixes changed 0001, 0002 and 0004 before any persistent database applied them.
@@ -258,8 +276,9 @@ The migrator pins these SHA-256 checksums in `vr_meta.schema_migrations` on firs
 | 0011_settlement_destinations | `466985e476162a54554f9015dd8578004cf7ff65fcc8b685c240c0f98eef4f80` |
 | 0012_staff_identity_visibility | `22750f3df3113432a32dd2a3f0f4a085a276e91c5a4d306cfbf34c57db69c9d8` |
 | 0013_two_person_resume | `3f464cdfbf445e8f08ef2b4665eb0e785a8fcb7740f31bb6da31eb25e2355475` |
+| 0014_count_cash_once | `fa64a0a5ea468cd57e9a98f701940bc0a7af359b3952714175df3e1a46e1e3a4` |
 
-The second increment added 0008 and left 0001–0007 unchanged. The fifth added 0009 and left 0001–0008 unchanged. The sixth added 0010 and left 0001–0009 unchanged. The seventh added 0011 and left 0001–0010 unchanged. The eighth added 0012 and left 0001–0011 unchanged. The ninth added 0013 and left 0001–0012 unchanged.
+The second increment added 0008 and left 0001–0007 unchanged. The fifth added 0009 and left 0001–0008 unchanged. The sixth added 0010 and left 0001–0009 unchanged. The seventh added 0011 and left 0001–0010 unchanged. The eighth added 0012 and left 0001–0011 unchanged. The ninth added 0013 and left 0001–0012 unchanged. The tenth added 0014 and left 0001–0013 unchanged.
 
 ## Unsafe variants
 
@@ -274,12 +293,13 @@ The second increment added 0008 and left 0001–0007 unchanged. The fifth added 
   - KILLED: a probe failed, and its normalised failure is retained as the counterexample. Ids, hashes and times are replaced by placeholders. Two runs with `--write-doc`, each on a fresh server, produced identical documents (D15).
   - HELD: every probe passed, and the variant names the second control that kept the property.
   - The run fails if any variant's outcome differs from its declared expectation.
-- **Result:** 40 killed and 1 held, each as expected. U12 removes the floor check in `vr.post_journal`. The balance-row trigger `vr.check_balance_row` still refuses a negative protected balance, so the variant is held. U11 removes both checks and is killed.
+- **Result:** 42 killed and 2 held, each as expected. U12 removes the floor check in `vr.post_journal`. The balance-row trigger `vr.check_balance_row` still refuses a negative protected balance, so the variant is held. U11 removes both checks and is killed.
 - **The registry (U19–U21).** U19 removes the fund holder's role check from the execution gate. Its probe tries `commit_dispatch` first, which only the gate protects; `accept_payout` would also meet the role binding of the new instruction. U20 removes the party lock that makes a role change wait for the commands in flight. U21 opens the merchant account visibility policy.
 - **The corrections (U22–U24).** U22 lets the maker approve their own correction. U23 lets unverified evidence correct a prefund, and U24 a statement line about another movement. Each is killed because the weakened command succeeds.
 - **The settlement destinations (U25–U28).** U25 lets the maker approve their own destination. U26 applies a stale approval on top of a newer destination, as the next version. U27 settles to a superseded version. U28 trusts the stored digest of a proposal edited behind the kernel's back (RT-D02). Each is killed because the weakened command succeeds.
 - **Staff identities (U29–U30).** U29 gives merchant logins whole approval rows again, and the search of everything they read finds the maker's and the checker's logins and persons. U30 gives them whole journal rows, and the search finds the logins of every purpose that recorded a journal.
 - **Resume and unfreeze (U31–U41).** U31 and U35 let the proposer approve their own resume or unfreeze. U32 makes a pause while paused change nothing, so an earlier resume proposal stays valid. U33 and U38 drop the check that the exposure is still the one proposed, and U34 trusts the stored digest of a proposal edited behind the kernel's back. U36 and U37 let two people unfreeze a perimeter with a deficit or with a gap that a recovery found. U39 unfreezes while the receipt inventory is open. U40 and U41 read the authority epoch instead of locking it. U15, which lets a tenant resume during a recovery, now edits `approve_resume`, as `prov_resume_tenant` is gone.
+- **Count cash once (U42–U44).** U42 compares account references as written, so a respelled reference counts the same processor account again; it mirrors the foundation's copied-backing counterexample. U43 removes the command's refusal of a virtual allocation or cash; the table constraint `funding_perimeter_entry_profile` still refuses the row and the command reports the same refusal, so the variant is held. U44 gives the available processor claim (P100) of new books no floor, so a reservation checks the entitlement but not the accessible backing.
 - **Relation to the foundation:** its TLA+/TLC unsafe models were not available. U03, U04 and U11 reproduce their unsafe release and overspend behaviour on the SQL kernel. The abstract model test is a probe for U04 and U11 and catches both.
 - `verify` runs the variants after the PostgreSQL tests pass. `npm run unsafe -- --write-doc` regenerates the document.
 
@@ -444,6 +464,27 @@ U31–U41 show that the tests notice each of these guards removed. Without the e
 - **Delivered alerts.** The outbox records `approval.proposed`, `tenant.paused`, `tenant.resumed` and `book.unfrozen`; nothing publishes them.
 - **Trustworthy human authentication.** Persons are bound to database logins as fixtures.
 
+## Count cash once
+
+`tests/postgres/backing.test.ts`, `tests/unit/pool-model.test.ts` and migration 0014 apply the foundation's ADR §2, "Count cash once; limit entitlements and shared backing together", to the entry profile. Its rule: "A provider account reference must specify whether it identifies physical cash, a legally enforceable claim or a virtual allocation. A mirrored memorandum book does not create another external cash asset." Before 0014 a perimeter kept a free-text processor account reference, unique only as written, and nothing said what it identified.
+
+**What the tests show:**
+
+- **The reference says what it identifies.** A perimeter needs a backing kind and evidence for it, and only `ENFORCEABLE_CLAIM` is accepted. A `VIRTUAL_ALLOCATION` or `PHYSICAL_CASH` is refused by the command (VR422) and, written directly by a superuser, by the table constraint (23514). So are an unknown kind, missing evidence, and a reference that is not printable ASCII or has fewer than three letters or digits.
+- **One external account, one perimeter.** Another merchant's perimeter for the same processor account is refused (VR409) under six spellings of its reference: as written, in upper case, with a space, with an underscore, with dots, and with a separator between every character. The same reference at another processor, or for another asset, is another account. A second book on a perimeter is refused (VR409).
+- **The backing limits reservations as well as the claim.** After a debit of 50 that nobody can attribute, and two people's unfreeze, the merchant is owed 1,000 (M200), 950 is accessible (P100) and 50 is disputed (X900). A reservation of 951, or of 900 with a fee cap of 51, is refused (VR402 on P100). 950 is reserved, and then not even 1 more, while the claim of 50 remains.
+- **The pooled rule, as a model.** An abstract model of one pool shared by three merchants runs 200 seeded sequences of 60 steps. Throughout, the claims equal the pool's cash, no merchant holds more than its claim, the holds never exceed the cash, and no new reservation brings the holds beyond the accessible cash. The foundation's example holds: with claims of 70 and 70 on a pool of 140, of which 40 is restricted, B can reserve 30 after A's 70, not 31, and is still owed 70. With per-merchant checks against a copied backing, the same model lets B reserve all 70: 140 held against 100 accessible.
+
+U42 and U44 show that the tests notice references compared as written and an accessible backing without a floor. U43 removes the command's check and is held by the table constraint.
+
+**What it does not show:**
+
+- **Pools shared by several merchants, in SQL.** The foundation keeps them as a future profile: "Single-book proof serialization remains the selected entry subset; custody/shared-pool access requires its own accepted profile." P0 refuses them, and the pooled rule is only modelled. The model is not a ledger, and the foundation's lock order through funding pools is not exercised.
+- **That the evidence is true.** The kernel requires a claim evidence reference of the right form, not its content. Whether a processor account is a direct enforceable claim is a contract question (RFI02).
+- **Every way to name one account twice.** The key ignores case and separators. Two references that differ otherwise, such as an alias the processor gives the same account, would still be two perimeters.
+- **Provider balance snapshots.** The backing changes only through recognised movements. P0 reads no balance snapshot, so the foundation's rule on observation watermarks has nothing to apply to yet.
+- **A merchant view of the backing.** No read model shows the claim beside the accessible backing.
+
 ## Redaction of logs and evidence
 
 This closes the P0 security item "redacted logs/evidence". The foundation also asks for "no secret in support logs".
@@ -535,7 +576,7 @@ Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON
 
 - **Independent review.** A qualified reviewer must review the journal and ownership fixtures (`contracts/*.json`, the ledger tests). The foundation requires this for acceptance.
 - **Independent test oracle.** The tests and the kernel were written by the same author. Passing tests show that the kernel does what the tests expect, not that the expectations match the foundation.
-- **Other platforms.** The native engine ran on macOS arm64, and the Docker engine on Linux x64 in CI (the fourth to eighth increments; the ninth runs on its pull request). Docker on macOS and Linux arm64 were not run.
+- **Other platforms.** The native engine ran on macOS arm64, and the Docker engine on Linux x64 in CI (the fourth to ninth increments; the tenth runs on its pull request). Docker on macOS and Linux arm64 were not run.
 - **Invariant and failure traceability.** INV01–INV30 and the F-scenarios cannot be traced by number. Their texts (`data/registers.json`, `data/failure-matrix.json`) were not available. See [TRACEABILITY.md](TRACEABILITY.md).
 - **Comparison with the foundation's reference artifacts.** These were not available:
   - reference SQL;
@@ -544,12 +585,12 @@ Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON
   - `reference/native_acceptance.py`.
 
   The contracts in `contracts/` were derived from the Markdown foundation only.
-- **Coverage beyond the chosen unsafe variants.** The 41 variants were written by the kernel's author. A killed variant shows that the tests notice that particular weakening, not that they would notice every weakening. The foundation's own TLA+/TLC unsafe models were not run.
+- **Coverage beyond the chosen unsafe variants.** The 44 variants were written by the kernel's author. A killed variant shows that the tests notice that particular weakening, not that they would notice every weakening. The foundation's own TLA+/TLC unsafe models were not run.
 - **Model coverage.** The model covers prefunds, payouts, cancellation, fees, settlement, discharge and freezes. It does not cover collections, refunds, exceptions, recovery, party roles, corrections, changes of the settlement destination (its settlements use one approved destination), resume or unfreeze; dedicated tests cover those.
 - **Performance.** The concurrency tests prove exactness under contention (up to 40 concurrent commands), not throughput or latency. No load test was run.
 - **Scope limits of this kernel:**
   - more than one execution attempt per order (fixed to generation 1);
-  - shared funding pools across merchants (one perimeter and one servicing book per merchant tenant);
+  - funding pools shared by several merchants and an entity-wide custody book: future profiles the foundation keeps disabled (0014 refuses them, and the pooled rule is only modelled);
   - unfreezing a perimeter with a deficit or a gap that a recovery found (loss allocation and approved reconstruction are not built);
   - approval for pausing or freezing, and resuming every tenant after a recovery in one decision;
   - corrections other than reversal of an unpaid fee invoice and a prefund amount from the processor's statement: paid-invoice credit notes, loss allocations, external payment reversals, other servicing recognitions, and a correction larger than the available entitlement;

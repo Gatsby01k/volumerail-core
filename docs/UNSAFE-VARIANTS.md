@@ -197,16 +197,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
   [
-+   '<uuid>',
-+   '<uuid>',
-+   '<uuid>',
-+   '<uuid>',
-+   '<uuid>',
-+   '<uuid>',
-+   '<uuid>',
-+   '<uuid>',
     '<uuid>',
 +   '<uuid>'
+  ]
 ```
 
 ## U11 — Protected balances may go negative (both floor checks removed)

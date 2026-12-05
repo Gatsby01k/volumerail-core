@@ -2,25 +2,28 @@
 
 Date: 2026-12-05.
 
-Four increments were verified, each on a fresh PostgreSQL 18.7 server:
+Five increments were verified, each on a fresh PostgreSQL 18.7 server:
 
 1. **First run:** commit `e365ea4` plus the fixes and the native engine described below. These were committed afterwards as `766ad05`.
 2. **Second increment:** `766ad05` plus migration 0008 (restore from a backup), the unsafe variants and the test-harness changes. These were committed as `3de9e85`.
 3. **Third increment:** `3de9e85` plus redaction of logs and evidence, SCRAM verifiers for role passwords and the hardened server logging. These were committed as `d9acf4e`.
 4. **Fourth increment (CI):** `d9acf4e` plus the GitHub Actions workflow, the image pinned by digest and the provenance in `summary.json`, committed as `111ff34`. It ran with both engines: local binaries on macOS, and Docker on Linux in CI.
+5. **Fifth increment (registry):** `f8813f5` plus migration 0009 (the party/account registry of ADR11), its tests and unsafe variants U19–U21, committed as `2a62200`.
 
-The first three trees were uncommitted at the time of their runs. The fourth was committed before it ran, and the local `summary.json` names `111ff34` with a clean tree. Since 2026-12-05 the repository has a private GitHub remote.
+The first three trees were uncommitted at the time of their runs. The fourth and fifth were committed before they ran, and their local `summary.json` names `111ff34` and `2a62200`, each with a clean tree. Since 2026-12-05 the repository has a private GitHub remote.
 
 ## Verdict
 
-**Executable evidence: PASSED.** The full verification of the fourth increment passed with both engines, each on a fresh PostgreSQL 18.7 server: local binaries on macOS arm64, and the Docker container in CI on Linux x64. Each run covered:
+**Executable evidence: PASSED.** The full verification of the fifth increment passed on a fresh PostgreSQL 18.7 server with local binaries on macOS arm64. It covered:
 
 - typecheck;
 - 14 unit tests;
-- bootstrap and migrations 0001–0008;
-- all 68 PostgreSQL acceptance tests;
-- 18 deliberately unsafe kernel variants, each with its expected outcome: 17 killed, 1 held ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md));
+- bootstrap and migrations 0001–0009;
+- all 75 PostgreSQL acceptance tests;
+- 21 deliberately unsafe kernel variants, each with its expected outcome: 20 killed, 1 held ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md));
 - the leak scan of its redacted logs and evidence: 7 files, no finding, and the canary came out redacted in all four places it was planted.
+
+The fourth increment (0001–0008, 68 tests, 18 variants) passed the same way with both engines: local binaries, and the Docker container in CI on Linux x64. CI runs the fifth increment on its pull request with the Docker engine; that run had not finished when this report was written.
 
 In the first run, after the fixes, five consecutive full runs passed 63/63.
 
@@ -54,12 +57,12 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 |---|---|---|---|
 | Typecheck | `npm run typecheck` | **PASS** | `tsc --noEmit` exit 0 |
 | Unit tests | `npm run test:unit` | **PASS 14/14** | Money parsing and formatting; statement building refuses injected parameter names; redaction, including a scan of the repository; SCRAM verifiers against the RFC 7677 example. Outside `verify` the canary test is skipped. |
-| Bootstrap + migrations 0001–0008 | `npm run db:up` | **PASS** | Applied on a fresh server as `vr_migrator`. The catalog checks in 0007 passed. |
-| PostgreSQL acceptance tests | `npm run test:pg` | **PASS 68/68** | 14 files, about 15 s. Outside `verify` the canary test is skipped. |
-| Unsafe variants | `npm run unsafe` | **PASS: 18/18 as expected** | 17 killed, 1 held, about 24 s. Each variant runs in its own disposable copy of the database. |
+| Bootstrap + migrations 0001–0009 | `npm run db:up` | **PASS** | Applied on a fresh server as `vr_migrator`. The catalog checks in 0007 passed. |
+| PostgreSQL acceptance tests | `npm run test:pg` | **PASS 75/75** | 15 files, about 20 s. Outside `verify` the canary test is skipped. |
+| Unsafe variants | `npm run unsafe` | **PASS: 21/21 as expected** | 20 killed, 1 held, about 30 s. Each variant runs in its own disposable copy of the database. |
 | Leak scan | part of `npm run verify` | **PASS: 0 findings** | 7 files: `summary.json`, `verify.log`, both JUnit reports, `postgres-server.log`, `unsafe-variants.json` and `docs/UNSAFE-VARIANTS.md`. The canary came out redacted in `verify.log`, both JUnit reports and `postgres-server.log`. |
-| Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T10:17:35Z for commit `111ff34`, clean tree: unit 14/0/0, postgres 68/0/0 (tests/failures/skipped), 18 unsafe variants as expected, redaction 0 findings. The database was removed afterwards. Earlier increments: 2026-12-05T07:47:37Z (unit 4/0/0, postgres 63/0/0), 2026-12-05T08:55:10Z (unit 4/0/0, postgres 65/0/0, 18 variants) and 2026-12-05T09:46:38Z (unit 14/0/0, postgres 68/0/0, 18 variants, 0 findings). |
-| Full verification in CI | `npm run verify` in `.github/workflows/verify.yml` (Docker engine) | **PASSED** | GitHub Actions on Linux x64, finished 2026-12-05T10:19:51Z: unit 14/0/0, postgres 68/0/0, 18 unsafe variants as expected, redaction 0 findings. The container was removed afterwards. The run on `main` after the merge, finished 2026-12-05T10:22:44Z, gave the same results. See "CI run" below. |
+| Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T10:57:47Z for commit `2a62200`, clean tree: unit 14/0/0, postgres 75/0/0 (tests/failures/skipped), 21 unsafe variants as expected, redaction 0 findings. The database was removed afterwards. Earlier increments: 2026-12-05T07:47:37Z (unit 4/0/0, postgres 63/0/0), 2026-12-05T08:55:10Z (unit 4/0/0, postgres 65/0/0, 18 variants), 2026-12-05T09:46:38Z (unit 14/0/0, postgres 68/0/0, 18 variants, 0 findings) and 2026-12-05T10:17:35Z (commit `111ff34`, clean tree: unit 14/0/0, postgres 68/0/0, 18 variants, 0 findings). |
+| Full verification in CI | `npm run verify` in `.github/workflows/verify.yml` (Docker engine) | **PASSED** (fourth increment) | GitHub Actions on Linux x64, finished 2026-12-05T10:19:51Z: unit 14/0/0, postgres 68/0/0, 18 unsafe variants as expected, redaction 0 findings. The container was removed afterwards. The run on `main` after the merge, finished 2026-12-05T10:22:44Z, gave the same results. See "CI run" below. |
 
 ### Run history
 
@@ -83,6 +86,11 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | Fourth increment: `verify` | fresh | PASSED on commit `111ff34` with a clean tree: 68/68, 14 unit tests, 18 variants as expected, 0 findings; server and RAM disk removed |
 | Fourth increment: CI, Docker engine | fresh container | PASSED at its first attempt, the engine's first execution: 68/68, 14 unit tests, 18 variants as expected, 0 findings; container removed |
 | Fourth increment: CI on `main` after the merge | fresh container | PASSED on merge commit `a58a3eb`, the same tree: 68/68, 14 unit tests, 18 variants as expected, 0 findings; container removed |
+| Fifth increment: `test:pg` | the development server | 75 tests: 74 passed, and the canary test was skipped as it is outside `verify` |
+| Fifth increment: `npm run unsafe -- --write-doc` | the development server, recreated after the role-change lock became FOR NO KEY UPDATE | 21 variants as expected |
+| Fifth increment: `verify` | fresh | PASSED on the uncommitted tree: 75/75, 14 unit tests, 21 variants as expected, 0 findings; server and RAM disk removed |
+| Fifth increment: `verify` | fresh | PASSED on commit `2a62200` with a clean tree: 75/75, 14 unit tests, 21 variants as expected, 0 findings; server and RAM disk removed |
+| Fifth increment: `npm run unsafe -- --write-doc`, twice | fresh, each time | All as expected. The two documents are identical, and both differ from the committed one in U10's counterexample (D15). |
 
 ### CI run
 
@@ -116,6 +124,7 @@ The first execution of the Docker engine, in GitHub Actions.
 | `contracts.test.ts` | 5 | Chart, journals, state machines and error codes equal `contracts/*.json`; illegal transitions refused |
 | `model.test.ts` | 1 | 12 seeded sequences × 40 steps against an abstract model (base seed 20261203) |
 | `recovery.test.ts` | 2 | Restore from a backup taken before later dispatches. Surviving orders are rebuilt from receipts under their original ids and keys, and a missing order fails closed. Restored holds, sends and resume wait for the receipt inventory. Receipts are checked against the backup. |
+| `registry.test.ts` | 7 | Party roles as explicit, append-only versions that never take effect in the past, a later version overriding; provisioning needs roles in force; execution needs the merchant's and the fund holder's roles, while evidence and cancellation do not; a role runs out with its validity; a role change waits for the commands in flight; instructions record their role versions; a merchant API login sees only its own accounts |
 | `redaction.test.ts` | 3 | Logins are created from SCRAM verifiers, and the server stores exactly the verifier; the server logs no statement text or parameters, in UTC; the canary reaches the server log through an error message |
 
 ## Defects found and fixed
@@ -159,6 +168,16 @@ Closing the P0 item "redacted logs/evidence" found three defects in the tooling.
 | D13 | `db/bootstrap.ts`, `tests/postgres/harness.ts` (tooling, security) | Role passwords went to the server in cleartext inside `CREATE ROLE` statements | A failing statement is logged with its text, so the password of `vr_migrator` or of a test login could have reached the server log | Roles are created from SCRAM verifiers (`db/scram.ts`) | Reading the bootstrap for the redaction work |
 | D14 | `scripts/db.ts` (tooling, security; Docker path, not executed) | The Docker engine put the superuser password on the `docker run` command line, and a failing command's error repeated the whole command line | The password was visible in the process list and could be printed in an error | The password is passed through the environment. Errors carry only the command's name and output, redacted. | Reading the engine for the redaction work |
 
+### Fifth increment
+
+The registry's runs found no kernel defect. One tooling defect surfaced when the unsafe-variant document was regenerated to check that it is reproducible.
+
+| # | Where | Defect | Effect before the fix | Fix | Found by |
+|---|---|---|---|---|---|
+| D15 | `docs/UNSAFE-VARIANTS.md` (tooling) | U10's counterexample lists every payment order the database holds, so the document depends on the data the server had before the run | Regenerating the document on another server changed it. The committed version had been generated on the development server. | The document is generated on a fresh server. Two runs, each on a fresh server, produced identical documents. | Regenerating the document after the clean run |
+
+One design point changed in review after the first passing runs. A role change first locked its party FOR UPDATE, which also conflicts with the key-share locks that foreign-key checks take on the party, for example when a settlement inserts an obligation. It now takes FOR NO KEY UPDATE, which conflicts with the gate's FOR SHARE and with nothing a foreign-key check takes.
+
 ### Migration checksums
 
 The migrator pins these SHA-256 checksums in `vr_meta.schema_migrations` on first apply. The fixes changed 0001, 0002 and 0004 before any persistent database applied them.
@@ -173,8 +192,9 @@ The migrator pins these SHA-256 checksums in `vr_meta.schema_migrations` on firs
 | 0006_controls | `b6a6860e53588fb5bb7bcbaad3f4dfe359d2ac4fc2d7e49437fd406b669f8220` |
 | 0007_security | `5e8b001a78d15e692c7cd2f4e54b956c5963469fca22e8fded63455bf48d08b5` |
 | 0008_recovery | `344e7e10e5493d5692387bcea4a6b94e7ae6330a6103b32f5814efd0257e6fc3` |
+| 0009_registry | `14880c7c1184761a829a85f898cfd42f05d9b50be056d83a381808ba5aed6a47` |
 
-The second increment added 0008 and left 0001–0007 unchanged.
+The second increment added 0008 and left 0001–0007 unchanged. The fifth added 0009 and left 0001–0008 unchanged.
 
 ## Unsafe variants
 
@@ -186,10 +206,11 @@ The second increment added 0008 and left 0001–0007 unchanged.
   - The named probe tests run against the copy, and the copy is dropped.
 - **Control:** every probe must first pass against an unmodified copy, or the run stops. A failure is therefore caused by the edit alone.
 - **Outcomes:**
-  - KILLED: a probe failed, and its normalised failure is retained as the counterexample. Ids, hashes and times are replaced by placeholders. Two consecutive runs with `--write-doc` produced identical documents.
+  - KILLED: a probe failed, and its normalised failure is retained as the counterexample. Ids, hashes and times are replaced by placeholders. Two runs with `--write-doc`, each on a fresh server, produced identical documents (D15).
   - HELD: every probe passed, and the variant names the second control that kept the property.
   - The run fails if any variant's outcome differs from its declared expectation.
-- **Result:** 17 killed and 1 held, each as expected. U12 removes the floor check in `vr.post_journal`. The balance-row trigger `vr.check_balance_row` still refuses a negative protected balance, so the variant is held. U11 removes both checks and is killed.
+- **Result:** 20 killed and 1 held, each as expected. U12 removes the floor check in `vr.post_journal`. The balance-row trigger `vr.check_balance_row` still refuses a negative protected balance, so the variant is held. U11 removes both checks and is killed.
+- **The registry (U19–U21).** U19 removes the fund holder's role check from the execution gate. Its probe tries `commit_dispatch` first, which only the gate protects; `accept_payout` would also meet the role binding of the new instruction. U20 removes the party lock that makes a role change wait for the commands in flight. U21 opens the merchant account visibility policy.
 - **Relation to the foundation:** its TLA+/TLC unsafe models were not available. U03, U04 and U11 reproduce their unsafe release and overspend behaviour on the SQL kernel. The abstract model test is a probe for U04 and U11 and catches both.
 - `verify` runs the variants after the PostgreSQL tests pass. `npm run unsafe -- --write-doc` regenerates the document.
 
@@ -229,6 +250,34 @@ The second increment added 0008 and left 0001–0007 unchanged.
 - **An approved reconstruction of a missing order.** P0 freezes and stops there, and unfreezing is not built.
 - **Lost receipt history, key loss or missing configuration.**
 - **An infrastructure restore.** The exercise copies a database within one server. There is no physical backup, no point-in-time recovery and no `pg_dump`.
+
+## Party/account registry (ADR11)
+
+`tests/postgres/registry.test.ts` and migration 0009 cover the foundation's open gap "target party/account registry" for the roles this kernel uses.
+
+**What the tests show:**
+
+- **Roles are explicit versions.** A grant records contract, jurisdiction, asset and validity. Versions are append-only, even for a superuser. A version never takes effect in the past, and a later version overrides from its start, so a revocation also cancels a grant scheduled for later.
+- **Roles follow the party's kind.** MERCHANT needs a MERCHANT party, and FUND_HOLDER a PROCESSOR, BANK or MNO party.
+- **Provisioning needs roles in force.** A perimeter needs its fund holder's FUND_HOLDER role for the asset, and a servicing book its merchant's MERCHANT role.
+- **Execution needs both roles in force:**
+  - after the fund holder's role is revoked, payout acceptance, dispatch commitment, send authorization and settlement commitment are refused (VR423);
+  - cancellation and execution evidence still work;
+  - a new grant restores execution;
+  - a MERCHANT role for another asset does not count, and a role runs out at the end of its validity.
+- **A role change is fenced.** A revocation waits for a command in flight. That command's instruction is created before the revocation takes effect, and the next command sees the revocation.
+- **Instructions record their roles.** Each instruction keeps the role versions it was accepted under, and they cannot be changed.
+- **A merchant sees its own position.** After an execution above the instruction (an X01 exception), a merchant API login sees none of the book's platform-only accounts, only the balances of the accounts it sees, and only its own side of the exception journal. An account of the tenant attributed to another party is hidden from it and visible to operations.
+
+U19–U21 show that the tests notice the removal of the fund holder's role check, of the party lock and of the visibility policy.
+
+**What it does not show:**
+
+- **Roles other than MERCHANT and FUND_HOLDER.** Creditor and debtor stay attributes of obligations, and the recording entity an attribute of the book.
+- **Headquarters, operating entity and player-payment country as separate attributes.** A role records one jurisdiction.
+- **Approval of role changes.** One provisioning login grants and revokes, without a second person.
+- **Visibility for other logins.** Only merchant API logins are narrowed; the other purposes see their whole tenant. There is no merchant read API.
+- **Shared pools or an entity-wide custody book (§2).** The visibility rule is tested on the servicing book of one merchant.
 
 ## Redaction of logs and evidence
 
@@ -321,7 +370,7 @@ Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON
 
 - **Independent review.** A qualified reviewer must review the journal and ownership fixtures (`contracts/*.json`, the ledger tests). The foundation requires this for acceptance.
 - **Independent test oracle.** The tests and the kernel were written by the same author. Passing tests show that the kernel does what the tests expect, not that the expectations match the foundation.
-- **Other platforms.** The native engine ran on macOS arm64, and the Docker engine on Linux x64 in CI. Docker on macOS and Linux arm64 were not run.
+- **Other platforms.** The native engine ran on macOS arm64, and the Docker engine on Linux x64 in CI (the fourth increment; the fifth runs on its pull request). Docker on macOS and Linux arm64 were not run.
 - **Invariant and failure traceability.** INV01–INV30 and the F-scenarios cannot be traced by number. Their texts (`data/registers.json`, `data/failure-matrix.json`) were not available. See [TRACEABILITY.md](TRACEABILITY.md).
 - **Comparison with the foundation's reference artifacts.** These were not available:
   - reference SQL;
@@ -330,8 +379,8 @@ Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON
   - `reference/native_acceptance.py`.
 
   The contracts in `contracts/` were derived from the Markdown foundation only.
-- **Coverage beyond the chosen unsafe variants.** The 18 variants were written by the kernel's author. A killed variant shows that the tests notice that particular weakening, not that they would notice every weakening. The foundation's own TLA+/TLC unsafe models were not run.
-- **Model coverage.** The model covers prefunds, payouts, cancellation, fees, settlement, discharge and freezes. It does not cover collections, refunds, exceptions or recovery; dedicated tests cover those.
+- **Coverage beyond the chosen unsafe variants.** The 21 variants were written by the kernel's author. A killed variant shows that the tests notice that particular weakening, not that they would notice every weakening. The foundation's own TLA+/TLC unsafe models were not run.
+- **Model coverage.** The model covers prefunds, payouts, cancellation, fees, settlement, discharge and freezes. It does not cover collections, refunds, exceptions, recovery or party roles; dedicated tests cover those.
 - **Performance.** The concurrency tests prove exactness under contention (up to 40 concurrent commands), not throughput or latency. No load test was run.
 - **Scope limits of this kernel:**
   - more than one execution attempt per order (fixed to generation 1);
@@ -339,7 +388,8 @@ Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON
   - unfreezing a perimeter;
   - production resume (resume is a provisioning fixture);
   - servicing-book corrections (only reversal of an unpaid fee invoice exists);
-  - per-account visibility filtering (the `visibility` column exists; RLS filters by tenant only);
+  - account visibility for logins other than merchant API logins, which still see their whole tenant;
+  - party roles beyond MERCHANT and FUND_HOLDER, separate headquarters, operating-entity and player-payment-country attributes, and approval of role changes;
   - read models or an API view surfacing `has_financial_exception`;
   - approved reconstruction of an order missing from a backup (P0 freezes the perimeter and stops);
   - restore beyond the bounded exercise: physical backups, point-in-time recovery, lost receipt history, key loss, missing configuration.

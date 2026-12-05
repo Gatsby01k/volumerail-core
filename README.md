@@ -4,7 +4,7 @@ The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Fo
 
 It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client and native acceptance tests.
 
-> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0008, all 68 PostgreSQL acceptance tests and 18 deliberately unsafe kernel variants (17 killed by the tests, 1 held by a second control, each as expected). It passed with both engines: local binaries on macOS and the Docker container in CI on Linux. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0009, all 75 PostgreSQL acceptance tests and 21 deliberately unsafe kernel variants (20 killed by the tests, 1 held by a second control, each as expected). It ran with local binaries on macOS. The previous increment (0001–0008, 68 tests, 18 variants) also passed with the Docker container in CI on Linux, and CI runs every pull request. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
 > P0 acceptance per the foundation is still **not passed**: it also requires an independent review of the journal and ownership fixtures and traceability to INV01–INV30. The kernel cannot move real money: there is no provider adapter, no network client, no secret and no live endpoint.
 
@@ -20,6 +20,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0006_controls.sql` | Tenant pause, authority epoch, checked login binding and provisioning. |
 | `db/migrations/0007_security.sql` | Forced RLS and least-privilege grants. Catalog checks fail the migration if the security model is violated. |
 | `db/migrations/0008_recovery.sql` | Restore from backup: recovery epoch, dispatch-receipt reconstruction under original identities, a fence on restored holds, and a counted receipt inventory before resume. |
+| `db/migrations/0009_registry.sql` | Party/account registry (ADR11): MERCHANT and FUND_HOLDER roles per party and asset as append-only versions with contract, jurisdiction and validity. Execution needs both roles in force, instructions record the versions, and a merchant API login sees only its own accounts. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
@@ -141,9 +142,10 @@ npm run db:down
 5. reservation
 6. instruction
 7. collection or obligation
-8. balance rows in ascending id
+8. party rows FOR SHARE in ascending id (the execution gate, 0009)
+9. balance rows in ascending id
 
-Commands run in READ COMMITTED with explicit locks.
+Commands run in READ COMMITTED with explicit locks. A role change takes its party FOR NO KEY UPDATE and holds no other lock.
 
 **Payments (one attempt per order in P0).**
 - `accept_payout` / `accept_refund` reserve principal plus fee cap (J05) and persist an immutable instruction with its provider execution id and payload digest.
@@ -160,6 +162,15 @@ Commands run in READ COMMITTED with explicit locks.
 - `reconstruct_dispatch` takes one receipt from the independent receipt store. A receipt whose identity the backup holds rebuilds the dispatch (J06) under the original ids and recognition key, and the order becomes UNKNOWN until evidence. A receipt for an order the backup lacks, or one that contradicts it, freezes the perimeter and opens an incident: fail-closed pending an approved reconstruction, which P0 does not have.
 - `prov_complete_recovery_inventory` needs the number of receipts the store listed, and every one must have been presented. Afterwards holds without a receipt may be released, and tenants resume one by one. Old instructions stay fenced by the epoch.
 
+**Party roles (0009, ADR11).** One party may fill several roles, and each is stored explicitly.
+- `vr.party_role` holds versions per party, role and asset. A GRANTED version carries a contract reference, a jurisdiction and a validity window; a REVOKED version carries a reason. Versions are append-only.
+- A version never takes effect in the past, and a later version overrides from its start, so a revocation also cancels a grant scheduled for later.
+- MERCHANT needs a MERCHANT party; FUND_HOLDER needs a PROCESSOR, BANK or MNO party. A perimeter needs its fund holder's role in force, and a servicing book its merchant's.
+- `accept_payout`, `accept_refund`, `commit_dispatch`, `authorize_send` and `commit_settlement` need both roles in force for the book's asset (VR423). Evidence, cancellation, expiry and releases do not, so orders already in flight can still be resolved.
+- The execution gate locks both parties FOR SHARE and judges the roles at that moment. A role change locks its party FOR NO KEY UPDATE: it waits for the commands in flight and takes effect after them.
+- Each instruction records the role versions it was accepted under.
+- A merchant API login sees only its own merchant's TENANT-visible accounts, with their balances and entries (restrictive RLS). The other purposes still see their whole tenant.
+
 **Refunds.**
 - Only from a released original payment, only to its original payer.
 - The parent collection is locked, and a CHECK bounds the aggregate.
@@ -171,7 +182,7 @@ Commands run in READ COMMITTED with explicit locks.
 - A bank receipt is one allocation budget across obligations, enforced by a CHECK and the lock.
 - J14 discharges only the evidenced amount; a partial discharge keeps the residual.
 
-**Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
+**Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role not in force, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
 
 ## Not in P0
 
@@ -179,7 +190,8 @@ Commands run in READ COMMITTED with explicit locks.
 - Multi-attempt execution (generation is fixed at 1).
 - FX, multi-asset books and partial collection release.
 - Unfreezing a perimeter and production resume. Resume exists only as a provisioning fixture.
-- Read models with per-account visibility filtering.
+- Read models and a merchant read API. Row-level visibility exists: a merchant API login sees only its own accounts (0009).
+- Party roles other than MERCHANT and FUND_HOLDER. Group headquarters, operating entity and player-payment country are not separate attributes; a role records one jurisdiction.
 - Approved reconstruction of an order or configuration missing from a backup; lost receipt history; key loss; infrastructure backup and restore. The restore exercise copies a database inside one server, and its receipts are test inputs, not an independent store.
 - Production key management.
 - A production log and evidence pipeline (collection, retention, access control). Redaction covers the logs and evidence this repository produces.

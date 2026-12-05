@@ -190,6 +190,11 @@ export async function merchantWorld(opts: { asset?: string; poolMax?: number; op
   const recordingEntity = await prov.call<string>('prov_create_legal_entity', [`VolumeRail Test ${s}`, 'GH']);
   const merchantParty = await prov.call<string>('prov_create_party', ['MERCHANT', `Merchant ${s}`, null]);
   const processorParty = await prov.call<string>('prov_create_party', ['PROCESSOR', `Licensed Processor ${s}`, null]);
+  // Roles from the registry (0009): the merchant's service agreement and the processor's role as
+  // fund holder, for the world's asset. ISO 4217 codes start with the country: FIAT:GHS -> GH.
+  const jurisdiction = asset.slice(5, 7);
+  await prov.call('prov_grant_party_role', [merchantParty, 'MERCHANT', asset, jurisdiction, `merchant-agreement-${s}`, null, null]);
+  await prov.call('prov_grant_party_role', [processorParty, 'FUND_HOLDER', asset, jurisdiction, `processor-agreement-${s}`, null, null]);
   const tenant = await prov.call<string>('prov_create_tenant', ['MERCHANT', `merchant-${s}`, merchantParty]);
   const perimeter = await prov.call<string>('prov_create_perimeter', [tenant, processorParty, `wallet-${s}`, asset]);
   const book = await prov.call<string>('prov_create_servicing_book', [tenant, recordingEntity, perimeter]);

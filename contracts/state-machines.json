@@ -1,6 +1,6 @@
 {
   "$comment": "P0 lifecycle transitions. Anything not listed is forbidden and refused by the database (VR412). Source: Master Foundation v1.2.0, system architecture §4-§6 and durable contracts §3-§4. P0 runs one attempt per order (generation = 1).",
-  "version": "p0-2026-12-03",
+  "version": "p0-2026-12-05",
   "machines": {
     "order": {
       "initial": "RESERVED",

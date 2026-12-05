@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 20 killed, 1 held, 21 in total.**
+**Result: every variant behaved as expected — 23 killed, 1 held, 24 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -36,6 +36,9 @@ These variants show that these particular defects are detected. They do not show
 | U19 | A revoked fund-holder role still authorizes execution | Execution needs the merchant's and the fund holder's roles in force (ADR11 registry) | KILLED | **KILLED** |
 | U20 | A role change does not wait for commands in flight | Once a role change has taken effect, nothing commits under the previous version | KILLED | **KILLED** |
 | U21 | A merchant API login reads the book's platform-only accounts | Merchant users see their own authorized position, not every account of the book (ADR11) | KILLED | **KILLED** |
+| U22 | The maker approves their own correction | A servicing correction needs a second person, not a second login | KILLED | **KILLED** |
+| U23 | Unverified evidence corrects a prefund | A correction takes its amount from verified evidence, never from an operator | KILLED | **KILLED** |
+| U24 | A statement line about another movement corrects a prefund | A correction rests on evidence about the same external movement | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -382,4 +385,44 @@ AssertionError [ERR_ASSERTION]: the merchant sees no platform-only account
 +   'X900',
 +   'X901'
   ]
+```
+
+## U22 — The maker approves their own correction
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections".
+
+Edits:
+
+- `vr_api.approve_prefund_correction: IF false THEN -- UNSAFE: the maker may approve their own correction`
+
+Probe `tests/postgres/corrections.test.ts` › a contradicted prefund is corrected by two people: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"amount":"1000","corrected_amount":"900","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U23 — Unverified evidence corrects a prefund
+
+Mirrors the foundation's control: Adjustment: "No freeform balance overwrite".
+
+Edits:
+
+- `vr.load_correction_evidence: IF false THEN -- UNSAFE: unverified evidence may correct a prefund`
+
+Probe `tests/postgres/corrections.test.ts` › a correction rests on a verified statement line about the same movement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /unverified evidence cannot correct/, but the command succeeded: {"amount":"1000","expires_at":"<time>","proposal_id":"<uuid>","payload_digest":"<hex>","corrected_amount":"800"}
+```
+
+## U24 — A statement line about another movement corrects a prefund
+
+Edits:
+
+- `vr.prefund_correction_target: IF false THEN -- UNSAFE: the evidence may be about another movement`
+
+Probe `tests/postgres/corrections.test.ts` › a correction rests on a verified statement line about the same movement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /another movement/, but the command succeeded: {"amount":"1000","expires_at":"<time>","proposal_id":"<uuid>","payload_digest":"<hex>","corrected_amount":"800"}
 ```

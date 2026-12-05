@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 42 killed, 2 held, 44 in total.**
+**Result: every variant behaved as expected — 45 killed, 2 held, 47 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -59,6 +59,9 @@ These variants show that these particular defects are detected. They do not show
 | U42 | A second perimeter counts the same processor account under a respelled reference | One external account is counted by one funding perimeter | KILLED | **KILLED** |
 | U43 | Provisioning accepts a virtual allocation or cash as a funding perimeter | Only a direct enforceable claim is a perimeter; shared-pool and custody backing stay disabled | HELD | **HELD** |
 | U44 | A reservation checks the merchant's entitlement but not the accessible backing | A reservation is limited by the accessible backing as well as by the entitlement | KILLED | **KILLED** |
+| U45 | A replacement settlement destination is in force from its approval | A changed destination takes effect only after the cooling period; nothing settles before then | KILLED | **KILLED** |
+| U46 | A replacement settlement destination waits a token second instead of the book's cooling period | A changed destination waits the cooling period its book was created with | KILLED | **KILLED** |
+| U47 | The cooling period of a settlement destination counts from its proposal | The cooling period starts at the approval that gives the destination its authority | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -458,7 +461,7 @@ Edits:
 Probe `tests/postgres/destinations.test.ts` › a new settlement destination is allowlisted by a finance maker and a different person: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"book_id":"<uuid>","version":1,"destination_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"book_id":"<uuid>","version":1,"usable_from":"<time>","destination_id":"<uuid>","cooling_seconds":0}
 ```
 
 ## U26 — A stale approval replaces a newer settlement destination
@@ -473,7 +476,7 @@ Edits:
 Probe `tests/postgres/destinations.test.ts` › a change of destination needs its own approval: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /changed after the proposal/, but the command succeeded: {"book_id":"<uuid>","version":3,"destination_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /changed after the proposal/, but the command succeeded: {"book_id":"<uuid>","version":3,"usable_from":"<time>","destination_id":"<uuid>","cooling_seconds":1}
 ```
 
 ## U27 — A settlement goes to a superseded destination
@@ -501,7 +504,7 @@ Edits:
 Probe `tests/postgres/destinations.test.ts` › an approval covers the exact destination: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /digest/, but the command succeeded: {"book_id":"<uuid>","version":1,"destination_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /digest/, but the command succeeded: {"book_id":"<uuid>","version":1,"usable_from":"<time>","destination_id":"<uuid>","cooling_seconds":0}
 ```
 
 ## U29 — A merchant login reads who made and who approved each proposal
@@ -732,4 +735,53 @@ Probe `tests/postgres/backing.test.ts` › a reservation is limited by the acces
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR402 /insufficient balance in P100/, but the command succeeded: {"state":"RESERVED","order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U45 — A replacement settlement destination is in force from its approval
+
+Mirrors the foundation's control: Threat model, merchant account takeover: "allowlist/cooling policy and limits; change alerts".
+
+Edits:
+
+- `vr_api.commit_settlement: IF false THEN -- UNSAFE: a new destination is in force from its approval`
+
+Probe `tests/postgres/cooling.test.ts` › session theft + changed destination: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /version 2 is cooling until/, but the command succeeded: {"state":"OPEN","replayed":false,"journal_id":"<uuid>","obligation_id":"<uuid>","destination_id":"<uuid>","destination_version":2}
+```
+
+## U46 — A replacement settlement destination waits a token second instead of the book's cooling period
+
+Mirrors the foundation's control: Threat model, merchant account takeover: "allowlist/cooling policy and limits; change alerts".
+
+Edits:
+
+- `vr_api.approve_settlement_destination: ELSE 1 END; -- UNSAFE: a token second instead of the book's cooling period`
+
+Probe `tests/postgres/cooling.test.ts` › the cooling period is the book's: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    2,
++   1
+-   86400
+  ]
+```
+
+## U47 — The cooling period of a settlement destination counts from its proposal
+
+Mirrors the foundation's control: Threat model, merchant account takeover: "allowlist/cooling policy and limits; change alerts".
+
+Edits:
+
+- `vr_api.approve_settlement_destination: session_user, c.person_id, v_cooling, p.created_at) -- UNSAFE: the cooling counts from the proposal`
+
+Probe `tests/postgres/cooling.test.ts` › a replacement waits the book's cooling period from its approval: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /version 2 is cooling until/, but the command succeeded: {"state":"OPEN","replayed":false,"journal_id":"<uuid>","obligation_id":"<uuid>","destination_id":"<uuid>","destination_version":2}
 ```

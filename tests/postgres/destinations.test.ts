@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, approveDestination, bound, financeFor, merchantWorld, outboxTypes, person, platformWorld, prefund,
+  admin, approveDestination, bound, cooled, financeFor, merchantWorld, outboxTypes, person, platformWorld, prefund,
   proposeDestination, rejectsWith, resume, row, scalar, settle, sha, sleep, uid, uuid,
   type Destination, type DestinationProposal, type MerchantWorld, type Settlement,
 } from './harness.ts';
@@ -108,7 +108,7 @@ describe('settlement destinations', () => {
   });
 
   test('a change of destination needs its own approval; a stale approval and a superseded destination are refused', async () => {
-    const w = await merchantWorld();
+    const w = await merchantWorld({ destinationCooling: 1 });
     const f = await financeFor(w.tenant);
     await prefund(w, '5000');
     const v1 = await approveDestination(w, f);
@@ -122,7 +122,9 @@ describe('settlement destinations', () => {
     await rejectsWith(approve(f.checkerB, b), 'VR412', /changed after the proposal/);
     assert.equal(await latestVersion(w.book), '2');
 
-    // Settlement names the version in force.
+    // Settlement names the version in force, once it has taken effect after the book's cooling (0015).
+    await rejectsWith(settleTo(w, v2.destination_id), 'VR423', /version 2 is cooling until/);
+    await cooled(v2);
     await rejectsWith(settleTo(w, v1.destination_id), 'VR412', /version 1 was superseded by version 2/);
     const key = `settle-${uid()}`;
     const s = await settleTo(w, v2.destination_id, '700', key);
@@ -133,7 +135,7 @@ describe('settlement destinations', () => {
   });
 
   test('one operations person revokes the destination at once, also while paused; only two people restore settlement', async () => {
-    const w = await merchantWorld();
+    const w = await merchantWorld({ destinationCooling: 1 });
     const f = await financeFor(w.tenant);
     await prefund(w, '5000');
     await rejectsWith(revoke(w), 'VR412', /no settlement destination to revoke/);
@@ -154,6 +156,7 @@ describe('settlement destinations', () => {
     await rejectsWith(approve(f.checkerB, pending), 'VR412', /changed after the proposal/);
     const v3 = await approveDestination(w, f);
     assert.equal(v3.version, 3);
+    await cooled(v3);
     await rejectsWith(settleTo(w, v1.destination_id), 'VR412', /superseded by version 3/);
     assert.equal((await settleTo(w, v3.destination_id)).destination_version, 3);
     const events = (await outboxTypes(w.tenant)).filter((t) => t.startsWith('settlement'));
@@ -192,7 +195,7 @@ describe('settlement destinations', () => {
   });
 
   test('a revocation waits for a settlement in flight; concurrent approvals create each version once', async () => {
-    const w = await merchantWorld();
+    const w = await merchantWorld({ destinationCooling: 1 });
     const f = await financeFor(w.tenant);
     await prefund(w, '5000');
     await approveDestination(w, f);
@@ -211,6 +214,7 @@ describe('settlement destinations', () => {
     assert.deepEqual(one.errors.map((e) => e.code), ['VR412']);
     assert.equal(await latestVersion(w.book), '3');
     const current = one.ok[0]!;
+    await cooled(current);
 
     // A settlement in flight holds the book lock: the revocation waits for it and takes effect after it.
     let reached!: () => void;

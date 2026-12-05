@@ -73,6 +73,7 @@ const T = {
   identities: 'tests/postgres/identities.test.ts',
   resume: 'tests/postgres/resume.test.ts',
   backing: 'tests/postgres/backing.test.ts',
+  cooling: 'tests/postgres/cooling.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -96,6 +97,10 @@ const CREATE_PERIMETER = 'vr_api.prov_create_perimeter(uuid,uuid,text,text,text,
 const BACKING_KIND = { file: T.backing, test: 'a perimeter says what its account reference identifies' };
 const COUNT_ONCE = { file: T.backing, test: 'one external account is counted once' };
 const BACKING_CAP = { file: T.backing, test: 'a reservation is limited by the accessible backing' };
+const COOLING_POLICY = 'Threat model, merchant account takeover: "allowlist/cooling policy and limits; change alerts"';
+const SESSION_THEFT = { file: T.cooling, test: 'session theft + changed destination' };
+const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
+const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -683,6 +688,45 @@ export const VARIANTS: UnsafeVariant[] = [
              + '-- UNSAFE: the accessible backing has no floor',
     }],
     probes: [BACKING_CAP],
+    expect: 'killed',
+  },
+  {
+    id: 'U45',
+    title: 'A replacement settlement destination is in force from its approval',
+    property: 'A changed destination takes effect only after the cooling period; nothing settles before then',
+    foundation: COOLING_POLICY,
+    edits: [{
+      kind: 'function', fn: 'vr_api.commit_settlement(text,uuid,text,uuid)',
+      find: '  IF now() < vr.destination_usable_from(v_latest) THEN',
+      replace: '  IF false THEN -- UNSAFE: a new destination is in force from its approval',
+    }],
+    probes: [SESSION_THEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U46',
+    title: 'A replacement settlement destination waits a token second instead of the book\'s cooling period',
+    property: 'A changed destination waits the cooling period its book was created with',
+    foundation: COOLING_POLICY,
+    edits: [{
+      kind: 'function', fn: APPROVE_DESTINATION,
+      find: 'ELSE v_book.destination_cooling_seconds END;',
+      replace: "ELSE 1 END; -- UNSAFE: a token second instead of the book's cooling period",
+    }],
+    probes: [BOOK_COOLING],
+    expect: 'killed',
+  },
+  {
+    id: 'U47',
+    title: 'The cooling period of a settlement destination counts from its proposal',
+    property: 'The cooling period starts at the approval that gives the destination its authority',
+    foundation: COOLING_POLICY,
+    edits: [{
+      kind: 'function', fn: APPROVE_DESTINATION,
+      find: 'session_user, c.person_id, v_cooling, clock_timestamp())',
+      replace: 'session_user, c.person_id, v_cooling, p.created_at) -- UNSAFE: the cooling counts from the proposal',
+    }],
+    probes: [COOLS_FROM_APPROVAL],
     expect: 'killed',
   },
 ];

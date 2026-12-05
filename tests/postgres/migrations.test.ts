@@ -9,7 +9,7 @@ import { describe, test } from 'node:test';
 import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { COMMANDS } from '../../modules/finance/kernel.ts';
-import { admin, conn, state } from './harness.ts';
+import { admin, conn, IDENTITY_COLUMNS_SQL, state } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
 const ledger = async () => (await admin.query<{ version: string; name: string; checksum: string }>(
@@ -91,6 +91,9 @@ describe('migrations', () => {
          AND (has_table_privilege(g.oid, c.oid, 'INSERT') OR has_table_privilege(g.oid, c.oid, 'UPDATE')
               OR has_table_privilege(g.oid, c.oid, 'DELETE') OR has_table_privilege(g.oid, c.oid, 'TRUNCATE'))`), [],
       'no runtime group can write a table');
+    assert.deepEqual(await q(`SELECT i.table, i.column FROM (${IDENTITY_COLUMNS_SQL}) i
+                               WHERE has_column_privilege('vr_rt_api', i.relid, i.attnum, 'SELECT')`),
+      [], 'no merchant-facing login reads a login or a person');
     const commands = await q(`
       SELECT p.proname::text AS proname, array_agg(g.rolname::text ORDER BY g.rolname) AS groups
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace CROSS JOIN pg_roles g

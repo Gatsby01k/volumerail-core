@@ -106,14 +106,21 @@ function runProbe(stateFile: string, probe: Probe): ProbeResult {
 }
 
 function describeEdit(e: Edit): string {
-  return e.kind === 'policy'
-    ? `policy ${e.policy} on ${e.table}: USING (${e.using})`
-    : `${e.fn.replace(/\(.*$/, '')}: ${e.replace.split('\n').find((l) => l.includes('UNSAFE'))?.trim() ?? 'edited'}`;
+  if (e.kind === 'policy') return `policy ${e.policy} on ${e.table}: USING (${e.using})`;
+  if (e.kind === 'grant') return `GRANT SELECT ON ${e.table} TO ${e.role}`;
+  return `${e.fn.replace(/\(.*$/, '')}: ${e.replace.split('\n').find((l) => l.includes('UNSAFE'))?.trim() ?? 'edited'}`;
 }
 
 async function applyEdit(db: pg.Client, e: Edit): Promise<void> {
   if (e.kind === 'policy') {
     await db.query(`ALTER POLICY ${e.policy} ON ${e.table} USING (${e.using})`);
+    return;
+  }
+  if (e.kind === 'grant') {
+    if (!/^vr\.[a-z_]+$/.test(e.table) || !/^vr_rt_[a-z]+$/.test(e.role)) {
+      throw new Error(`a grant edit names a kernel table and a runtime group, not ${e.table} and ${e.role}`);
+    }
+    await db.query(`GRANT SELECT ON ${e.table} TO ${e.role}`);
     return;
   }
   const r = await db.query<{ def: string }>('SELECT pg_get_functiondef($1::regprocedure) AS def', [e.fn]);

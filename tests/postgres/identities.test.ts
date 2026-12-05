@@ -1,0 +1,153 @@
+// Staff identities (0012): merchant-facing logins read their tenant's rows without the logins and
+// persons recorded in them. The mapping of logins to persons, which approval rows hold, is private
+// ("Identity mapping is private"). Staff and service logins keep whole rows.
+
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import type { Kernel } from '../../modules/finance/kernel.ts';
+import {
+  admin, approveDestination, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL, merchantWorld,
+  payout, rejectsWith, scalar, uid, type MerchantWorld, type Settlement,
+} from './harness.ts';
+
+const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
+
+/** The columns of each kernel table that the querying login may read (all of them for the superuser). */
+const READABLE_COLUMNS_SQL = `
+  SELECT c.relname::text AS table, array_agg(a.attname::text ORDER BY a.attnum) AS columns
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid
+   WHERE n.nspname = 'vr' AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND a.attnum > 0 AND NOT a.attisdropped
+     AND has_column_privilege(c.oid, a.attnum, 'SELECT')
+   GROUP BY c.relname ORDER BY 1`;
+
+interface Readable { table: string; columns: string[] }
+interface Identity { table: string; column: string }
+
+const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'observation',
+                  'recovery_receipt', 'send_authorization', 'settlement_destination'];
+
+/** Everything a login can read in the kernel schema, as JSON text per table. */
+async function everythingReadable(k: Kernel): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const t of (await k.pool.query<Readable>(READABLE_COLUMNS_SQL)).rows) {
+    const r = await k.pool.query(`SELECT ${t.columns.map(ident).join(', ')} FROM vr.${ident(t.table)}`);
+    out.set(t.table, JSON.stringify(r.rows));
+  }
+  return out;
+}
+
+/** Which of the identities occur in what a login can read, as "table: identity". */
+async function found(k: Kernel, identities: Set<string>): Promise<string[]> {
+  const hits: string[] = [];
+  for (const [table, text] of await everythingReadable(k)) {
+    for (const id of identities) if (text.includes(id)) hits.push(`${table}: ${id}`);
+  }
+  return hits.sort();
+}
+
+/** The identities of a tenant: every login bound to it, its person and the person's reference, and
+ *  every value of an identity column in the tenant's rows (the superuser's view). */
+async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorded: Set<string> }> {
+  const all = new Set<string>();
+  const bound = await admin.query<{ login: string; person: string | null; reference: string | null }>(
+    `SELECT b.login_name::text AS login, b.person_id::text AS person, p.reference
+       FROM vr.login_binding b LEFT JOIN vr.person p ON p.person_id = b.person_id WHERE b.tenant_id = $1`, [tenant]);
+  for (const r of bound.rows) for (const v of [r.login, r.person, r.reference]) if (v) all.add(v);
+  const recorded = new Set<string>();
+  for (const { table, column } of (await admin.query<Identity>(IDENTITY_COLUMNS_SQL)).rows) {
+    const scoped = await scalar<boolean>(`SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = $1::regclass
+                                            AND attname = 'tenant_id' AND NOT attisdropped)`, [`vr.${table}`]);
+    if (!scoped || table === 'login_binding') continue;
+    const r = await admin.query<{ v: string }>(
+      `SELECT DISTINCT ${ident(column)}::text AS v FROM vr.${ident(table)} WHERE tenant_id = $1 AND ${ident(column)} IS NOT NULL`,
+      [tenant]);
+    for (const { v } of r.rows) recorded.add(v);
+  }
+  for (const v of recorded) all.add(v);
+  return { all, recorded };
+}
+
+/** A merchant tenant after two people allowlist a destination and correct a prefund, a payout goes
+ *  out through the gateway, operations settles and then revokes the destination. */
+async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>> }> {
+  const w = await merchantWorld();
+  const fin = await financeFor(w.tenant);
+  await correctedPrefund(w, '5000', '4000', fin);
+  const p = await payout(w, { amount: '100' });
+  await dispatch(w, p.instruction_id);
+  await executed(w, p.provider_execution_id, '100');
+  const d = await approveDestination(w, fin);
+  await w.ops.call<Settlement>('commit_settlement', [`settle-${uid()}`, w.book, '1000', d.destination_id]);
+  await w.ops.call('revoke_settlement_destination', [w.book, 'the merchant reported a compromised account']);
+  return { w, fin };
+}
+
+describe('staff identities', () => {
+  test('merchant logins read their rows without the logins and persons recorded in them; staff read whole rows', async () => {
+    const w = await merchantWorld();
+    const fin = await financeFor(w.tenant);
+    const d = await approveDestination(w, fin);
+    const proposal = await scalar<string>('SELECT proposal_id::text FROM vr.settlement_destination WHERE destination_id = $1',
+                                          [d.destination_id]);
+
+    // Every identity column of the kernel is refused to a merchant login.
+    const identity = (await admin.query<Identity>(IDENTITY_COLUMNS_SQL)).rows;
+    const names = identity.map((i) => `${i.table}.${i.column}`);
+    for (const c of ['approval_proposal.maker_login', 'approval_proposal.maker_person_id', 'approval_consumption.checker_login',
+                     'approval_consumption.checker_person_id', 'settlement_destination.recorded_by_person_id', 'journal.recorded_by',
+                     'login_binding.person_id', 'person.reference']) {
+      assert.ok(names.includes(c), `${c} is an identity column`);
+    }
+    for (const { table, column } of identity) {
+      await rejectsWith(w.api.pool.query(`SELECT ${ident(column)} FROM vr.${ident(table)} LIMIT 1`), '42501');
+    }
+    await rejectsWith(w.api.pool.query('SELECT * FROM vr.approval_proposal'), '42501');
+
+    // Of each table it reads, it reads every other column; it still reads the narrowed tables.
+    const all = new Map((await admin.query<Readable>(READABLE_COLUMNS_SQL)).rows.map((r) => [r.table, r.columns]));
+    const hidden = (table: string) => identity.filter((i) => i.table === table).map((i) => i.column);
+    const visible = (await w.api.pool.query<Readable>(READABLE_COLUMNS_SQL)).rows;
+    for (const { table, columns } of visible) {
+      assert.deepEqual(columns, all.get(table)!.filter((c) => !hidden(table).includes(c)), `vr.${table}`);
+    }
+    assert.deepEqual(visible.filter((v) => hidden(v.table).length > 0).map((v) => v.table), NARROWED);
+
+    // Those columns hold exactly what the superuser sees, for the merchant's own rows.
+    for (const [table, key, id] of [['approval_proposal', 'proposal_id', proposal],
+                                    ['settlement_destination', 'destination_id', d.destination_id]] as const) {
+      const cols = visible.find((v) => v.table === table)!.columns.map(ident).join(', ');
+      const sql = `SELECT ${cols} FROM vr.${table} WHERE ${key} = $1`;
+      const mine = (await w.api.pool.query(sql, [id])).rows;
+      assert.equal(mine.length, 1, table);
+      assert.deepEqual(mine, (await admin.query(sql, [id])).rows, table);
+    }
+
+    // Staff and service logins read whole rows: the checker sees who proposed, operations who approved.
+    const maker = 'SELECT maker_login::text AS login, maker_person_id::text AS person FROM vr.approval_proposal WHERE proposal_id = $1';
+    for (const k of [fin.checkerB, w.ops]) {
+      assert.deepEqual((await k.pool.query(maker, [proposal])).rows, [{ login: fin.makerA.login, person: fin.personA }]);
+    }
+    const recorder = `SELECT recorded_by_login::text AS login, recorded_by_person_id::text AS person
+                        FROM vr.settlement_destination WHERE destination_id = $1`;
+    assert.deepEqual((await w.ops.pool.query(recorder, [d.destination_id])).rows, [{ login: fin.checkerB.login, person: fin.personB }]);
+    for (const k of [w.gateway, w.evidence, w.recon, w.ops, fin.makerA]) {
+      for (const table of NARROWED) await k.pool.query(`SELECT * FROM vr.${table} LIMIT 1`);
+    }
+  });
+
+  test('after approvals, a correction, a payout and a settlement, nothing a merchant login can read names a login or a person', async () => {
+    const { w, fin } = await busyTenant();
+    const { all, recorded } = await identitiesOf(w.tenant);
+
+    // The tenant's rows did record staff, service and merchant logins and persons.
+    for (const id of [fin.makerA.login, fin.personA, fin.checkerB.login, fin.personB, w.ops.login, w.gateway.login,
+                      w.evidence.login, w.recon.login, w.api.login]) {
+      assert.ok(recorded.has(id), `${id} is recorded in the tenant's rows`);
+    }
+    // A finance login, which reads whole rows, finds every one of them: the search works.
+    const seen = new Set((await found(fin.checkerB, recorded)).map((h) => h.slice(h.indexOf(': ') + 2)));
+    assert.deepEqual([...recorded].filter((id) => !seen.has(id)), [], 'identities a finance login cannot find');
+    // The merchant login finds none, anywhere in the kernel schema.
+    assert.deepEqual(await found(w.api, all), [], 'identities a merchant login can read');
+  });
+});

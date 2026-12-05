@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 27 killed, 1 held, 28 in total.**
+**Result: every variant behaved as expected — 29 killed, 1 held, 30 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -43,6 +43,8 @@ These variants show that these particular defects are detected. They do not show
 | U26 | A stale approval replaces a newer settlement destination | An approval covers the change it was proposed for; a change since then invalidates it | KILLED | **KILLED** |
 | U27 | A settlement goes to a superseded destination | A settlement goes only to the destination version in force | KILLED | **KILLED** |
 | U28 | An approval trusts the stored digest of a mutated destination proposal | An approval covers exactly the destination its proposal named | KILLED | **KILLED** |
+| U29 | A merchant login reads who made and who approved each proposal | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
+| U30 | A merchant login reads which login recorded each journal | Merchant logins read no login that recorded a row | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -486,4 +488,52 @@ Probe `tests/postgres/destinations.test.ts` › an approval covers the exact des
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR409 /digest/, but the command succeeded: {"book_id":"<uuid>","version":1,"destination_id":"<uuid>"}
+```
+
+## U29 — A merchant login reads who made and who approved each proposal
+
+Mirrors the foundation's control: Corrections: "Person identity is distinct from login … Identity mapping is private".
+
+Edits:
+
+- `GRANT SELECT ON vr.approval_proposal TO vr_rt_api`
+- `GRANT SELECT ON vr.approval_consumption TO vr_rt_api`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a merchant login can read
++ actual - expected
+
++ [
++   'approval_consumption: <uuid>',
++   'approval_consumption: t_finance_<id>',
++   'approval_proposal: <uuid>',
++   'approval_proposal: t_finance_<id>'
++ ]
+- []
+```
+
+## U30 — A merchant login reads which login recorded each journal
+
+Mirrors the foundation's control: Threat model, privilege escalation: "Least privilege, scoped RBAC, grants review".
+
+Edits:
+
+- `GRANT SELECT ON vr.journal TO vr_rt_api`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a merchant login can read
++ actual - expected
+
++ [
++   'journal: t_api_<id>',
++   'journal: t_finance_<id>',
++   'journal: t_gateway_<id>',
++   'journal: t_operations_<id>',
++   'journal: t_reconciliation_<id>'
++ ]
+- []
 ```

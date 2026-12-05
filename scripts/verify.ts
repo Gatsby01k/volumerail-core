@@ -1,17 +1,19 @@
 // Full local verification:
-//   1. typecheck  2. unit tests  3. fresh PostgreSQL 18 (127.0.0.1, tmpfs) + bootstrap + migrations
-//   4. PostgreSQL acceptance tests  5. evidence in .tmp/evidence/  6. remove the container
+//   1. typecheck  2. unit tests  3. fresh PostgreSQL 18 (127.0.0.1, data in memory) + bootstrap
+//   + migrations  4. PostgreSQL acceptance tests  5. evidence in .tmp/evidence/  6. remove the database
 //
-//   node scripts/verify.ts            everything, container removed at the end (also on failure)
-//   node scripts/verify.ts --reuse    run tests against the running container from `npm run db:up`
-//   node scripts/verify.ts --keep     keep the fresh container afterwards (remove with `npm run db:down`)
+//   node scripts/verify.ts            everything, database removed at the end (also on failure)
+//   node scripts/verify.ts --reuse    run tests against the database started by `npm run db:up`
+//   node scripts/verify.ts --keep     keep the fresh database afterwards (remove with `npm run db:down`)
+//
+// The engine is Docker unless VR_PG_BIN names local PostgreSQL 18 binaries (see scripts/db.ts).
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadMigrations } from '../db/migrate.ts';
-import { containerExists, down, readState, up, type DbState } from './db.ts';
+import { down, readState, serverRunning, up, type DbState } from './db.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const EVIDENCE = resolve(ROOT, '.tmp/evidence');
@@ -50,10 +52,10 @@ results.unit = junitCounts(unitJunit);
 let state: DbState | undefined;
 try {
   if (reuse) {
-    if (!containerExists()) throw new Error('no running container: run `npm run db:up` first or drop --reuse');
+    if (!serverRunning()) throw new Error('no running database: run `npm run db:up` first or drop --reuse');
     state = readState();
   } else {
-    console.log('\n=== database: fresh container ===');
+    console.log('\n=== database: fresh server ===');
     state = await up();
   }
   const pgJunit = resolve(EVIDENCE, 'postgres.junit.xml');
@@ -73,8 +75,16 @@ const summary = {
   generated_at: new Date().toISOString(),
   result: failed ? 'FAILED' : 'PASSED',
   node: process.version,
-  postgres: state ? { image: state.image, server_version: state.serverVersion, bound_to: `${state.host}:${state.port}`, data: 'tmpfs' } : null,
-  container_removed: !keep,
+  postgres: state
+    ? {
+        engine: state.engine ?? 'docker',
+        source: state.engine === 'native' ? state.binDir : state.image,
+        server_version: state.serverVersion,
+        bound_to: `${state.host}:${state.port}`,
+        data: state.engine === 'native' ? 'RAM disk' : 'tmpfs',
+      }
+    : null,
+  database_removed: !keep,
   migrations: loadMigrations().map((m) => ({ version: m.version, name: m.name, sha256: m.checksum })),
   tests: results,
   note: 'Offline P0 kernel evidence. No provider, network rail or real money is involved.',

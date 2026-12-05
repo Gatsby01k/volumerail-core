@@ -115,6 +115,11 @@ export class Kernel {
 
   private async once<T>(command: Command, text: string, values: unknown[], attempt: number): Promise<T> {
     const client = await this.pool.connect();
+    // A lost connection reaches a checked-out client twice: as the running query's error (handled
+    // below) and as an 'error' event, which would crash the process if nobody listened.
+    let lost: Error | undefined;
+    const onError = (err: Error): void => { lost = err; };
+    client.on('error', onError);
     let phase: 'begin' | 'hook' | 'command' | 'commit' = 'begin';
     let broken: Error | undefined;
     try {
@@ -145,7 +150,8 @@ export class Kernel {
       // The connection failed before COMMIT was sent: the server rolls the transaction back.
       throw new KernelError(command, 'CONN', `not committed: ${e.message ?? String(err)}`, { cause: err });
     } finally {
-      client.release(broken);
+      client.removeListener('error', onError);
+      client.release(broken ?? lost);
     }
   }
 

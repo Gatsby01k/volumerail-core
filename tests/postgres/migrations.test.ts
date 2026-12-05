@@ -82,11 +82,12 @@ describe('migrations', () => {
               OR has_table_privilege(g.oid, c.oid, 'DELETE') OR has_table_privilege(g.oid, c.oid, 'TRUNCATE'))`), [],
       'no runtime group can write a table');
     const commands = await q(`
-      SELECT p.proname, array_agg(g.rolname ORDER BY g.rolname) AS groups
+      SELECT p.proname::text AS proname, array_agg(g.rolname::text ORDER BY g.rolname) AS groups
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace CROSS JOIN pg_roles g
        WHERE n.nspname = 'vr_api' AND g.rolname LIKE 'vr\\_rt\\_%' AND has_function_privilege(g.oid, p.oid, 'EXECUTE')
        GROUP BY p.proname`);
     assert.ok(commands.length >= 36);
-    assert.ok(commands.every((c) => (c.groups as string[]).length === 1), 'each command belongs to exactly one purpose');
+    const shared = commands.filter((c) => (c.groups as string[]).length !== 1);
+    assert.deepEqual(shared, [], 'each command belongs to exactly one purpose');
   });
 });

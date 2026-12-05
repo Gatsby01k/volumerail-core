@@ -42,8 +42,11 @@ CREATE INDEX journal_order_idx ON vr.journal (order_id) WHERE order_id IS NOT NU
 
 -- Checked at COMMIT: every journal has at least two entries and balances. Also re-checked when
 -- an entry is added later, so an old journal cannot be unbalanced by a new line.
+-- SECURITY INVOKER on purpose: it runs as the role that wrote the entries (vr_owner inside a
+-- command, or a superuser), so it sees exactly what was written. As a definer function it would
+-- read under the owner's forced row security, which shows only the session login's tenant.
 CREATE FUNCTION vr.assert_journal_balanced() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE v_lines integer; v_debits numeric; v_credits numeric;
 BEGIN
@@ -205,7 +208,7 @@ BEGIN
     FOR UPDATE OF b
   LOOP
     IF r.floor_policy = 'NONNEGATIVE' AND
-       r.old_balance + CASE WHEN r.normal_side = 'D' THEN r.debits - r.credits ELSE r.credits - r.debits END < 0 THEN
+       r.old_balance + (CASE WHEN r.normal_side = 'D' THEN r.debits - r.credits ELSE r.credits - r.debits END) < 0 THEN
       RAISE EXCEPTION USING ERRCODE = 'VR402',
         MESSAGE = format('insufficient balance in %s for this %s journal', r.chart_code, p_kind);
     END IF;
@@ -274,10 +277,13 @@ DECLARE
   v_journal  uuid;
 BEGIN
   IF v_covered > 0 THEN
-    v_charts := v_charts || 'P100'; v_sides := v_sides || 'C'; v_amounts := v_amounts || v_covered;
+    -- array_append: `text[] || 'P100'` would parse the literal as an array.
+    v_charts := array_append(v_charts, 'P100'); v_sides := array_append(v_sides, 'C');
+    v_amounts := array_append(v_amounts, v_covered);
   END IF;
   IF v_deficit > 0 THEN
-    v_charts := v_charts || 'X901'; v_sides := v_sides || 'C'; v_amounts := v_amounts || v_deficit;
+    v_charts := array_append(v_charts, 'X901'); v_sides := array_append(v_sides, 'C');
+    v_amounts := array_append(v_amounts, v_deficit);
   END IF;
   v_journal := vr.post_journal(p_tenant, p_book, 'X01', p_key, v_charts, v_sides, v_amounts,
                                p_order => p_order, p_evidence_ref => p_observation::text);

@@ -4,9 +4,9 @@ The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Fo
 
 It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client and native acceptance tests.
 
-> **Status: written, not yet executed against PostgreSQL.** The typecheck and unit tests pass. The migrations and the 63 PostgreSQL acceptance tests have **not been run**: Docker Desktop was not available. Expect the first run to surface defects. See [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 4 unit tests, migrations 0001–0007 and all 63 PostgreSQL acceptance tests. The first run found six kernel defects and one test defect. All are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
-> The kernel cannot move real money. There is no provider adapter, no network client, no secret and no live endpoint. P0 acceptance per the foundation is **not passed**.
+> P0 acceptance per the foundation is still **not passed**: it also requires an independent review of the journal and ownership fixtures and traceability to INV01–INV30. The kernel cannot move real money: there is no provider adapter, no network client, no secret and no live endpoint.
 
 ## Layout
 
@@ -24,35 +24,61 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `contracts/` | Chart of accounts, journal kinds J01–J17 (+R05, X01), state machines and error codes, as reviewed JSON. |
 | `tests/unit/` | Money parsing and statement building. |
 | `tests/postgres/` | Acceptance tests against a real PostgreSQL, plus a COMMIT-loss TCP proxy and a seeded model test. |
-| `scripts/db.ts`, `scripts/verify.ts` | Disposable container and full verification with an evidence summary. |
+| `scripts/db.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk) and full verification with an evidence summary. |
 | `docs/` | Evidence and traceability. |
 
 ## Run
 
-Requires Node ≥ 24 (TypeScript runs by type stripping) and Docker.
+Requires Node ≥ 24 (TypeScript runs by type stripping) and one of two PostgreSQL 18 engines.
 
 ```bash
 npm ci
 npm run typecheck
 npm run test:unit
-npm run verify
 ```
 
-`npm run verify` starts a fresh `postgres:18-alpine` container and runs bootstrap and migrations. It then runs every test, writes `.tmp/evidence/summary.json` with JUnit files and removes the container, also on failure. The container:
+`npm run verify` runs everything:
+
+- the typecheck and unit tests;
+- a fresh PostgreSQL 18 with bootstrap and migrations;
+- every PostgreSQL test.
+
+It writes `.tmp/evidence/summary.json` with JUnit files and removes the database at the end, also on failure. Either engine:
 
 - listens only on `127.0.0.1:55432`;
-- keeps its data in tmpfs, i.e. memory;
+- keeps its data in memory;
 - uses generated passwords stored in `.tmp/pg.json` (git-ignored, mode 600).
 
-For iteration:
+**Local binaries (macOS), used for the recorded evidence.** Set `VR_PG_BIN` to a directory with PostgreSQL 18 `initdb`, `pg_ctl` and `postgres`.
 
 ```bash
-npm run db:up
+VR_PG_BIN=/path/to/postgresql-18/bin npm run verify
+```
+
+- The data lives on a 1 GiB RAM disk that `db:down` and `verify` detach.
+- The script formats or detaches only a blank 1 GiB virtual disk image or its own volume; any other disk is left alone.
+
+The evidence run used the npm package `@embedded-postgres/darwin-arm64@18.7.0-beta.19`, unpacked outside the repository. Its checksums are in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+
+```bash
+mkdir -p ~/pg18 && cd ~/pg18 && npm pack @embedded-postgres/darwin-arm64@18.7.0-beta.19 && tar -xzf embedded-postgres-darwin-arm64-18.7.0-beta.19.tgz
+```
+
+The binaries are then in `~/pg18/package/native/bin`.
+
+**Docker.** Without `VR_PG_BIN`, the scripts start a `postgres:18-alpine` container with data in tmpfs. This path has not been executed yet.
+
+**For iteration:**
+
+```bash
+npm run db:up      # with VR_PG_BIN set for local binaries
 npm run test:pg
 npm run db:down
 ```
 
-`db:up` keeps a container running. `test:pg` runs the tests against it, and `db:down` removes it.
+- `db:up` keeps a server running, and `test:pg` runs the tests against it.
+- `db:down` removes the server. It reads the engine from `.tmp/pg.json`.
+- `node scripts/verify.ts --reuse` runs the full check against the running server and leaves it in place.
 
 ## Model in brief
 

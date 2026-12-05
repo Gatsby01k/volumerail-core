@@ -74,11 +74,15 @@ CREATE FUNCTION vr.guard_monotonic() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-  IF TG_TABLE_NAME = 'obligation' AND NEW.discharged_total < OLD.discharged_total THEN
-    RAISE EXCEPTION USING ERRCODE = 'VR500', MESSAGE = 'a discharge cannot be undone by editing the total';
-  END IF;
-  IF TG_TABLE_NAME = 'bank_receipt' AND NEW.allocated_total < OLD.allocated_total THEN
-    RAISE EXCEPTION USING ERRCODE = 'VR500', MESSAGE = 'a receipt allocation cannot be undone by editing the total';
+  -- Nested: a column of the other table must never be referenced (PL/pgSQL does not short-circuit).
+  IF TG_TABLE_NAME = 'obligation' THEN
+    IF NEW.discharged_total < OLD.discharged_total THEN
+      RAISE EXCEPTION USING ERRCODE = 'VR500', MESSAGE = 'a discharge cannot be undone by editing the total';
+    END IF;
+  ELSIF TG_TABLE_NAME = 'bank_receipt' THEN
+    IF NEW.allocated_total < OLD.allocated_total THEN
+      RAISE EXCEPTION USING ERRCODE = 'VR500', MESSAGE = 'a receipt allocation cannot be undone by editing the total';
+    END IF;
   END IF;
   RETURN NEW;
 END $$;

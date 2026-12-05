@@ -1,16 +1,22 @@
 // Disposable local PostgreSQL 18 for the kernel tests.
 //
-//   node scripts/db.ts up     fresh container (replaces any previous one), bootstrap, migrate
-//   node scripts/db.ts down   remove the container
+//   node scripts/db.ts up     fresh server (replaces any previous one), bootstrap, migrate
+//   node scripts/db.ts down   stop it and delete its data
 //
-// The container listens only on 127.0.0.1, keeps its data directory in tmpfs (memory) and is
-// removed by `down` / `verify`. Generated passwords live in .tmp/pg.json (git-ignored, mode 600).
+// Two engines, chosen by the environment:
+//   docker (default)            postgres:18-alpine container; data in tmpfs
+//   native (VR_PG_BIN=<dir>)    local PostgreSQL 18 binaries (initdb, pg_ctl, postgres); data on a
+//                               macOS RAM disk, detached by `down`
+//
+// Either way the server listens only on 127.0.0.1, keeps its data in memory and is removed by
+// `down` / `verify`. Generated passwords live in .tmp/pg.json (git-ignored, mode 600).
 // Nothing here can reach a provider or move money: it is a database for tests.
 
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import net from 'node:net';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { bootstrap } from '../db/bootstrap.ts';
@@ -21,9 +27,12 @@ export const IMAGE = 'postgres:18-alpine';
 export const HOST = '127.0.0.1';
 export const PORT = 55432;
 export const DATABASE = 'volumerail';
+const RAM_DISK_BYTES = 1024 * 1024 * 1024;
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const STATE_FILE = resolve(ROOT, '.tmp/pg.json');
+
+export type Engine = 'docker' | 'native';
 
 export interface DbState {
   host: string;
@@ -32,7 +41,12 @@ export interface DbState {
   superuser: string;
   superPassword: string;
   migratorPassword: string;
-  image: string;
+  engine?: Engine; // absent in state written before the native engine existed: docker
+  image?: string; // docker
+  binDir?: string; // native
+  ramDisk?: string; // native: the /dev/diskN that hdiutil created for this run
+  ramVolume?: string; // native: the volume name given to it
+  dataDir?: string; // native
   serverVersion?: string;
 }
 
@@ -43,21 +57,191 @@ export function readState(file = process.env.VR_PG_STATE ?? STATE_FILE): DbState
   return JSON.parse(readFileSync(file, 'utf8')) as DbState;
 }
 
-function docker(args: string[], quiet = false): string {
-  return execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', quiet ? 'ignore' : 'inherit'] }).trim();
+function tryReadState(): DbState | undefined {
+  try {
+    return readState(STATE_FILE);
+  } catch {
+    return undefined;
+  }
+}
+
+function writeState(state: DbState): void {
+  mkdirSync(dirname(STATE_FILE), { recursive: true });
+  writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 });
+  chmodSync(STATE_FILE, 0o600);
+}
+
+function run(cmd: string, args: string[], input?: string): string {
+  try {
+    return execFileSync(cmd, args, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  } catch (err) {
+    const e = err as { stderr?: string; stdout?: string; message: string };
+    throw new Error(`${cmd} ${args[0] ?? ''} failed: ${(e.stderr || e.stdout || e.message).trim()}`);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// docker engine
+
+function docker(args: string[]): string {
+  return run('docker', args);
 }
 
 export function containerExists(): boolean {
   try {
-    return docker(['ps', '-a', '--filter', `name=^/${CONTAINER}$`, '--format', '{{.Names}}'], true) === CONTAINER;
+    return docker(['ps', '-a', '--filter', `name=^/${CONTAINER}$`, '--format', '{{.Names}}']) === CONTAINER;
   } catch {
     return false;
   }
 }
 
+function upDocker(state: DbState): void {
+  state.image = IMAGE;
+  docker([
+    'run', '-d', '--name', CONTAINER,
+    '-p', `${HOST}:${PORT}:5432`,
+    '--tmpfs', '/var/lib/postgresql:rw,size=1g',
+    '--shm-size', '256m',
+    '-e', `POSTGRES_PASSWORD=${state.superPassword}`,
+    '-e', 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256',
+    IMAGE,
+    '-c', 'max_connections=300',
+    '-c', 'log_min_messages=warning',
+    '-c', 'lock_timeout=0',
+  ]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// native engine (macOS)
+
+interface DiskInfo {
+  BusProtocol?: string;
+  VirtualOrPhysical?: string;
+  TotalSize?: number;
+  Content?: string;
+  WholeDisk?: boolean;
+  VolumeName?: string;
+}
+
+function diskInfo(device: string): DiskInfo {
+  const xml = run('diskutil', ['info', '-plist', device]);
+  return JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', '-'], xml)) as DiskInfo;
+}
+
+function isDevice(device: string): boolean {
+  return /^\/dev\/disk\d+$/.test(device);
+}
+
+// A RAM disk this run may format or detach: a virtual disk image of exactly our size that is
+// either still blank or carries this run's volume name. Anything else is left alone.
+function isOurRamDisk(info: DiskInfo, volume: string | undefined): boolean {
+  return (
+    info.BusProtocol === 'Disk Image' &&
+    info.VirtualOrPhysical === 'Virtual' &&
+    info.TotalSize === RAM_DISK_BYTES &&
+    (info.Content === '' || (volume !== undefined && info.VolumeName === volume))
+  );
+}
+
+function detachRamDisk(device: string, volume: string | undefined): void {
+  if (!isDevice(device)) return;
+  let info: DiskInfo;
+  try {
+    info = diskInfo(device);
+  } catch {
+    return; // already gone
+  }
+  if (!isOurRamDisk(info, volume)) {
+    console.warn(`left ${device} attached: it is not this run's RAM disk`);
+    return;
+  }
+  try {
+    run('hdiutil', ['detach', device]);
+  } catch {
+    run('hdiutil', ['detach', '-force', device]);
+  }
+}
+
+function nativeBin(binDir: string, name: 'initdb' | 'pg_ctl' | 'postgres'): string {
+  const path = join(binDir, name);
+  if (!existsSync(path)) throw new Error(`${path} not found: VR_PG_BIN must name a PostgreSQL 18 bin directory`);
+  return path;
+}
+
+function assertPortFree(host: string, port: number): Promise<void> {
+  return new Promise((resolvePromise, reject) => {
+    const server = net.createServer();
+    server.once('error', (err: NodeJS.ErrnoException) => reject(new Error(`${host}:${port} is not free (${err.code})`)));
+    server.listen(port, host, () => server.close(() => resolvePromise()));
+  });
+}
+
+async function upNative(state: DbState): Promise<void> {
+  const binDir = resolve(process.env.VR_PG_BIN!);
+  const initdb = nativeBin(binDir, 'initdb');
+  const pgCtl = nativeBin(binDir, 'pg_ctl');
+  const version = run(nativeBin(binDir, 'postgres'), ['--version']);
+  if (!/\(PostgreSQL\) 18\./.test(version)) throw new Error(`PostgreSQL 18 required, found: ${version}`);
+  await assertPortFree(state.host, state.port);
+
+  const volume = `vrpg${randomBytes(4).toString('hex')}`;
+  const device = run('hdiutil', ['attach', '-nomount', `ram://${RAM_DISK_BYTES / 512}`]);
+  if (!isDevice(device)) throw new Error(`unexpected hdiutil output: ${JSON.stringify(device)}`);
+  Object.assign(state, { binDir, ramDisk: device, ramVolume: volume });
+  writeState(state); // from here on `down` can clean up, whatever fails next
+  if (!isOurRamDisk(diskInfo(device), undefined)) throw new Error(`refusing to format ${device}: not a blank RAM disk`);
+  run('diskutil', ['erasevolume', 'HFS+', volume, device]);
+  const mount = `/Volumes/${volume}`;
+  if (!existsSync(mount)) throw new Error(`RAM disk is not mounted at ${mount}`);
+
+  state.dataDir = join(mount, 'data');
+  writeState(state);
+  const pwfile = join(mount, 'superuser.pw');
+  writeFileSync(pwfile, `${state.superPassword}\n`, { mode: 0o600 });
+  try {
+    run(initdb, ['-D', state.dataDir, '-U', state.superuser, `--pwfile=${pwfile}`, '-A', 'scram-sha-256',
+      '-E', 'UTF8', '--locale=C', '--no-instructions']);
+  } finally {
+    rmSync(pwfile, { force: true });
+  }
+  const options = [
+    `-c listen_addresses=${state.host}`,
+    `-c port=${state.port}`,
+    `-c unix_socket_directories=${mount}`,
+    '-c max_connections=300',
+    '-c log_min_messages=warning',
+    '-c lock_timeout=0',
+  ].join(' ');
+  run(pgCtl, ['-D', state.dataDir, '-l', join(mount, 'server.log'), '-w', '-t', '60', '-o', options, 'start']);
+}
+
+function downNative(state: DbState): void {
+  if (state.binDir && state.dataDir && existsSync(join(state.dataDir, 'postmaster.pid'))) {
+    try {
+      run(join(state.binDir, 'pg_ctl'), ['-D', state.dataDir, '-m', 'immediate', '-w', '-t', '30', 'stop']);
+    } catch (err) {
+      console.warn(String(err));
+    }
+  }
+  if (state.ramDisk) detachRamDisk(state.ramDisk, state.ramVolume);
+  console.log(`stopped PostgreSQL and removed RAM disk ${state.ramDisk ?? ''}`.trim());
+}
+
+// ---------------------------------------------------------------------------------------------
+
+export function serverRunning(): boolean {
+  const state = tryReadState();
+  if (!state) return false;
+  if (state.engine === 'native') return Boolean(state.dataDir && existsSync(join(state.dataDir, 'postmaster.pid')));
+  return containerExists();
+}
+
 export function down(): void {
-  if (containerExists()) {
-    docker(['rm', '-f', '-v', CONTAINER], true);
+  const state = tryReadState();
+  if (state?.engine === 'native') {
+    downNative(state);
+  } else if (containerExists()) {
+    docker(['rm', '-f', '-v', CONTAINER]);
     console.log(`removed container ${CONTAINER}`);
   }
   rmSync(STATE_FILE, { force: true });
@@ -73,7 +257,7 @@ async function waitForServer(state: DbState, timeoutMs = 90_000): Promise<string
     });
     try {
       await client.connect();
-      const r = await client.query<{ v: string }>('SHOW server_version');
+      const r = await client.query<{ v: string }>("SELECT current_setting('server_version') AS v");
       await client.end();
       return r.rows[0]?.v ?? 'unknown';
     } catch (err) {
@@ -87,6 +271,7 @@ async function waitForServer(state: DbState, timeoutMs = 90_000): Promise<string
 
 export async function up(): Promise<DbState> {
   down();
+  const engine: Engine = process.env.VR_PG_BIN ? 'native' : 'docker';
   const state: DbState = {
     host: HOST,
     port: PORT,
@@ -94,30 +279,24 @@ export async function up(): Promise<DbState> {
     superuser: 'postgres',
     superPassword: randomBytes(24).toString('hex'),
     migratorPassword: randomBytes(24).toString('hex'),
-    image: IMAGE,
+    engine,
   };
-  docker([
-    'run', '-d', '--name', CONTAINER,
-    '-p', `${HOST}:${PORT}:5432`,
-    '--tmpfs', '/var/lib/postgresql:rw,size=1g',
-    '--shm-size', '256m',
-    '-e', `POSTGRES_PASSWORD=${state.superPassword}`,
-    '-e', 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256',
-    IMAGE,
-    '-c', 'max_connections=300',
-    '-c', 'log_min_messages=warning',
-    '-c', 'lock_timeout=0',
-  ], true);
-  state.serverVersion = await waitForServer(state);
-  mkdirSync(dirname(STATE_FILE), { recursive: true });
-  writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 });
-  chmodSync(STATE_FILE, 0o600);
-  await bootstrap(state);
-  const applied = await migrate({
-    host: state.host, port: state.port, database: state.database, user: 'vr_migrator', password: state.migratorPassword,
-  });
-  console.log(`PostgreSQL ${state.serverVersion} on ${HOST}:${PORT} (tmpfs); applied ${applied.applied.length} migrations`);
-  return state;
+  try {
+    if (engine === 'native') await upNative(state);
+    else upDocker(state);
+    state.serverVersion = await waitForServer(state);
+    writeState(state);
+    await bootstrap(state);
+    const applied = await migrate({
+      host: state.host, port: state.port, database: state.database, user: 'vr_migrator', password: state.migratorPassword,
+    });
+    console.log(`PostgreSQL ${state.serverVersion} on ${HOST}:${PORT} (${engine === 'native' ? 'RAM disk' : 'tmpfs'}); `
+      + `applied ${applied.applied.length} migrations`);
+    return state;
+  } catch (err) {
+    down();
+    throw err;
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

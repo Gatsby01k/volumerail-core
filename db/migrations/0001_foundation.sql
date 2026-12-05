@@ -403,15 +403,18 @@ CREATE TABLE vr.account_balance (
   FOREIGN KEY (tenant_id, book_id, account_id) REFERENCES vr.account (tenant_id, book_id, account_id)
 );
 
+-- SECURITY INVOKER on purpose: it reads the account as the writer of the balance row does (see
+-- vr.assert_journal_balanced in 0002).
 CREATE FUNCTION vr.check_balance_row() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE v_side char(1); v_floor text; v_code text;
 BEGIN
   SELECT a.normal_side, a.floor_policy, a.chart_code INTO STRICT v_side, v_floor, v_code
   FROM vr.account a WHERE a.account_id = NEW.account_id;
-  IF NEW.balance <> CASE WHEN v_side = 'D' THEN NEW.debit_total - NEW.credit_total
-                         ELSE NEW.credit_total - NEW.debit_total END THEN
+  -- Parenthesised: PL/pgSQL would otherwise end the IF condition at the CASE's THEN.
+  IF NEW.balance <> (CASE WHEN v_side = 'D' THEN NEW.debit_total - NEW.credit_total
+                          ELSE NEW.credit_total - NEW.debit_total END) THEN
     RAISE EXCEPTION USING ERRCODE = 'VR500', MESSAGE = format('balance projection of %s is inconsistent', v_code);
   END IF;
   IF v_floor = 'NONNEGATIVE' AND NEW.balance < 0 THEN

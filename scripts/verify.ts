@@ -1,4 +1,4 @@
-// Full local verification:
+// Full verification, local or in CI (.github/workflows/verify.yml):
 //   1. typecheck  2. unit tests  3. fresh PostgreSQL 18 (127.0.0.1, data in memory) + bootstrap
 //   + migrations  4. PostgreSQL acceptance tests  5. unsafe variants (scripts/unsafe-variants.ts)
 //   6. evidence in .tmp/evidence/, redacted and scanned  7. remove the database
@@ -15,7 +15,7 @@
 // each of them shows the canary redacted, and no evidence file holds a secret or anything that
 // redaction would still change.
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -209,9 +209,35 @@ if (problems.length) {
   failed = true;
   for (const p of problems) console.error(p);
 }
+/** What the evidence was produced from: the commit, whether the tree had changes, platform, CI run. */
+function provenance() {
+  const git = (...argv: string[]): string | undefined => {
+    try {
+      return execFileSync('git', argv, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch {
+      return undefined;
+    }
+  };
+  const status = git('status', '--porcelain');
+  const env = process.env;
+  return {
+    commit: git('rev-parse', 'HEAD') ?? null,
+    worktree_clean: status === undefined ? null : status === '',
+    platform: `${process.platform}-${process.arch}`,
+    ci: env.GITHUB_ACTIONS === 'true'
+      ? {
+          run: `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`,
+          event: env.GITHUB_EVENT_NAME,
+          runner_image: `${env.ImageOS ?? '?'} ${env.ImageVersion ?? '?'}`,
+        }
+      : null,
+  };
+}
+
 const summary = {
   generated_at: new Date().toISOString(),
   result: failed ? 'FAILED' : 'PASSED',
+  provenance: provenance(),
   node: process.version,
   postgres: state
     ? {

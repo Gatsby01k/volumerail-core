@@ -293,7 +293,7 @@ Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON
      - `postgres-server.log`;
    - scans that evidence for leaks;
    - removes the server and the RAM disk, also on failure.
-4. Without `VR_PG_BIN`, the same command uses Docker (`postgres:18-alpine`, data in tmpfs). That path has not been executed yet.
+4. Without `VR_PG_BIN`, the same command uses Docker (`postgres:18-alpine` pinned by digest, data in tmpfs). CI runs this path (`.github/workflows/verify.yml`); this document records no run of it yet.
 5. A model failure prints its seed and steps; `VR_MODEL_SEED=<n>` replays it.
 6. To iterate: `npm run db:up` keeps a server running. `npm run test:pg` runs the tests against it, one file at a time. `npm run unsafe` runs the variants, and `npm run unsafe -- --write-doc` also rewrites [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md).
 
@@ -301,7 +301,7 @@ Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON
 
 - **Independent review.** A qualified reviewer must review the journal and ownership fixtures (`contracts/*.json`, the ledger tests). The foundation requires this for acceptance.
 - **Independent test oracle.** The tests and the kernel were written by the same author. Passing tests show that the kernel does what the tests expect, not that the expectations match the foundation.
-- **The Docker engine and other platforms.** Everything ran on macOS arm64 with the native engine. The `postgres:18-alpine` path, Linux and CI were not run.
+- **The Docker engine and other platforms.** The recorded runs used macOS arm64 with the native engine. The `postgres:18-alpine` path on Linux runs in CI; its result is not recorded here yet.
 - **Invariant and failure traceability.** INV01–INV30 and the F-scenarios cannot be traced by number. Their texts (`data/registers.json`, `data/failure-matrix.json`) were not available. See [TRACEABILITY.md](TRACEABILITY.md).
 - **Comparison with the foundation's reference artifacts.** These were not available:
   - reference SQL;
@@ -326,7 +326,6 @@ Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON
 - **Redaction beyond its patterns.** See "Redaction of logs and evidence" › Limits.
 - **Not built:**
   - a production log and evidence pipeline;
-  - CI;
   - an outbox publisher;
   - a fake provider (tests inject observations through `record_observation`);
   - trustworthy human authentication (persons are bound to database logins as fixtures).

@@ -7,7 +7,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, approveDestination, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL, merchantWorld,
-  payout, rejectsWith, scalar, uid, type MerchantWorld, type Settlement,
+  payout, rejectsWith, resume, scalar, uid, type MerchantWorld, type Settlement,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -68,7 +68,8 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
 }
 
 /** A merchant tenant after two people allowlist a destination and correct a prefund, a payout goes
- *  out through the gateway, operations settles and then revokes the destination. */
+ *  out through the gateway, operations settles and then revokes the destination, and the tenant is
+ *  paused and resumed by two people. */
 async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>> }> {
   const w = await merchantWorld();
   const fin = await financeFor(w.tenant);
@@ -79,6 +80,8 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   const d = await approveDestination(w, fin);
   await w.ops.call<Settlement>('commit_settlement', [`settle-${uid()}`, w.book, '1000', d.destination_id]);
   await w.ops.call('revoke_settlement_destination', [w.book, 'the merchant reported a compromised account']);
+  await w.ops.call('pause_tenant', ['the merchant reported a compromised account']);
+  await resume(w, fin);
   return { w, fin };
 }
 
@@ -135,7 +138,8 @@ describe('staff identities', () => {
     }
   });
 
-  test('after approvals, a correction, a payout and a settlement, nothing a merchant login can read names a login or a person', async () => {
+  test('after approvals, a correction, a payout, a settlement and a resume, nothing a merchant login can read names a login '
+     + 'or a person', async () => {
     const { w, fin } = await busyTenant();
     const { all, recorded } = await identitiesOf(w.tenant);
 

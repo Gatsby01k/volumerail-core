@@ -294,11 +294,11 @@ export async function prefund(w: MerchantWorld, amount: string): Promise<string>
 /** Finance logins of one tenant: person A twice (two logins, one approver) and person B. */
 export interface FinancePair { personA: string; personB: string; makerA: Kernel; makerA2: Kernel; checkerB: Kernel }
 
-export async function financeFor(tenant: string): Promise<FinancePair> {
-  const personA = await person('finance-a');
-  const personB = await person('finance-b');
-  const [makerA, makerA2, checkerB] = await Promise.all([
-    bound('finance', tenant, personA), bound('finance', tenant, personA), bound('finance', tenant, personB)]);
+export async function financeFor(tenant: string, database = state.database): Promise<FinancePair> {
+  const personA = await person('finance-a', database);
+  const personB = await person('finance-b', database);
+  const login = (p: string) => bound('finance', tenant, p, {}, 10, database);
+  const [makerA, makerA2, checkerB] = await Promise.all([login(personA), login(personA), login(personB)]);
   return { personA, personB, makerA, makerA2, checkerB };
 }
 
@@ -357,6 +357,49 @@ export function settlementDestination(w: MerchantWorld): Promise<Destination> {
   let d = destinations.get(w);
   if (!d) destinations.set(w, (d = approveDestination(w)));
   return d;
+}
+
+/** Control proposals (0013): resume a paused tenant, or unfreeze a frozen book, by two people. */
+export interface BookExposure {
+  authority_epoch?: string;
+  book_id: string;
+  asset_id: string;
+  restriction_state: string;
+  restriction_reason: string | null;
+  incidents: { incident_id: string; kind: string; order_id: string | null; amount: string | null }[];
+  disputed: string;
+  deficit: string;
+  committed_unresolved: { instruction_id: string; order_id: string; state: string; amount: string }[];
+  held_principal: string;
+  unfrozen_before: number;
+}
+export interface TenantExposure {
+  authority_epoch: string;
+  tenant_id: string;
+  execution_state: string;
+  paused_reason: string | null;
+  control_version: string;
+  books: BookExposure[];
+}
+export interface ControlProposal<E = TenantExposure | BookExposure> {
+  proposal_id: string; payload_digest: string; expires_at: string; control_version?: number; exposure: E;
+}
+export interface Resumed { tenant_id: string; execution_state: string; control_version: number; change_id: string }
+export interface Unfrozen { book_id: string; restriction_state: string; change_id: string }
+
+export const proposeResume = (w: MerchantWorld, ttlSeconds = 600, reason = 'the incident is resolved; exposure reviewed') =>
+  w.ops.call<ControlProposal<TenantExposure>>('propose_resume', [reason, `incident-report-${uid()}`, ttlSeconds]);
+export const approveResume = (k: Kernel, p: ControlProposal) =>
+  k.call<Resumed>('approve_resume', [p.proposal_id, p.payload_digest]);
+export const proposeUnfreeze = (w: MerchantWorld, ttlSeconds = 600, reason = 'the incident is understood; exposure reviewed') =>
+  w.ops.call<ControlProposal<BookExposure>>('propose_unfreeze', [w.book, reason, `incident-report-${uid()}`, ttlSeconds]);
+export const approveUnfreeze = (k: Kernel, p: ControlProposal) =>
+  k.call<Unfrozen>('approve_unfreeze', [p.proposal_id, p.payload_digest]);
+
+/** Resume the world's paused tenant: its operations person proposes, finance person B approves. */
+export async function resume(w: MerchantWorld, f?: FinancePair): Promise<Resumed> {
+  const fin = f ?? await financeFor(w.tenant);
+  return approveResume(fin.checkerB, await proposeResume(w));
 }
 
 export interface Settlement {

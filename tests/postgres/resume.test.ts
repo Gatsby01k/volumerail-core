@@ -1,0 +1,307 @@
+// Two-person resume and unfreeze (0013): a paused tenant resumes, and a frozen funding perimeter
+// opens again, only when an operations person proposes it and a different person in finance
+// approves that exact proposal while what it describes still holds: the control version, the
+// exposure (pause, epoch, incidents, disputed debit, deficit, unresolved instructions, held
+// principal) and no open recovery. A deficit and a gap found by a recovery are not lifted by an
+// approval.
+
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import {
+  admin, adminFor, approveResume, approveUnfreeze, assertBookIntegrity, bound, copyDatabase, dropDatabase, executed, financeFor,
+  merchantWorld, nonZero, outboxTypes, payout, prefund, proposeResume, proposeUnfreeze, provisioner, rejectsWith, row,
+  scalar, sleep, uid, uuid, type MerchantWorld,
+} from './harness.ts';
+
+const REASON = 'the incident is resolved; exposure reviewed';
+
+/** The person behind the world's operations login. */
+const opsPerson = (w: MerchantWorld) =>
+  scalar<string>('SELECT person_id::text FROM vr.login_binding WHERE login_name = $1', [w.ops.login]);
+
+const epoch = () => scalar<string>('SELECT current_epoch::text FROM vr.authority_epoch');
+
+describe('two-person resume and unfreeze', () => {
+  test('a paused tenant resumes only when operations proposes and a different person in finance approves '
+     + 'the exact proposal', async () => {
+    const w = await merchantWorld();
+    const f = await financeFor(w.tenant);
+    await prefund(w, '5000');
+    const inflight = await payout(w, { amount: '1000' });
+    await w.gateway.call('commit_dispatch', [inflight.instruction_id]);
+    await payout(w, { amount: '400' });
+    await rejectsWith(proposeResume(w), 'VR412', /not paused/);
+    await w.ops.call('pause_tenant', ['incident 7: processor degraded']);
+
+    // Operations proposes, finance cannot. The proposal records the control version and what the
+    // tenant would resume into.
+    await rejectsWith(f.makerA.pool.query('SELECT vr_api.propose_resume($1, $2, $3)', [REASON, 'incident-7', 600]), '42501');
+    await rejectsWith(w.ops.call('propose_resume', ['no', 'incident-7', 600]), 'VR422', /reason/);
+    await rejectsWith(w.ops.call('propose_resume', [REASON, 'incident-7', 0]), 'VR422', /lifetime/);
+    const prop = await proposeResume(w);
+    assert.equal(prop.control_version, 2);
+    assert.deepEqual(prop.exposure, {
+      authority_epoch: await epoch(), tenant_id: w.tenant, execution_state: 'PAUSED',
+      paused_reason: 'incident 7: processor degraded', control_version: '2',
+      books: [{
+        book_id: w.book, asset_id: w.asset, restriction_state: 'OPEN', restriction_reason: null, incidents: [],
+        disputed: '0', deficit: '0', held_principal: '400', unfrozen_before: 0,
+        committed_unresolved: [{ instruction_id: inflight.instruction_id, order_id: inflight.order_id,
+                                 state: 'DISPATCH_COMMITTED', amount: '1000' }],
+      }],
+    });
+
+    // Operations cannot approve, and neither can the proposer's own person through a finance login.
+    await rejectsWith(w.ops.pool.query('SELECT vr_api.approve_resume($1, $2)', [prop.proposal_id, prop.payload_digest]),
+      '42501');
+    const sameAsMaker = await bound('finance', w.tenant, await opsPerson(w));
+    await rejectsWith(approveResume(sameAsMaker, prop), 'VR428', /different people/);
+    await rejectsWith(f.checkerB.call('approve_resume', [prop.proposal_id, '0'.repeat(64)]), 'VR409', /digest/);
+    // Another tenant's finance does not see the proposal.
+    const other = await merchantWorld();
+    await rejectsWith(approveResume((await financeFor(other.tenant)).checkerB, prop), 'VR403');
+    await rejectsWith(payout(w, { amount: '1' }), 'VR423', /paused/);
+
+    const r = await approveResume(f.checkerB, prop);
+    assert.deepEqual([r.execution_state, r.control_version], ['ACTIVE', 3]);
+    await rejectsWith(approveResume(f.checkerB, prop), 'VR409', /already consumed/);
+    assert.equal((await payout(w, { amount: '10' })).state, 'RESERVED');
+
+    // The lift is recorded: what it lifted, under which epoch, on which proposal. The consumed
+    // approval points to it.
+    assert.deepEqual(await row(
+      `SELECT kind, book_id, control_version::text, lifted_reason, authority_epoch::text, proposal_id::text
+         FROM vr.control_change WHERE change_id = $1`, [r.change_id]),
+      { kind: 'TENANT_RESUMED', book_id: null, control_version: '3', lifted_reason: 'incident 7: processor degraded',
+        authority_epoch: prop.exposure.authority_epoch, proposal_id: prop.proposal_id });
+    assert.deepEqual(await row(
+      `SELECT checker_person_id::text, result_control_change_id::text, result_journal_id, result_destination_id
+         FROM vr.approval_consumption WHERE proposal_id = $1`, [prop.proposal_id]),
+      { checker_person_id: f.personB, result_control_change_id: r.change_id, result_journal_id: null,
+        result_destination_id: null });
+    assert.deepEqual(await row('SELECT execution_state, paused_reason FROM vr.tenant WHERE tenant_id = $1', [w.tenant]),
+      { execution_state: 'ACTIVE', paused_reason: null });
+    assert.deepEqual(await outboxTypes(w.tenant, w.tenant), ['tenant.paused', 'tenant.resumed']);
+    // The merchant sees that its tenant resumed and on which proposal, not who proposed or approved it.
+    assert.deepEqual((await w.api.pool.query('SELECT kind, proposal_id::text FROM vr.control_change')).rows,
+      [{ kind: 'TENANT_RESUMED', proposal_id: prop.proposal_id }]);
+    await rejectsWith(w.api.pool.query('SELECT maker_person_id FROM vr.approval_proposal'), '42501');
+    await assertBookIntegrity(w.book);
+  });
+
+  test('an approval covers the tenant as proposed: a pause since, a changed exposure, an edit or expiry refuses it', async () => {
+    const w = await merchantWorld();
+    const f = await financeFor(w.tenant);
+    await prefund(w, '5000');
+    const inflight = await payout(w, { amount: '1000' });
+    await w.gateway.call('commit_dispatch', [inflight.instruction_id]);
+    const held = await payout(w, { amount: '400' });
+    await w.ops.call('pause_tenant', ['incident 8: callbacks delayed']);
+
+    // A pause while paused changes no state but is a new control decision: a resume proposed
+    // before it no longer applies.
+    const early = await proposeResume(w);
+    const again = await w.ops.call<{ changed: boolean; control_version: number }>('pause_tenant',
+      ['incident 9: a second alert']);
+    await rejectsWith(approveResume(f.checkerB, early), 'VR412', /control state changed/);
+    assert.deepEqual([again.changed, again.control_version], [false, 3]);
+    assert.equal(await scalar('SELECT paused_reason FROM vr.tenant WHERE tenant_id = $1', [w.tenant]),
+      'incident 8: callbacks delayed; incident 9: a second alert');
+
+    // Evidence still applies while paused. Once it resolves the instruction, the tenant is no
+    // longer the one the checker would approve.
+    const before = await proposeResume(w);
+    await executed(w, inflight.provider_execution_id, '1000');
+    await rejectsWith(approveResume(f.checkerB, before), 'VR412', /exposure changed/);
+
+    // A proposal cannot be edited. One edited behind the kernel's back (a superuser bypassing its
+    // triggers) to describe the tenant as it is now no longer matches its digest.
+    const edited = await proposeResume(w);
+    await w.api.call('cancel_order', [held.order_id]);
+    const describeNow = 'UPDATE vr.approval_proposal SET exposure = vr.tenant_exposure(tenant_id) WHERE proposal_id = $1';
+    await rejectsWith(admin.query(describeNow, [edited.proposal_id]), 'VR500');
+    const client = await admin.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL session_replication_role = replica');
+      await client.query(describeNow, [edited.proposal_id]);
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+    await rejectsWith(approveResume(f.checkerB, edited), 'VR409', /digest/);
+
+    const short = await proposeResume(w, 1);
+    await sleep(1100);
+    await rejectsWith(approveResume(f.checkerB, short), 'VR410');
+
+    // The tenant as it is now, approved by a second person, resumes.
+    const current = await proposeResume(w);
+    assert.deepEqual(current.exposure.books.map((b) => [b.committed_unresolved, b.held_principal]), [[[], '0']]);
+    assert.equal((await approveResume(f.checkerB, current)).control_version, 4);
+    await rejectsWith(approveResume(f.checkerB, before), 'VR412', /control state changed/);
+    assert.deepEqual(await outboxTypes(w.tenant, w.tenant), ['tenant.paused', 'tenant.paused', 'tenant.resumed']);
+  });
+
+  test('a frozen perimeter is unfrozen by two people over its exposure; a deficit keeps it frozen', async () => {
+    const w = await merchantWorld();
+    const f = await financeFor(w.tenant);
+    await prefund(w, '5000');
+    await rejectsWith(proposeUnfreeze(w), 'VR412', /not frozen/);
+
+    // A debit that the kernel cannot attribute is held as disputed (X900) and freezes the perimeter.
+    assert.equal((await executed(w, uuid(), '50')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
+    await rejectsWith(payout(w, { amount: '10' }), 'VR423', /frozen/);
+    await rejectsWith(f.makerA.pool.query('SELECT vr_api.propose_unfreeze($1, $2, $3, $4)', [w.book, REASON, 'ticket', 600]),
+      '42501');
+    await rejectsWith(merchantWorld().then((o) => o.ops.call('propose_unfreeze', [w.book, REASON, 'ticket', 600])), 'VR403');
+    const prop = await proposeUnfreeze(w);
+    const { incidents, ...facts } = prop.exposure;
+    assert.deepEqual(facts, {
+      authority_epoch: await epoch(), book_id: w.book, asset_id: w.asset, restriction_state: 'FROZEN',
+      restriction_reason: 'UNKNOWN_IDENTITY_DEBIT', disputed: '50', deficit: '0', committed_unresolved: [],
+      held_principal: '0', unfrozen_before: 0,
+    });
+    assert.deepEqual(incidents.map((i) => [i.kind, i.amount]), [['UNKNOWN_IDENTITY_DEBIT', '50']]);
+
+    // The proposer's own person cannot approve it, and a resume approval does not take it.
+    const sameAsMaker = await bound('finance', w.tenant, await opsPerson(w));
+    await rejectsWith(approveUnfreeze(sameAsMaker, prop), 'VR428', /different people/);
+    await rejectsWith(approveResume(f.checkerB, prop), 'VR412', /not a tenant resume/);
+
+    // A second debit after the proposal changes what the checker would approve.
+    await executed(w, uuid(), '20');
+    await rejectsWith(approveUnfreeze(f.checkerB, prop), 'VR412', /exposure changed/);
+    const current = await proposeUnfreeze(w);
+    assert.deepEqual(current.exposure.incidents.map((i) => i.amount), ['50', '20']);
+    const u = await approveUnfreeze(f.checkerB, current);
+    assert.equal(u.restriction_state, 'OPEN');
+    await rejectsWith(approveUnfreeze(f.checkerB, current), 'VR409', /already consumed/);
+    assert.equal((await payout(w, { amount: '10' })).state, 'RESERVED');
+    assert.deepEqual(await row(
+      'SELECT kind, book_id::text, control_version, lifted_reason FROM vr.control_change WHERE change_id = $1', [u.change_id]),
+      { kind: 'BOOK_UNFROZEN', book_id: w.book, control_version: null, lifted_reason: 'UNKNOWN_IDENTITY_DEBIT' });
+    assert.deepEqual((await outboxTypes(w.tenant, w.book)).filter((t) => t === 'book.unfrozen'), ['book.unfrozen']);
+    // Unfreezing moves no money: the disputed debits stay recorded.
+    assert.equal((await nonZero(w.book)).X900, 70n);
+
+    // A new incident freezes the book again. It needs its own approval, and its exposure counts
+    // the earlier unfreeze.
+    await executed(w, uuid(), '30');
+    await rejectsWith(payout(w, { amount: '10' }), 'VR423', /frozen/);
+    const next = await proposeUnfreeze(w);
+    assert.equal(next.exposure.unfrozen_before, 1);
+
+    // A debit beyond the remaining cash leaves a deficit (X901): no approval lifts that freeze.
+    const cash = (await nonZero(w.book)).P100!;
+    await executed(w, uuid(), String(cash + 100n));
+    await rejectsWith(proposeUnfreeze(w), 'VR423', /deficit of 100.*loss allocation/);
+    await rejectsWith(approveUnfreeze(f.checkerB, next), 'VR423', /deficit of 100/);
+    assert.equal(await scalar('SELECT restriction_state FROM vr.book WHERE book_id = $1', [w.book]), 'FROZEN');
+    await assertBookIntegrity(w.book);
+  });
+
+  test('while a recovery is open nothing resumes and no perimeter is unfrozen; a recovery since a proposal '
+     + 'invalidates it', async () => {
+    // A recovery pauses every tenant, so it runs in a copy of the database under test.
+    const db = await copyDatabase('vr_controls');
+    const w = await merchantWorld({ database: db });
+    const f = await financeFor(w.tenant, db);
+    await prefund(w, '5000');
+    await executed(w, uuid(), '50');
+    await w.ops.call('pause_tenant', [`incident ${uid()}: provider outage`]);
+    const resumeBefore = await proposeResume(w);
+    const unfreezeBefore = await proposeUnfreeze(w);
+
+    // The tenant was paused already, so the recovery leaves its control version; the epoch moves.
+    const prov = await provisioner(db);
+    const recovery = await prov.call<{ recovery_id: string; recovery_epoch: number }>('prov_begin_recovery', ['restore drill']);
+    // Proposals are taken during the inventory; their approvals wait for it, as do those of earlier ones.
+    const resumeDuring = await proposeResume(w);
+    const unfreezeDuring = await proposeUnfreeze(w);
+    assert.equal(resumeDuring.exposure.authority_epoch, String(recovery.recovery_epoch));
+    await rejectsWith(approveResume(f.checkerB, resumeDuring), 'VR423', /recovery is open/);
+    await rejectsWith(approveUnfreeze(f.checkerB, unfreezeDuring), 'VR423', /recovery is open/);
+    await rejectsWith(approveResume(f.checkerB, resumeBefore), 'VR423', /recovery is open/);
+    await rejectsWith(approveUnfreeze(f.checkerB, unfreezeBefore), 'VR423', /recovery is open/);
+
+    await prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 0]);
+    // What was proposed before the recovery described another epoch, so it no longer applies.
+    await rejectsWith(approveResume(f.checkerB, resumeBefore), 'VR412', /exposure changed/);
+    await rejectsWith(approveUnfreeze(f.checkerB, unfreezeBefore), 'VR412', /exposure changed/);
+    // What was proposed during it still describes the tenant and the book.
+    await approveResume(f.checkerB, resumeDuring);
+    await approveUnfreeze(f.checkerB, unfreezeDuring);
+    assert.equal((await payout(w, { amount: '10' })).state, 'RESERVED');
+    await dropDatabase(db);
+  });
+
+  test('a resume or an unfreeze and a recovery declared at the same time cannot miss each other', async () => {
+    const db = await copyDatabase('vr_controls');
+    const w = await merchantWorld({ database: db });
+    const f = await financeFor(w.tenant, db);
+    const prov = await provisioner(db);
+    await prefund(w, '1000');
+    await executed(w, uuid(), '50');
+    const executionState = () => scalar<string>('SELECT execution_state FROM vr.tenant WHERE tenant_id = $1', [w.tenant],
+                                                adminFor(db));
+    /** A login of the given purpose whose commands stop just before COMMIT until released. */
+    const held = async (purpose: 'finance' | 'provisioning', personId: string | null) => {
+      let reached!: () => void;
+      let release!: () => void;
+      const atCommit = new Promise<void>((r) => { reached = r; });
+      const gate = new Promise<void>((r) => { release = r; });
+      const k = await bound(purpose, purpose === 'finance' ? w.tenant : null, personId,
+                            { beforeCommit: async () => { reached(); await gate; } }, 10, db);
+      return { k, atCommit, release };
+    };
+
+    // The resume is in flight when the recovery is declared: the declaration waits for it, then
+    // pauses the tenant again.
+    await w.ops.call('pause_tenant', ['incident: provider outage']);
+    const first = await held('finance', f.personB);
+    let declared = false;
+    let declaring: Promise<{ recovery_id: string }> | undefined;
+    try {
+      const approving = approveResume(first.k, await proposeResume(w));
+      await first.atCommit;
+      declaring = prov.call<{ recovery_id: string }>('prov_begin_recovery', ['restore drill'])
+        .finally(() => { declared = true; });
+      await sleep(400);
+      assert.equal(declared, false, 'the declaration waits for the resume in flight');
+      first.release();
+      assert.equal((await approving).execution_state, 'ACTIVE');
+    } finally {
+      first.release();
+      await first.k.close();
+    }
+    const recovery = await declaring!;
+    assert.equal(await executionState(), 'PAUSED', 'the recovery paused the resumed tenant again');
+    await prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 0]);
+
+    // The recovery is being declared when a resume and an unfreeze are approved: each approval waits
+    // for it, then sees it.
+    const [resumeProposal, unfreezeProposal] = [await proposeResume(w), await proposeUnfreeze(w)];
+    const second = await held('provisioning', null);
+    let settled = 0;
+    let approvals: Promise<unknown>[] = [];
+    try {
+      const declaringAgain = second.k.call('prov_begin_recovery', ['second drill']);
+      await second.atCommit;
+      approvals = [approveResume(f.checkerB, resumeProposal), approveUnfreeze(f.checkerB, unfreezeProposal)]
+        .map((a) => a.finally(() => { settled += 1; }));
+      for (const a of approvals) a.catch(() => undefined);
+      await sleep(400);
+      assert.equal(settled, 0, 'the approvals wait for the recovery being declared');
+      second.release();
+      await declaringAgain;
+    } finally {
+      second.release();
+      await second.k.close();
+    }
+    for (const a of approvals) await rejectsWith(a, 'VR423', /recovery is open/);
+    assert.equal(await executionState(), 'PAUSED');
+    assert.equal(await scalar('SELECT restriction_state FROM vr.book WHERE book_id = $1', [w.book], adminFor(db)), 'FROZEN');
+    await dropDatabase(db);
+  });
+});

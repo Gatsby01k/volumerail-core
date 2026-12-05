@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 29 killed, 1 held, 30 in total.**
+**Result: every variant behaved as expected — 40 killed, 1 held, 41 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -45,6 +45,17 @@ These variants show that these particular defects are detected. They do not show
 | U28 | An approval trusts the stored digest of a mutated destination proposal | An approval covers exactly the destination its proposal named | KILLED | **KILLED** |
 | U29 | A merchant login reads who made and who approved each proposal | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
 | U30 | A merchant login reads which login recorded each journal | Merchant logins read no login that recorded a row | KILLED | **KILLED** |
+| U31 | The proposer approves their own resume | A paused tenant resumes only on a second person's approval | KILLED | **KILLED** |
+| U32 | A pause while paused leaves an earlier resume proposal valid | A resume covers the control state it was proposed for; a later pause invalidates it | KILLED | **KILLED** |
+| U33 | A resume is approved after the tenant's exposure changed | A resume covers the exposure it was proposed for | KILLED | **KILLED** |
+| U34 | An approval trusts the stored digest of an edited resume proposal | A resume covers exactly what its proposal described | KILLED | **KILLED** |
+| U35 | The proposer approves their own unfreeze | A frozen perimeter opens only on a second person's approval | KILLED | **KILLED** |
+| U36 | Two people unfreeze a perimeter with a deficit | A deficit keeps the perimeter frozen until a loss allocation | KILLED | **KILLED** |
+| U37 | Two people unfreeze a perimeter with a gap that a recovery found | A recovery gap keeps the perimeter frozen until an approved reconstruction | KILLED | **KILLED** |
+| U38 | An unfreeze is approved after the perimeter's exposure changed | An unfreeze covers the exposure it was proposed for | KILLED | **KILLED** |
+| U39 | A perimeter is unfrozen while the receipt inventory is open | No perimeter is unfrozen before the inventory is complete | KILLED | **KILLED** |
+| U40 | A resume reads the authority epoch without locking it | A resume and a recovery declared at the same time cannot miss each other | KILLED | **KILLED** |
+| U41 | An unfreeze reads the authority epoch without locking it | An unfreeze and a recovery declared at the same time cannot miss each other | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -274,12 +285,12 @@ Mirrors the foundation's control: RB05: "If receipt completeness or provider his
 
 Edits:
 
-- `vr_api.prov_resume_tenant: IF false THEN -- UNSAFE: resume ignores the open recovery`
+- `vr_api.approve_resume: IF false THEN -- UNSAFE: resume ignores the open recovery`
 
 Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /recovery is open/, but the command succeeded: {"tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
+AssertionError [ERR_ASSERTION]: expected VR423 /recovery is open/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
 ```
 
 ## U16 — A reconstructed dispatch gets a fresh recognition key
@@ -509,7 +520,9 @@ AssertionError [ERR_ASSERTION]: identities a merchant login can read
 +   'approval_consumption: <uuid>',
 +   'approval_consumption: t_finance_<id>',
 +   'approval_proposal: <uuid>',
-+   'approval_proposal: t_finance_<id>'
++   'approval_proposal: <uuid>',
++   'approval_proposal: t_finance_<id>',
++   'approval_proposal: t_operations_<id>'
 + ]
 - []
 ```
@@ -536,4 +549,144 @@ AssertionError [ERR_ASSERTION]: identities a merchant login can read
 +   'journal: t_reconciliation_<id>'
 + ]
 - []
+```
+
+## U31 — The proposer approves their own resume
+
+Edits:
+
+- `vr_api.approve_resume: IF false THEN -- UNSAFE: the proposer may approve their own resume`
+
+Probe `tests/postgres/resume.test.ts` › a paused tenant resumes only when operations proposes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
+```
+
+## U32 — A pause while paused leaves an earlier resume proposal valid
+
+Edits:
+
+- `vr_api.pause_tenant: WHERE tenant_id = t.tenant_id AND v_changed RETURNING * INTO t; -- UNSAFE: a pause while paused changes nothing`
+
+Probe `tests/postgres/resume.test.ts` › an approval covers the tenant as proposed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /control state changed/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
+```
+
+## U33 — A resume is approved after the tenant's exposure changed
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_resume: IF false THEN -- UNSAFE: the tenant may have changed since the proposal`
+
+Probe `tests/postgres/resume.test.ts` › an approval covers the tenant as proposed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /exposure changed/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":4,"execution_state":"ACTIVE"}
+```
+
+## U34 — An approval trusts the stored digest of an edited resume proposal
+
+Edits:
+
+- `vr_api.approve_resume: IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN -- UNSAFE: the stored proposal is not digested again`
+
+Probe `tests/postgres/resume.test.ts` › an approval covers the tenant as proposed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":4,"execution_state":"ACTIVE"}
+```
+
+## U35 — The proposer approves their own unfreeze
+
+Edits:
+
+- `vr_api.approve_unfreeze: IF false THEN -- UNSAFE: the proposer may approve their own unfreeze`
+
+Probe `tests/postgres/resume.test.ts` › a frozen perimeter is unfrozen by two people over its exposure: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"book_id":"<uuid>","change_id":"<uuid>","restriction_state":"OPEN"}
+```
+
+## U36 — Two people unfreeze a perimeter with a deficit
+
+Edits:
+
+- `vr.require_unfreezable: IF false THEN -- UNSAFE: an approval lifts a freeze over a deficit`
+
+Probe `tests/postgres/resume.test.ts` › a frozen perimeter is unfrozen by two people over its exposure: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /deficit of 100.*loss allocation/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"100","asset_id":"FIAT:GHS","disputed":"5090","incidents":[{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"50","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"20","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_DEBIT","a
+```
+
+## U37 — Two people unfreeze a perimeter with a gap that a recovery found
+
+Edits:
+
+- `vr.require_unfreezable: IF false THEN -- UNSAFE: an approval lifts a freeze over a recovery gap`
+
+Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /RECOVERY_MISSING_IDENTITY.*approved reconstruction/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"900","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"900","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"900","order_id":null,"incident_id":"<uuid>"}],"held_principal":"0","authority_
+```
+
+## U38 — An unfreeze is approved after the perimeter's exposure changed
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_unfreeze: IF false THEN -- UNSAFE: the perimeter may have changed since the proposal`
+
+Probe `tests/postgres/resume.test.ts` › a frozen perimeter is unfrozen by two people over its exposure: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /exposure changed/, but the command succeeded: {"book_id":"<uuid>","change_id":"<uuid>","restriction_state":"OPEN"}
+```
+
+## U39 — A perimeter is unfrozen while the receipt inventory is open
+
+Edits:
+
+- `vr_api.approve_unfreeze: IF false THEN -- UNSAFE: a perimeter is unfrozen while the receipt inventory is open`
+
+Probe `tests/postgres/resume.test.ts` › while a recovery is open nothing resumes and no perimeter is unfrozen: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /recovery is open/, but the command succeeded: {"book_id":"<uuid>","change_id":"<uuid>","restriction_state":"OPEN"}
+```
+
+## U40 — A resume reads the authority epoch without locking it
+
+Edits:
+
+- `vr_api.approve_resume: v_epoch := (SELECT e.current_epoch FROM vr.authority_epoch e); -- UNSAFE: the epoch is read, not locked`
+
+Probe `tests/postgres/resume.test.ts` › a recovery declared at the same time cannot miss each other: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the declaration waits for the resume in flight
+
+true !== false
+```
+
+## U41 — An unfreeze reads the authority epoch without locking it
+
+Edits:
+
+- `vr_api.approve_unfreeze: v_epoch := (SELECT e.current_epoch FROM vr.authority_epoch e); -- UNSAFE: the epoch is read, not locked`
+
+Probe `tests/postgres/resume.test.ts` › a recovery declared at the same time cannot miss each other: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the approvals wait for the recovery being declared
+
+1 !== 0
 ```

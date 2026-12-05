@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   admin, assertBookIntegrity, beneficiary, dispatch, executed, fee, journals, merchantWorld, nonZero, notExecuted,
-  outboxTypes, payout, prefund, provisioner, rejectsWith, row, sleep, uid,
+  outboxTypes, payout, prefund, provisioner, rejectsWith, resume, row, sleep, uid,
 } from './harness.ts';
 
 const order = (id: string) => row<{ state: string; has_financial_exception: boolean; cancel_requested_at: Date | null }>(
@@ -204,14 +204,14 @@ describe('payout lifecycle', () => {
     const ex = await executed(w, inflight.provider_execution_id, '1000');
     assert.equal(ex.outcome, 'EXECUTED', 'evidence for committed authority is still recognised while paused');
 
-    const prov = await provisioner();
-    await prov.call('prov_resume_tenant', [w.tenant]);
+    // Resuming takes two people (0013): operations proposes, a different person in finance approves.
+    await resume(w);
     const after = await payout(w, { amount: '10' });
     assert.equal(after.state, 'RESERVED');
     const t = await row<{ control_version: string }>('SELECT control_version::text FROM vr.tenant WHERE tenant_id = $1', [w.tenant]);
-    assert.equal(t.control_version, '3');
+    assert.equal(t.control_version, '4', 'the pause, the pause while paused, the resume');
     assert.deepEqual((await admin.query('SELECT event_type FROM vr.outbox WHERE aggregate_id = $1 ORDER BY outbox_id', [w.tenant]))
-      .rows.map((r) => r.event_type), ['tenant.paused', 'tenant.resumed']);
+      .rows.map((r) => r.event_type), ['tenant.paused', 'tenant.paused', 'tenant.resumed']);
     await assertBookIntegrity(w.book);
   });
 });

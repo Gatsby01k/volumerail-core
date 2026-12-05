@@ -4,7 +4,7 @@ The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Fo
 
 It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client and native acceptance tests.
 
-> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0012, all 89 PostgreSQL acceptance tests and 30 deliberately unsafe kernel variants (29 killed by the tests, 1 held by a second control, each as expected). It ran with local binaries on macOS. The previous increment (0001–0011, 87 tests, 28 variants) also passed with the Docker container in CI on Linux, and CI runs every pull request. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0013, all 94 PostgreSQL acceptance tests and 41 deliberately unsafe kernel variants (40 killed by the tests, 1 held by a second control, each as expected). It ran with local binaries on macOS. The previous increment (0001–0012, 89 tests, 30 variants) also passed with the Docker container in CI on Linux, and CI runs every pull request. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
 > P0 acceptance per the foundation is still **not passed**: it also requires an independent review of the journal and ownership fixtures and traceability to INV01–INV30. The kernel cannot move real money: there is no provider adapter, no network client, no secret and no live endpoint.
 
@@ -24,6 +24,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0010_corrections.sql` | Servicing corrections: a prefund contradicted by the processor's statement is corrected by two people, as a linked reversal (R01) plus a corrected journal at the original event time. The approval envelope of 0005 is shared. |
 | `db/migrations/0011_settlement_destinations.sql` | Settlement destinations: each servicing book's bank destinations as append-only versions, approved by two people under the shared approval envelope and revocable at once by one operations person. A settlement names the version in force and its obligation records it. |
 | `db/migrations/0012_staff_identity_visibility.sql` | Staff identities stay private: merchant-facing logins read their tenant's rows without the logins and persons recorded in them (who proposed or approved, who recorded a destination version, a journal, an observation, a send authorization, a recovery receipt or a beneficiary version). Staff and service logins keep whole rows. |
+| `db/migrations/0013_two_person_resume.sql` | Two-person resume and unfreeze: an operations person proposes to resume a paused tenant or to unfreeze a frozen perimeter, and a different person in finance approves the exact proposal while its control version and exposure still hold and no recovery is open. A deficit, or a gap that a recovery found, keeps a perimeter frozen. Each lift is recorded, and the provisioning resume fixture is gone. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
@@ -140,7 +141,7 @@ npm run db:down
 **Lock order.** Every command acquires locks in this order:
 
 1. authority epoch FOR SHARE
-2. tenant FOR SHARE (pause takes it FOR UPDATE)
+2. tenant FOR SHARE (pause and resume take it FOR UPDATE)
 3. book FOR UPDATE
 4. order
 5. reservation
@@ -149,7 +150,7 @@ npm run db:down
 8. party rows FOR SHARE in ascending id (the execution gate, 0009)
 9. balance rows in ascending id
 
-Commands run in READ COMMITTED with explicit locks. A role change takes its party FOR NO KEY UPDATE and holds no other lock. An approval takes its book before its proposal row. A change of a book's settlement destination takes the book FOR UPDATE, so it waits for the settlements in flight (0011).
+Commands run in READ COMMITTED with explicit locks. A role change takes its party FOR NO KEY UPDATE and holds no other lock. An approval takes its book before its proposal row. A change of a book's settlement destination takes the book FOR UPDATE, so it waits for the settlements in flight (0011). A resume or unfreeze approval takes the epoch FOR SHARE first, then the tenant FOR UPDATE or the book, then its proposal row (0013).
 
 **Payments (one attempt per order in P0).**
 - `accept_payout` / `accept_refund` reserve principal plus fee cap (J05) and persist an immutable instruction with its provider execution id and payload digest.
@@ -164,7 +165,7 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - `prov_begin_recovery` allocates a new authority epoch and pauses every tenant.
 - Until the receipt inventory is complete, no restored hold is released, by expiry or by cancel. Execution evidence for a restored instruction waits for its receipt.
 - `reconstruct_dispatch` takes one receipt from the independent receipt store. A receipt whose identity the backup holds rebuilds the dispatch (J06) under the original ids and recognition key, and the order becomes UNKNOWN until evidence. A receipt for an order the backup lacks, or one that contradicts it, freezes the perimeter and opens an incident: fail-closed pending an approved reconstruction, which P0 does not have.
-- `prov_complete_recovery_inventory` needs the number of receipts the store listed, and every one must have been presented. Afterwards holds without a receipt may be released, and tenants resume one by one. Old instructions stay fenced by the epoch.
+- `prov_complete_recovery_inventory` needs the number of receipts the store listed, and every one must have been presented. Afterwards holds without a receipt may be released, and tenants resume one by one, each on two people's approval (0013). Old instructions stay fenced by the epoch.
 
 **Party roles (0009, ADR11).** One party may fill several roles, and each is stored explicitly.
 - `vr.party_role` holds versions per party, role and asset. A GRANTED version carries a contract reference, a jurisdiction and a validity window; a REVOKED version carries a reason. Versions are append-only.
@@ -204,14 +205,23 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - One operations person revokes the destination in force, also while the tenant is paused. Settlement stops until two people approve a new version.
 - Every change of the allowlist takes the book lock: it waits for the settlements in flight and takes effect after them. Obligations already committed keep their destination.
 
-**Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role or settlement destination not in force, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
+**Resume and unfreeze (0013).** One operations person pauses a tenant at once; lifting a pause or a freeze takes two people.
+- An operations person proposes to resume the caller's paused tenant (`propose_resume`) or to unfreeze one of its frozen servicing books (`propose_unfreeze`), with a reason, an evidence reference and a lifetime.
+- The proposal records the exposure that the lift lets execution meet again: the authority epoch; for a resume the pause reason and control version; for each book its restriction, incidents, disputed debit (X900), deficit (X901), unresolved committed instructions, held principal and earlier unfreezes. The digest covers the proposal, the exposure and the maker.
+- A different person, in finance, approves the exact digest before expiry, once (`approve_resume`, `approve_unfreeze`; VR428, VR410, VR409). The stored proposal is digested again.
+- The approval applies only to what was proposed. A pause since the proposal (a pause while paused now moves the control version and adds its reason), a recovery or epoch advance since it, or any change of the exposure refuses it (VR412).
+- Nothing resumes or unfreezes while a recovery's receipt inventory is open (VR423). The approval takes the epoch FOR SHARE first, so a recovery declared at the same time either waits for it and pauses the tenant again, or is seen by it.
+- Two freezes are not lifted by an approval (VR423): a deficit, which needs a loss allocation, and a gap that a recovery found, which needs an approved reconstruction. P0 implements neither.
+- Each lift is recorded in `vr.control_change` with the reason it lifted and the epoch, and the consumed approval points to it. The merchant sees the lift and its proposal, not who proposed or approved.
+
+**Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role or settlement destination not in force, a resume or unfreeze during a recovery, or a deficit or recovery gap, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
 
 ## Not in P0
 
 - Provider adapters, network, secrets, public API and UI.
 - Multi-attempt execution (generation is fixed at 1).
 - FX, multi-asset books and partial collection release.
-- Unfreezing a perimeter and production resume. Resume exists only as a provisioning fixture.
+- Lifting a freeze over a deficit (needs a loss allocation) or over a gap that a recovery found (needs an approved reconstruction). Approval for pausing or freezing, resuming every tenant after a recovery in one decision, and delivery of control alerts (the outbox records them).
 - Read models and a merchant read API. Visibility exists in the database: a merchant API login sees only its own accounts (0009) and no login or person recorded in its rows (0012).
 - Correction types other than a prefund amount: paid-invoice credit notes, loss allocations, external payment reversals, and corrections of other servicing recognitions. A correction larger than the available entitlement needs loss allocation.
 - For settlement destinations: a cooling period before a new destination takes effect, the merchant's own confirmation of a change, delivery of the change alerts (the outbox records them) and settlement batches with a batch digest.

@@ -112,13 +112,14 @@ describe('ledger', () => {
          WHERE a.account_id = b.account_id AND a.book_id = '${w.book}' AND a.chart_code = 'P100'`, 'VR500'],
       [`UPDATE vr.account_balance b SET debit_total = debit_total - 1, balance = balance - 1 FROM vr.account a
          WHERE a.account_id = b.account_id AND a.book_id = '${w.book}' AND a.chart_code = 'P100'`, 'VR500'],
-      [`UPDATE vr.book SET restriction_state = 'OPEN' WHERE book_id = '${w.book}'`, 'VR412'],
+      [`UPDATE vr.book SET restriction_state = 'CLOSED' WHERE book_id = '${w.book}'`, 'VR412'],
       [`UPDATE vr.chart SET enabled = true WHERE chart_code = 'C120'`, 'VR500'],
       [`UPDATE vr.journal_kind_line SET chart_code = 'C100' WHERE journal_kind = 'J01' AND side = 'D'`, 'VR500'],
       [`UPDATE vr.authority_epoch SET current_epoch = current_epoch - 1`, 'VR500'],
       [`DELETE FROM vr.login_binding`, 'VR500'],
     ];
-    // Freeze first, so that un-freezing is a forbidden transition rather than a no-op.
+    // Freeze first. From FROZEN the only transition is back to OPEN, which approve_unfreeze makes on
+    // two people's approval (0013); any other state is refused as a transition.
     await admin.query(`SELECT vr.freeze_book($1, 'fixture')`, [w.book]);
     for (const [sql, code] of attempts) {
       await rejectsWith(admin.query(sql), code);

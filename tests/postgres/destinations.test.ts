@@ -8,7 +8,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, approveDestination, bound, financeFor, merchantWorld, outboxTypes, person, platformWorld, prefund,
-  proposeDestination, provisioner, rejectsWith, row, scalar, settle, sha, sleep, uid, uuid,
+  proposeDestination, rejectsWith, resume, row, scalar, settle, sha, sleep, uid, uuid,
   type Destination, type DestinationProposal, type MerchantWorld, type Settlement,
 } from './harness.ts';
 
@@ -148,7 +148,7 @@ describe('settlement destinations', () => {
     const revoked = await versionRow(r.destination_id);
     assert.deepEqual([revoked.status, revoked.destination_digest, revoked.reason],
       ['REVOKED', null, 'suspected destination tampering']);
-    await (await provisioner()).call('prov_resume_tenant', [w.tenant]);
+    await resume(w, f);
 
     await rejectsWith(settleTo(w, v1.destination_id), 'VR423', /no approved settlement destination in force/);
     await rejectsWith(approve(f.checkerB, pending), 'VR412', /changed after the proposal/);

@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 17 killed, 1 held, 18 in total.**
+**Result: every variant behaved as expected — 20 killed, 1 held, 21 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -33,6 +33,9 @@ These variants show that these particular defects are detected. They do not show
 | U16 | A reconstructed dispatch gets a fresh recognition key | Reconstruction preserves the original identity and recognition key | KILLED | **KILLED** |
 | U17 | The receipt inventory completes without every listed receipt | Releases and resume wait for a complete receipt inventory | KILLED | **KILLED** |
 | U18 | A receipt for an order missing from the backup leaves the perimeter open | Missing-order recovery fails closed pending an approved reconstruction | KILLED | **KILLED** |
+| U19 | A revoked fund-holder role still authorizes execution | Execution needs the merchant's and the fund holder's roles in force (ADR11 registry) | KILLED | **KILLED** |
+| U20 | A role change does not wait for commands in flight | Once a role change has taken effect, nothing commits under the previous version | KILLED | **KILLED** |
+| U21 | A merchant API login reads the book's platform-only accounts | Merchant users see their own authorized position, not every account of the book (ADR11) | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -194,9 +197,16 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
   [
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
     '<uuid>',
 +   '<uuid>'
-  ]
 ```
 
 ## U11 — Protected balances may go negative (both floor checks removed)
@@ -324,4 +334,59 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   restriction_reason: 'RECOVERY_MISSING_IDENTITY',
 -   restriction_state: 'FROZEN'
   }
+```
+
+## U19 — A revoked fund-holder role still authorizes execution
+
+Mirrors the foundation's control: ADR11: "No provider country list or source-code connector grants merchant eligibility".
+
+Edits:
+
+- `vr.require_execution_open: IF false THEN -- UNSAFE: the fund holder's role is not checked`
+
+Probe `tests/postgres/registry.test.ts` › execution needs the merchant's and the fund holder's roles in force: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /fund holder holds no FUND_HOLDER role in force for FIAT:GHS/, but the command succeeded: {"state":"DISPATCH_COMMITTED","replayed":false,"journal_id":"<uuid>","instruction_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U20 — A role change does not wait for commands in flight
+
+Edits:
+
+- `vr.require_execution_open: -- UNSAFE: a role change does not wait for commands in flight`
+
+Probe `tests/postgres/registry.test.ts` › a role change waits for commands in flight: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the revocation waits for the acceptance in flight
+
+true !== false
+```
+
+## U21 — A merchant API login reads the book's platform-only accounts
+
+Mirrors the foundation's control: ADR11: "they do not gain visibility into every entry in the entity book".
+
+Edits:
+
+- `policy account_visibility on vr.account: USING (true)`
+
+Probe `tests/postgres/registry.test.ts` › a merchant API login sees only accounts visible: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the merchant sees no platform-only account
++ actual - expected
+... Skipped lines
+
+  [
+    'M200',
+    'M210',
+    'M220',
+    'M230',
+...
+    'P150',
++   'X900',
++   'X901'
+  ]
 ```

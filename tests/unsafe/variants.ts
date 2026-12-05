@@ -58,11 +58,13 @@ const T = {
   concurrency: 'tests/postgres/concurrency.test.ts',
   model: 'tests/postgres/model.test.ts',
   recovery: 'tests/postgres/recovery.test.ts',
+  registry: 'tests/postgres/registry.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
 const RESTORE: Probe = { file: T.recovery, test: 'receipts rebuild surviving orders under their original identities' };
 const RECONSTRUCT = 'vr_api.reconstruct_dispatch(text,uuid,uuid,uuid,uuid,text,text,bigint)';
+const GATE = 'vr.require_execution_open(vr.tenant,vr.book)';
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -324,6 +326,40 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '    -- UNSAFE: a receipt without a restorable identity does not freeze the perimeter',
     }],
     probes: [RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U19',
+    title: 'A revoked fund-holder role still authorizes execution',
+    property: "Execution needs the merchant's and the fund holder's roles in force (ADR11 registry)",
+    foundation: 'ADR11: "No provider country list or source-code connector grants merchant eligibility"',
+    edits: [{
+      kind: 'function', fn: GATE,
+      find: "    IF (vr.role_in_force(v_holder, 'FUND_HOLDER', p_book.asset_id, v_at)).party_role_id IS NULL THEN",
+      replace: "    IF false THEN -- UNSAFE: the fund holder's role is not checked",
+    }],
+    probes: [{ file: T.registry, test: "execution needs the merchant's and the fund holder's roles in force" }],
+    expect: 'killed',
+  },
+  {
+    id: 'U20',
+    title: 'A role change does not wait for commands in flight',
+    property: 'Once a role change has taken effect, nothing commits under the previous version',
+    edits: [{
+      kind: 'function', fn: GATE,
+      find: '    PERFORM 1 FROM vr.party p WHERE p.party_id IN (p_book.merchant_party_id, v_holder) ORDER BY p.party_id FOR SHARE;',
+      replace: '    -- UNSAFE: a role change does not wait for commands in flight',
+    }],
+    probes: [{ file: T.registry, test: 'a role change waits for commands in flight' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U21',
+    title: "A merchant API login reads the book's platform-only accounts",
+    property: 'Merchant users see their own authorized position, not every account of the book (ADR11)',
+    foundation: 'ADR11: "they do not gain visibility into every entry in the entity book"',
+    edits: [{ kind: 'policy', table: 'vr.account', policy: 'account_visibility', using: 'true' }],
+    probes: [{ file: T.registry, test: 'a merchant API login sees only accounts visible' }],
     expect: 'killed',
   },
 ];

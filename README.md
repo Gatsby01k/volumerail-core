@@ -4,7 +4,7 @@ The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Fo
 
 It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client and native acceptance tests.
 
-> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0008, all 68 PostgreSQL acceptance tests and 18 deliberately unsafe kernel variants (17 killed by the tests, 1 held by a second control, each as expected). Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0008, all 68 PostgreSQL acceptance tests and 18 deliberately unsafe kernel variants (17 killed by the tests, 1 held by a second control, each as expected). It passed with both engines: local binaries on macOS and the Docker container in CI on Linux. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
 > P0 acceptance per the foundation is still **not passed**: it also requires an independent review of the journal and ownership fixtures and traceability to INV01–INV30. The kernel cannot move real money: there is no provider adapter, no network client, no secret and no live endpoint.
 
@@ -90,7 +90,7 @@ mkdir -p ~/pg18 && cd ~/pg18 && npm pack @embedded-postgres/darwin-arm64@18.7.0-
 
 The binaries are then in `~/pg18/package/native/bin`.
 
-**Docker.** Without `VR_PG_BIN`, the scripts start a `postgres:18-alpine` container, pinned by digest, with data in tmpfs. CI uses this engine; the recorded local evidence used the native one.
+**Docker.** Without `VR_PG_BIN`, the scripts start a `postgres:18-alpine` container, pinned by digest, with data in tmpfs. CI uses this engine, and it passed there on PostgreSQL 18.7. Locally, the recorded evidence used the native engine.
 
 **For iteration:**
 

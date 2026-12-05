@@ -4,7 +4,7 @@ The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Fo
 
 It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client and native acceptance tests.
 
-> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0009, all 75 PostgreSQL acceptance tests and 21 deliberately unsafe kernel variants (20 killed by the tests, 1 held by a second control, each as expected). It ran with local binaries on macOS. The previous increment (0001–0008, 68 tests, 18 variants) also passed with the Docker container in CI on Linux, and CI runs every pull request. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0010, all 81 PostgreSQL acceptance tests and 24 deliberately unsafe kernel variants (23 killed by the tests, 1 held by a second control, each as expected). It ran with local binaries on macOS. The previous increment (0001–0009, 75 tests, 21 variants) also passed with the Docker container in CI on Linux, and CI runs every pull request. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
 > P0 acceptance per the foundation is still **not passed**: it also requires an independent review of the journal and ownership fixtures and traceability to INV01–INV30. The kernel cannot move real money: there is no provider adapter, no network client, no secret and no live endpoint.
 
@@ -21,6 +21,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0007_security.sql` | Forced RLS and least-privilege grants. Catalog checks fail the migration if the security model is violated. |
 | `db/migrations/0008_recovery.sql` | Restore from backup: recovery epoch, dispatch-receipt reconstruction under original identities, a fence on restored holds, and a counted receipt inventory before resume. |
 | `db/migrations/0009_registry.sql` | Party/account registry (ADR11): MERCHANT and FUND_HOLDER roles per party and asset as append-only versions with contract, jurisdiction and validity. Execution needs both roles in force, instructions record the versions, and a merchant API login sees only its own accounts. |
+| `db/migrations/0010_corrections.sql` | Servicing corrections: a prefund contradicted by the processor's statement is corrected by two people, as a linked reversal (R01) plus a corrected journal at the original event time. The approval envelope of 0005 is shared. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
@@ -182,6 +183,16 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - A bank receipt is one allocation budget across obligations, enforced by a CHECK and the lock.
 - J14 discharges only the evidenced amount; a partial discharge keeps the residual.
 
+**Corrections (0010).** A recognised prefund that the processor's statement contradicts for the same movement is corrected under the approval envelope, never edited.
+- A finance maker proposes it with a reason and a lifetime. The digest covers the target journal, both amounts, the evidence and the maker.
+- A different person approves the exact digest before expiry, once (VR428, VR410, VR409). Two logins of one person are one approver.
+- The amount comes from the verified statement line, not from either person.
+- The approval re-checks the target, so a journal corrected meanwhile refuses it (VR412).
+- It posts the corrected J01 and then R01, the exact reversal of the original, linked to it. Both carry the original's event time and their own recording time, and the original stays.
+- The floors judge the net effect. A correction larger than the available entitlement is refused (VR402), and the proposal stays open.
+- Afterwards the statement replays the corrected journal, and the superseded observation conflicts (VR409).
+- Invoice reversals (0005) use the same envelope.
+
 **Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role not in force, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
 
 ## Not in P0
@@ -191,6 +202,7 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - FX, multi-asset books and partial collection release.
 - Unfreezing a perimeter and production resume. Resume exists only as a provisioning fixture.
 - Read models and a merchant read API. Row-level visibility exists: a merchant API login sees only its own accounts (0009).
+- Correction types other than a prefund amount: paid-invoice credit notes, loss allocations, external payment reversals, and corrections of other servicing recognitions. A correction larger than the available entitlement needs loss allocation.
 - Party roles other than MERCHANT and FUND_HOLDER. Group headquarters, operating entity and player-payment country are not separate attributes; a role records one jurisdiction.
 - Approved reconstruction of an order or configuration missing from a backup; lost receipt history; key loss; infrastructure backup and restore. The restore exercise copies a database inside one server, and its receipts are test inputs, not an independent store.
 - Production key management.

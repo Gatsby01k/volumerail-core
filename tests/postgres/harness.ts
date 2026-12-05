@@ -291,6 +291,44 @@ export async function prefund(w: MerchantWorld, amount: string): Promise<string>
   return r.journal_id;
 }
 
+/** Finance logins of one tenant: person A twice (two logins, one approver) and person B. */
+export interface FinancePair { personA: string; personB: string; makerA: Kernel; makerA2: Kernel; checkerB: Kernel }
+
+export async function financeFor(tenant: string): Promise<FinancePair> {
+  const personA = await person('finance-a');
+  const personB = await person('finance-b');
+  const [makerA, makerA2, checkerB] = await Promise.all([
+    bound('finance', tenant, personA), bound('finance', tenant, personA), bound('finance', tenant, personB)]);
+  return { personA, personB, makerA, makerA2, checkerB };
+}
+
+/** A prefund recognised from a callback, then contradicted by the processor's statement line for the
+ *  same movement (0010). */
+export interface ContradictedPrefund { journalId: string; movementRef: string; callback: string; statement: string }
+
+export async function contradictedPrefund(w: MerchantWorld, amount: string, statementAmount: string):
+  Promise<ContradictedPrefund> {
+  const movementRef = `prefund-${uid()}`;
+  const callback = await observe(w, { assertion: 'PREFUND_RECEIPT', amount, movementRef });
+  const r = await w.recon.call<{ journal_id: string }>('recognize_prefund', [callback]);
+  const statement = await observe(w, { source: 'STATEMENT', assertion: 'PREFUND_RECEIPT', amount: statementAmount, movementRef });
+  return { journalId: r.journal_id, movementRef, callback, statement };
+}
+
+export interface Correction { proposal_id: string; payload_digest: string; amount: string; corrected_amount: string }
+export interface Corrected { corrected_journal_id: string; reversal_journal_id: string; amount: string; corrected_amount: string }
+
+/** The same, corrected to the statement's amount by two people. */
+export async function correctedPrefund(w: MerchantWorld, amount: string, statementAmount: string, f?: FinancePair):
+  Promise<ContradictedPrefund & Corrected & { proposalId: string }> {
+  const fin = f ?? await financeFor(w.tenant);
+  const c = await contradictedPrefund(w, amount, statementAmount);
+  const prop = await fin.makerA.call<Correction>('propose_prefund_correction',
+    [c.journalId, c.statement, 'the statement shows another amount', 600]);
+  const r = await fin.checkerB.call<Corrected>('approve_prefund_correction', [prop.proposal_id, prop.payload_digest]);
+  return { ...c, ...r, proposalId: prop.proposal_id };
+}
+
 export async function collect(w: MerchantWorld, amount: string, release = true):
   Promise<{ collectionId: string; movementRef: string; payerRef: string }> {
   const movementRef = `collection-${uid()}`;

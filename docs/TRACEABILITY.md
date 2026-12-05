@@ -22,7 +22,7 @@ This document traces two parts of *VolumeRail Master Foundation v1.2.0*:
 | **GAP** | Not done |
 | **INSPECTION** | Holds by reading the code; there is no test |
 
-Tests are cited as `file › test name`. All 75 PostgreSQL tests and the 14 unit tests passed on 2026-12-05 (PostgreSQL 18.7), and all 21 unsafe variants behaved as expected ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
+Tests are cited as `file › test name`. All 81 PostgreSQL tests and the 14 unit tests passed on 2026-12-05 (PostgreSQL 18.7), and all 24 unsafe variants behaved as expected ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
 
 ## P0 table
 
@@ -32,7 +32,7 @@ Tests are cited as `file › test name`. All 75 PostgreSQL tests and the 14 unit
 |---|---|---|---|
 | Financial kernel; atomic reservation and recognition | `vr.post_journal` (0002). The `accept_*` commands write order, reservation, instruction and J05 in one transaction. The `recognize_*` commands are in 0003. | `ledger`, `payout`, `concurrency` | PASS |
 | Immutable instruction and state contracts | `vr.execution_instruction` is guarded. Lifecycles follow `vr.state_transition`, with the same machines in `contracts/state-machines.json`. | `contracts › transitions outside the machines are refused on real rows` | PASS |
-| Against real local PostgreSQL | `scripts/db.ts` and `scripts/verify.ts` start a disposable PostgreSQL 18 on 127.0.0.1 with data in memory: local binaries on a RAM disk, or a Docker container in tmpfs | all 75 PostgreSQL tests | **PASS** on 18.7: all 75 with local binaries (macOS arm64). The Docker container in CI (Linux x64) passed the 68 of the previous increment. |
+| Against real local PostgreSQL | `scripts/db.ts` and `scripts/verify.ts` start a disposable PostgreSQL 18 on 127.0.0.1 with data in memory: local binaries on a RAM disk, or a Docker container in tmpfs | all 81 PostgreSQL tests | **PASS** on 18.7: all 81 with local binaries (macOS arm64). The Docker container in CI (Linux x64) passed the 75 of the previous increment. |
 | Separate abstract model | TypeScript model in `tests/postgres/model.test.ts`, independent of the SQL | `model › … match the abstract model step by step` | PASS |
 
 ### Dependencies
@@ -51,7 +51,7 @@ Tests are cited as `file › test name`. All 75 PostgreSQL tests and the 14 unit
 | Integration JSON | — (no provider adapter in P0) | — | GAP |
 | Amount semantics | `numeric(38,0)` minor units, `vr.parse_amount`, `modules/finance/money.ts` | `money` ×3 (unit); `ledger › amounts are canonical strings of integer minor units` | PASS |
 | Idempotency semantics | `vr.idempotency`. The same key with the same request replays; the same key with another request gives VR409. `merchant_ref` is unique per tenant. | `payout › idempotency: …`; `concurrency › 20 concurrent requests with one idempotency key create one order` | PASS |
-| J01–J17 fixtures | `contracts/journals.json`; reference data in 0001 | `ledger › every journal kind J01-J17, R05 and X01 posts exactly its contract lines`; `contracts › journal kinds and their lines equal contracts/journals.json` | PASS |
+| J01–J17 fixtures | `contracts/journals.json`; reference data in 0001, and R01 in 0010 | `ledger › every journal kind J01-J17, R01, R05 and X01 posts exactly its contract lines`; `contracts › journal kinds and their lines equal contracts/journals.json` | PASS |
 | Error codes | `contracts/errors.json` | `contracts › every kernel error code is documented in contracts/errors.json` | PASS |
 | INV01–INV30 | — | — | **GAP**: texts unavailable |
 
@@ -74,10 +74,10 @@ Tests are cited as `file › test name`. All 75 PostgreSQL tests and the 14 unit
 | Immutable instructions | Guarded `vr.execution_instruction`; the payload digest is persisted | `payout › reserve -> dispatch -> send …` | PASS |
 | Authority and epochs | `vr.authority_epoch` (0001). Commands take it FOR SHARE; `prov_advance_epoch` (0006) advances it. A restore allocates a recovery epoch (`vr.recovery`, `prov_begin_recovery`, 0008). | `payout › the authority epoch fences instructions …`; `recovery › receipts rebuild surviving orders …` | PASS |
 | Recognition, inbox, outbox | Recognition keys and `vr.outbox` (0002); `vr.observation` inbox and `vr.external_movement` (0003) | `concurrency › callback and status poller …`; `concurrency › a redelivered message id …`; `durability › outbox rows commit or roll back …` | PASS |
-| Approvals | `vr.approval_proposal`, `vr.approval_consumption` (0005) | `corporate` ×3 | PASS |
+| Approvals | `vr.approval_proposal`, `vr.approval_consumption` (0005), one envelope for invoice reversals and prefund corrections (0010) | `corporate` ×3; `corrections` ×6 | PASS |
 | Obligations and evidence ids | `vr.obligation` (creditor and debtor parties), `vr.bank_receipt`, discharges (0004) | `settlement` ×4 | PASS |
-| Composite foreign keys | 31 `(tenant_id, …)` references in 0001–0005 and 3 in 0008 | `roles › forced row-level security …` | PASS |
-| Protected functions | 41 `vr_api` commands, SECURITY DEFINER with `search_path = pg_catalog, pg_temp`. The 0007 catalog checks fail that migration otherwise, and the test repeats them over the whole catalog after the last migration, so the commands of 0008 and 0009 are covered too. Each command is executable by exactly one purpose group, and the client's command list equals the database's. | `migrations › catalog security invariants hold` | PASS |
+| Composite foreign keys | 31 `(tenant_id, …)` references in 0001–0005, 3 in 0008 and 4 in 0010 | `roles › forced row-level security …` | PASS |
+| Protected functions | 43 `vr_api` commands, SECURITY DEFINER with `search_path = pg_catalog, pg_temp`. The 0007 catalog checks fail that migration otherwise, and the test repeats them over the whole catalog after the last migration, so the commands of 0008–0010 are covered too. Each command is executable by exactly one purpose group, and the client's command list equals the database's. | `migrations › catalog security invariants hold` | PASS |
 | No direct runtime financial DML | Runtime groups get SELECT only; checked in 0007 | `roles › runtime logins cannot write any table directly` | PASS |
 
 ### APIs
@@ -90,7 +90,7 @@ Tests are cited as `file › test name`. All 75 PostgreSQL tests and the 14 unit
 | recognize | `recognize_prefund`, `recognize_collection`, `recognize_collection_fee`, `recognize_execution` (J07), `recognize_fee` (J08/J09) | PASS |
 | release-after-proof | `recognize_no_execution` (J10) and `release_collection`. Before dispatch, `cancel_order` (R05) and `expire_hold` apply. | PASS |
 | discharge | `register_bank_receipt`, `allocate_receipt` (J14). `commit_settlement` (J13) opens the obligation. | PASS |
-| correct | `propose_invoice_reversal`, `approve_invoice_reversal` (J16), for unpaid fee invoices in the corporate book only | PARTIAL: no servicing corrections |
+| correct | `propose_invoice_reversal`, `approve_invoice_reversal` (J16) for unpaid fee invoices in the corporate book; `propose_prefund_correction`, `approve_prefund_correction` (corrected J01 + R01) for a prefund the processor's statement contradicts (0010) | PARTIAL: two correction types; no paid-invoice credit notes, loss allocations or external payment reversals |
 | Party roles | `prov_grant_party_role`, `prov_revoke_party_role` (provisioning only) | PASS (`registry` ×7) |
 | Authenticated scope | `vr.require_caller` maps `session_user` → `vr.login_binding` (tenant, purpose, person). There is no GUC or header input. | PASS (`roles` ×7) |
 | Immutable digest | The instruction payload digest is persisted and returned by `authorize_send`. The approval digest `vr.reversal_digest` is checked by the checker. | PASS |
@@ -128,24 +128,24 @@ All of these passed on 2026-12-05.
 | Non-owner, no-BYPASSRLS runtime | `vr.bind_login_checked` refuses privileged or multi-purpose logins and object owners. Checked in 0007. | `roles › runtime logins are ordinary …`; `roles › provisioning binds only ordinary logins with one purpose`; `migrations › the migrator cannot act as the owner …` | PASS |
 | No provider secrets | None in the repo; `.env*` is ignored; database passwords are generated per run. A scan of every tracked and new file finds no secret-shaped string and no home-directory path. | `redact › the repository holds no secret-shaped string and no home-directory path` | PASS for the scan; no adapter by INSPECTION |
 | A merchant sees its own position, not the whole book (ADR11) | Restrictive RLS `account_visibility` on `vr.account`, `vr.account_balance` and `vr.entry` for `api` logins: only TENANT-visible accounts attributed to the tenant's merchant (0009) | `registry › a merchant API login sees only accounts …`; unsafe variant U21 | PASS |
-| Distinct maker/checker persons, not two logins of one person | `approve_invoice_reversal` compares `person_id` (VR428) | `corporate › a reversal needs a second person, the exact digest, and consumes the approval once` | PASS |
+| Distinct maker/checker persons, not two logins of one person | `approve_invoice_reversal` and `approve_prefund_correction` compare `person_id` (VR428) | `corporate › a reversal needs a second person, the exact digest, and consumes the approval once`; `corrections › a contradicted prefund is corrected by two people …`; unsafe variants U09 and U22 | PASS |
 | Redacted logs and evidence | `modules/redaction/redact.ts` turns known secrets, secret-shaped strings, personal data and local paths into markers. `verify` redacts the console log, both JUnit reports, the server log and `unsafe-variants.json` before showing or keeping them. A per-run canary planted in four of them must come out redacted, and the run fails if any evidence file holds anything redaction would still change. Roles get SCRAM verifiers, so passwords never reach the server; the server logs no statement parameters, in UTC. The kernel itself stores digests of destinations and payloads, not raw values (0003). | `redact` ×8 and `scram` ×2 (unit); `redaction` ×3; the leak scan of each `verify` run | **PASS** within the limits in EVIDENCE.md › Redaction |
 
 ### Acceptance
 
 | Criterion | Status |
 |---|---|
-| All real DB, concurrency and role tests pass | **PASS**: 63/63 in five consecutive runs after the first fixes; 65/65 with the restore exercise; 68/68 with redaction; 75/75 with the registry |
+| All real DB, concurrency and role tests pass | **PASS**: 63/63 in five consecutive runs after the first fixes; 65/65 with the restore exercise; 68/68 with redaction; 75/75 with the registry; 81/81 with the corrections |
 | Journal and ownership fixtures independently reviewed | **GAP** |
-| No unresolved critical kernel defect | None known. The first run found six kernel defects and one test defect. The second increment found a kernel gap with a safety consequence (restored holds could be released) and three test or tooling defects. All are fixed and covered by passing tests (EVIDENCE.md › Defects found and fixed). The registry increment found no kernel defect. Unknown defects may remain: the tests share the kernel's author, and nothing has been independently reviewed. |
-| Retained failing unsafe-model counterexample | **PASS** for this kernel: [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). 21 deliberately unsafe variants run in disposable copies; 20 are killed with retained counterexamples, 1 is held by a named second control, each as expected. Every probe passed on an unmodified copy first. `verify` runs them. The foundation's own TLA+/TLC unsafe models were not available: U03, U04 and U11 reproduce their unsafe release and overspend behaviour on the SQL kernel, and the abstract model catches U04 and U11. |
+| No unresolved critical kernel defect | None known. The first run found six kernel defects and one test defect. The second increment found a kernel gap with a safety consequence (restored holds could be released) and three test or tooling defects. All are fixed and covered by passing tests (EVIDENCE.md › Defects found and fixed). The registry and corrections increments found no kernel defect. Unknown defects may remain: the tests share the kernel's author, and nothing has been independently reviewed. |
+| Retained failing unsafe-model counterexample | **PASS** for this kernel: [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). 24 deliberately unsafe variants run in disposable copies; 23 are killed with retained counterexamples, 1 is held by a named second control, each as expected. Every probe passed on an unmodified copy first. `verify` runs them. The foundation's own TLA+/TLC unsafe models were not available: U03, U04 and U11 reproduce their unsafe release and overspend behaviour on the SQL kernel, and the abstract model catches U04 and U11. |
 | Negative permission tests deny correctly | **PASS** (`roles` ×7, `corporate`, `migrations`) |
 
 ### Definition of Done
 
 | Item | Status |
 |---|---|
-| Versioned contracts and migrations | PASS. `contracts/` is version `p0-2026-12-03`. Migrations 0001–0009 are forward-only with pinned checksums. |
+| Versioned contracts and migrations | PASS. `contracts/` is version `p0-2026-12-05`. Migrations 0001–0010 are forward-only with pinned checksums. |
 | Reproducible test environment | PASS. `npm run verify` builds everything from scratch and removes it, with either engine. With local binaries, EVIDENCE.md records the npm package integrity, and `summary.json` records the SHA-256 of the `postgres` binary that ran. With Docker, the image is pinned by digest. CI (`.github/workflows/verify.yml`) runs Docker on every push to `main` and every pull request, and its first run passed. `summary.json` names the commit and platform of each run. |
 | Evidence report | PASS: [EVIDENCE.md](EVIDENCE.md) records the run, the defects and the checksums. The JUnit files in `.tmp/evidence/` are not committed. |
 | Closed implementation findings | PASS: all findings are closed (D1–D7 from the first run, D8–D11 from the second increment, D12–D14 from the third, D15 from the fifth, in EVIDENCE.md) |
@@ -176,7 +176,7 @@ All of these passed on 2026-12-05.
 | §3 Order, attempt and movement identities | `payment_order` (`merchant_ref` unique per tenant); `execution_instruction` (generation 1, `provider_execution_id`, payload digest); `external_movement` recognised once | `payout › idempotency …`; `concurrency › callback and status poller …` | PARTIAL: one attempt per order |
 | §4 Refund eligibility and budget | `accept_refund` requires a released original collection and derives the recipient from the payer evidence. The aggregate is bounded by a CHECK. A contradiction flags the original. | `refunds` ×4 | PASS |
 | §4 One bank receipt, one total allocation budget | `vr.bank_receipt` with `CHECK (allocated_total <= amount)`; `allocate_receipt` | `settlement › one bank receipt …`; `settlement › allocations replay …` | PASS |
-| §4 Privileged corrections | Invoice-reversal proposal and approval by a different person, with expiry and single use | `corporate` ×3 | PARTIAL: unpaid fee invoices only |
+| §4 Privileged corrections | One approval envelope: a different person approves the exact digest before expiry, once. Invoice reversal (0005). Prefund correction (0010): a linked reversal plus a corrected journal at the original event time, its amount from the verified statement line. | `corporate` ×3; `corrections` ×6 | PARTIAL: unpaid fee invoices and prefund amounts only; no paid-invoice credit notes, loss allocations or external payment reversals |
 | §4 Revocation and merchant-visible exceptions | `pause_tenant`. `accept_*`, `commit_dispatch` and `authorize_send` check execution state under the tenant lock; evidence is still recorded while paused. A revoked MERCHANT or FUND_HOLDER role (0009) stops the same commands and `commit_settlement`, after the commands in flight. Exceptions set `has_financial_exception`, post X01 and freeze. | `payout › pause blocks …`; `registry › execution needs …`; `registry › a role change waits …`; `exceptions` ×6 | PARTIAL: no API view surfaces the exception |
 | §5 Move to direct execution | — | — | Out of P0 scope |
 | §6 Native acceptance, incl. COMMIT-loss injection | `tests/postgres/` with `CommitLossProxy` | `durability` ×6 and the rest | PASS |
@@ -187,6 +187,7 @@ The foundation lists gaps that remained open after its own reference increment (
 |---|---|
 | Native multi-session locking, authentication and pool tests | PASS |
 | Process and COMMIT-loss faults | PASS |
+| Refund/approval/correction flows beyond the bounded proofs | PARTIAL: refunds (`refunds` ×4) and one approval envelope. Corrections cover unpaid fee invoices (0005) and prefund amounts the processor's statement contradicts (0010, `corrections` ×6, U22–U24). Not covered: paid-invoice credit notes, loss allocations, external payment reversals, corrections of other servicing recognitions, and a correction larger than the available entitlement. |
 | Target party/account registry | **PASS**, bounded: `registry` ×7, migration 0009, unsafe variants U19–U21. MERCHANT and FUND_HOLDER roles are explicit versions per party and asset with contract, jurisdiction and validity. Provisioning and execution need them in force, a role change is fenced against the commands in flight, and instructions record the role versions. Merchant API logins see only their own accounts. Not covered: other roles; headquarters, operating entity and player-payment country as separate attributes; approval of role changes; visibility for other logins; shared pools. |
 | Missing-order recovery | **PASS**, bounded as the foundation scopes it: `recovery` ×2, migration 0008, unsafe variants U13–U18. An order that survives a snapshot is reconstructed from its dispatch receipt under its original ids and recognition keys. The paused recovery epoch blocks new sends. A missing order fails closed: frozen perimeter, incident, exception. Not covered: approved reconstruction, lost receipt history, key loss, missing configuration, infrastructure restore. |
 | Independent review | **GAP** |

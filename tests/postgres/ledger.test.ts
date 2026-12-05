@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  admin, assertBookIntegrity, balances, beneficiary, collect, dispatch, executed, fee, journals, lines, merchantWorld,
+  admin, assertBookIntegrity, balances, beneficiary, collect, correctedPrefund, dispatch, executed, fee, journals, lines,
+  merchantWorld,
   notExecuted, observe, payout, platformWorld, prefund, readJson, rejectsWith, row, sha, uid, uuid, type Line,
 } from './harness.ts';
 
@@ -15,9 +16,10 @@ interface JournalContract {
 const contract = readJson<JournalContract>('contracts/journals.json');
 
 describe('ledger', () => {
-  test('every journal kind J01-J17, R05 and X01 posts exactly its contract lines', async () => {
+  test('every journal kind J01-J17, R01, R05 and X01 posts exactly its contract lines', async () => {
     const w = await merchantWorld();
     await prefund(w, '100000');                                                     // J01
+    await correctedPrefund(w, '1000', '900');                                       // J01 + R01
     const col = await collect(w, '5000');                                           // J02, J03
     const feeObs = await observe(w, { assertion: 'COLLECTION_FEE', amount: '100', movementRef: `cfee-${uid()}`,
                                       relatedMovementRef: col.movementRef });

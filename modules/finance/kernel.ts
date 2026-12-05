@@ -26,7 +26,7 @@ export const COMMANDS = [
   'pause_tenant', 'commit_settlement', 'apply_freeze',
   // finance
   'record_founder_funding', 'issue_service_invoice', 'record_invoice_payment', 'propose_invoice_reversal',
-  'approve_invoice_reversal',
+  'approve_invoice_reversal', 'propose_prefund_correction', 'approve_prefund_correction',
   // provisioning
   'prov_create_legal_entity', 'prov_create_party', 'prov_create_person', 'prov_create_tenant', 'prov_bind_login',
   'prov_create_perimeter', 'prov_create_servicing_book', 'prov_create_corporate_book', 'prov_advance_epoch',

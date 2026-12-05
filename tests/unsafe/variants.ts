@@ -59,12 +59,14 @@ const T = {
   model: 'tests/postgres/model.test.ts',
   recovery: 'tests/postgres/recovery.test.ts',
   registry: 'tests/postgres/registry.test.ts',
+  corrections: 'tests/postgres/corrections.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
 const RESTORE: Probe = { file: T.recovery, test: 'receipts rebuild surviving orders under their original identities' };
 const RECONSTRUCT = 'vr_api.reconstruct_dispatch(text,uuid,uuid,uuid,uuid,text,text,bigint)';
 const GATE = 'vr.require_execution_open(vr.tenant,vr.book)';
+const CORRECTION_EVIDENCE = { file: T.corrections, test: 'a correction rests on a verified statement line about the same movement' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -360,6 +362,44 @@ export const VARIANTS: UnsafeVariant[] = [
     foundation: 'ADR11: "they do not gain visibility into every entry in the entity book"',
     edits: [{ kind: 'policy', table: 'vr.account', policy: 'account_visibility', using: 'true' }],
     probes: [{ file: T.registry, test: 'a merchant API login sees only accounts visible' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U22',
+    title: 'The maker approves their own correction',
+    property: 'A servicing correction needs a second person, not a second login',
+    foundation: 'Approval envelope: "Mandatory independent approval: financial corrections"',
+    edits: [{
+      kind: 'function', fn: 'vr_api.approve_prefund_correction(uuid,text)',
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker may approve their own correction',
+    }],
+    probes: [{ file: T.corrections, test: 'a contradicted prefund is corrected by two people' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U23',
+    title: 'Unverified evidence corrects a prefund',
+    property: 'A correction takes its amount from verified evidence, never from an operator',
+    foundation: 'Adjustment: "No freeform balance overwrite"',
+    edits: [{
+      kind: 'function', fn: 'vr.load_correction_evidence(uuid,uuid)',
+      find: "  IF o.authenticity <> 'VERIFIED' THEN",
+      replace: '  IF false THEN -- UNSAFE: unverified evidence may correct a prefund',
+    }],
+    probes: [CORRECTION_EVIDENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U24',
+    title: "A statement line about another movement corrects a prefund",
+    property: 'A correction rests on evidence about the same external movement',
+    edits: [{
+      kind: 'function', fn: 'vr.prefund_correction_target(vr.book,uuid,vr.observation)',
+      find: '  IF o.perimeter_id <> m.perimeter_id OR o.movement_ref IS DISTINCT FROM m.movement_ref THEN',
+      replace: '  IF false THEN -- UNSAFE: the evidence may be about another movement',
+    }],
+    probes: [CORRECTION_EVIDENCE],
     expect: 'killed',
   },
 ];

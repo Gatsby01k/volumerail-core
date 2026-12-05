@@ -26,6 +26,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0012_staff_identity_visibility.sql` | Staff identities stay private: merchant-facing logins read their tenant's rows without the logins and persons recorded in them (who proposed or approved, who recorded a destination version, a journal, an observation, a send authorization, a recovery receipt or a beneficiary version). Staff and service logins keep whole rows. |
 | `db/migrations/0013_two_person_resume.sql` | Two-person resume and unfreeze: an operations person proposes to resume a paused tenant or to unfreeze a frozen perimeter, and a different person in finance approves the exact proposal while its control version and exposure still hold and no recovery is open. A deficit, or a gap that a recovery found, keeps a perimeter frozen. Each lift is recorded, and the provisioning resume fixture is gone. |
 | `db/migrations/0014_count_cash_once.sql` | Count cash once: a funding perimeter says what its processor account reference identifies, and only the merchant's direct enforceable claim at the processor is accepted; shared-pool and custody backing stay disabled. One external account is one perimeter per fund holder and asset, however its reference is written. |
+| `db/migrations/0015_destination_cooling.sql` | Destination cooling: a settlement destination that replaces another takes effect only after the book's cooling period, counted from its approval, and nothing settles while it cools. The approval announces the change with the time it takes effect, and the merchant reads each version's cooling period. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
@@ -184,7 +185,7 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - A contradictory result flags the original and blocks further refunds.
 
 **Settlement.**
-- J13 opens an obligation to the book's settlement destination in force (0011). The caller names the destination version: without an approved destination in force nothing settles (VR423), and a superseded version is refused (VR412). The obligation records the version and its digest, and a foreign key keeps them those of an approved version of the same book.
+- J13 opens an obligation to the book's settlement destination in force (0011). The caller names the destination version: without an approved destination in force nothing settles (VR423), nor while the latest version cools (VR423, 0015), and a superseded version is refused (VR412). The obligation records the version and its digest, and a foreign key keeps them those of an approved version of the same book.
 - A bank receipt is one allocation budget across obligations, enforced by a CHECK and the lock.
 - J14 discharges only the evidenced amount; a partial discharge keeps the residual.
 
@@ -206,6 +207,13 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - One operations person revokes the destination in force, also while the tenant is paused. Settlement stops until two people approve a new version.
 - Every change of the allowlist takes the book lock: it waits for the settlements in flight and takes effect after them. Obligations already committed keep their destination.
 
+**Destination cooling (0015).** A changed settlement destination is announced at once and takes effect only after a cooling period, so the merchant can object before any money follows it.
+- Each book has a cooling period, fixed when provisioning creates it: 1 second to 30 days, 24 hours unless provisioning names another. The book's guard keeps it immutable.
+- A version that replaces another waits that period from its approval; how long its proposal waited does not count. The book's first destination replaces nothing and takes effect at its approval. Every later version cools, including one approved after a revocation and one that names a destination the book used before.
+- While the latest version cools nothing settles (VR423), neither to it nor to the version it replaced. Operations can revoke it within that window, and then settlement waits for two people and another cooling period.
+- The approval's outbox event (`settlement_destination.approved`) carries the version it replaces, the cooling period and the time the new version takes effect. The merchant's API logins read each version's cooling period. Delivering the alert is outside P0.
+- A table constraint refuses an approved replacement that waits no cooling. It checks every version approved from 0015 on; earlier versions keep the cooling they had (none).
+
 **Resume and unfreeze (0013).** One operations person pauses a tenant at once; lifting a pause or a freeze takes two people.
 - An operations person proposes to resume the caller's paused tenant (`propose_resume`) or to unfreeze one of its frozen servicing books (`propose_unfreeze`), with a reason, an evidence reference and a lifetime.
 - The proposal records the exposure that the lift lets execution meet again: the authority epoch; for a resume the pause reason and control version; for each book its restriction, incidents, disputed debit (X900), deficit (X901), unresolved committed instructions, held principal and earlier unfreezes. The digest covers the proposal, the exposure and the maker.
@@ -221,7 +229,7 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - A reservation (J05) debits the merchant's available entitlement (M200) and credits the available processor claim (P100), both with a floor, so it is limited by the entitlement and by the accessible backing together. A debit nobody can attribute lowers P100 and leaves M200: the merchant is still owed that amount, but it cannot be reserved.
 - `tests/unit/pool-model.test.ts` models a pool shared by several merchants, with the foundation's example of two claims of 70 on a pool of 140 with 40 restricted. Per-merchant checks against a copied backing break it.
 
-**Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role or settlement destination not in force, a resume or unfreeze during a recovery, or a deficit or recovery gap, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
+**Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role or settlement destination not in force (none approved, or the latest still cooling), a resume or unfreeze during a recovery, or a deficit or recovery gap, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
 
 ## Not in P0
 
@@ -232,7 +240,7 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - Lifting a freeze over a deficit (needs a loss allocation) or over a gap that a recovery found (needs an approved reconstruction). Approval for pausing or freezing, resuming every tenant after a recovery in one decision, and delivery of control alerts (the outbox records them).
 - Read models and a merchant read API. Visibility exists in the database: a merchant API login sees only its own accounts (0009) and no login or person recorded in its rows (0012).
 - Correction types other than a prefund amount: paid-invoice credit notes, loss allocations, external payment reversals, and corrections of other servicing recognitions. A correction larger than the available entitlement needs loss allocation.
-- For settlement destinations: a cooling period before a new destination takes effect, the merchant's own confirmation of a change, delivery of the change alerts (the outbox records them) and settlement batches with a batch digest.
+- For settlement destinations: the merchant's own confirmation of, or objection to, a change; delivery of the change alerts (the outbox records them); limits on the first settlements to a new destination; and settlement batches with a batch digest. Choosing the production cooling period is a policy decision; the kernel enforces the period a book was created with.
 - Party roles other than MERCHANT and FUND_HOLDER. Group headquarters, operating entity and player-payment country are not separate attributes; a role records one jurisdiction.
 - Approved reconstruction of an order or configuration missing from a backup; lost receipt history; key loss; infrastructure backup and restore. The restore exercise copies a database inside one server, and its receipts are test inputs, not an independent store.
 - Production key management.

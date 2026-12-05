@@ -181,8 +181,11 @@ export interface MerchantWorld {
   ops: Kernel;
 }
 
-export async function merchantWorld(opts: { asset?: string; poolMax?: number; options?: KernelOptions; database?: string } = {}):
-  Promise<MerchantWorld> {
+export async function merchantWorld(opts: {
+  asset?: string; poolMax?: number; options?: KernelOptions; database?: string;
+  /** The book's cooling period for a settlement destination change (0015); the kernel's default is 24 hours. */
+  destinationCooling?: number;
+} = {}): Promise<MerchantWorld> {
   const database = opts.database ?? state.database;
   const prov = await provisioner(database);
   const asset = opts.asset ?? 'FIAT:GHS';
@@ -200,7 +203,8 @@ export async function merchantWorld(opts: { asset?: string; poolMax?: number; op
   // backing P0 accepts; the evidence stands for the processor's answer on funds (RFI02).
   const perimeter = await prov.call<string>('prov_create_perimeter',
     [tenant, processorParty, `wallet-${s}`, asset, 'ENFORCEABLE_CLAIM', `funds-answer-${s}`]);
-  const book = await prov.call<string>('prov_create_servicing_book', [tenant, recordingEntity, perimeter]);
+  const book = await prov.call<string>('prov_create_servicing_book', opts.destinationCooling === undefined
+    ? [tenant, recordingEntity, perimeter] : [tenant, recordingEntity, perimeter, opts.destinationCooling]);
   return { tenant, merchantParty, processorParty, recordingEntity, perimeter, book, asset,
            ...(await worldLogins(tenant, database, opts.options, opts.poolMax)) };
 }
@@ -336,7 +340,11 @@ export async function correctedPrefund(w: MerchantWorld, amount: string, stateme
 export interface DestinationProposal {
   proposal_id: string; payload_digest: string; expires_at: string; destination_version: number; replaces_version: number | null;
 }
-export interface Destination { destination_id: string; version: number; book_id: string; digest: string; country: string }
+export interface Destination {
+  destination_id: string; version: number; book_id: string; digest: string; country: string;
+  /** The cooling the version waits after its approval (0015), and when it takes effect. */
+  cooling_seconds: number; usable_from: string;
+}
 
 export const proposeDestination = (k: Kernel, book: string, digest = sha(`bank-account-${uid()}`), country = 'GH',
                                    ttlSeconds = 600): Promise<DestinationProposal> =>
@@ -351,6 +359,14 @@ export async function approveDestination(w: MerchantWorld, f?: FinancePair, dige
   const r = await fin.checkerB.call<Omit<Destination, 'digest' | 'country'>>('approve_settlement_destination',
     [prop.proposal_id, prop.payload_digest]);
   return { ...r, digest, country };
+}
+
+/** Waits, by the database's clock, until a settlement destination version has cooled (0015). */
+export async function cooled(d: { destination_id: string }): Promise<void> {
+  const ms = await scalar<number>(
+    `SELECT ceil(greatest(0, extract(epoch FROM vr.destination_usable_from(d) - clock_timestamp())) * 1000)::int
+       FROM vr.settlement_destination d WHERE destination_id = $1`, [d.destination_id]);
+  if (ms > 0) await sleep(ms + 50);
 }
 
 const destinations = new WeakMap<MerchantWorld, Promise<Destination>>();

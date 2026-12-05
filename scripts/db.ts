@@ -4,7 +4,7 @@
 //   node scripts/db.ts down   stop it and delete its data
 //
 // Two engines, chosen by the environment:
-//   docker (default)            postgres:18-alpine container; data in tmpfs
+//   docker (default)            postgres:18-alpine container, pinned by digest; data in tmpfs
 //   native (VR_PG_BIN=<dir>)    local PostgreSQL 18 binaries (initdb, pg_ctl, postgres); data on a
 //                               macOS RAM disk, detached by `down`
 //
@@ -26,7 +26,11 @@ import { redact } from '../modules/redaction/redact.ts';
 import { STATE_FILE, readState, type DbState, type Engine } from './state.ts';
 
 export const CONTAINER = 'volumerail-core-pg';
-export const IMAGE = 'postgres:18-alpine';
+// The tag names the release line; the digest (the multi-platform OCI index, resolved 2026-12-05)
+// fixes the exact build, and Docker checks the pulled content against it. To move to a newer
+// build, resolve the tag's current digest (`docker buildx imagetools inspect postgres:18-alpine`)
+// and record the change in docs/EVIDENCE.md.
+export const IMAGE = 'postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71';
 export const HOST = '127.0.0.1';
 export const PORT = 55432;
 export const DATABASE = 'volumerail';
@@ -88,7 +92,8 @@ function upDocker(state: DbState): void {
     '--shm-size', '256m',
     // The value comes from this process's environment, not from the command line.
     '-e', 'POSTGRES_PASSWORD',
-    '-e', 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256',
+    // The same cluster settings as the native engine's initdb.
+    '-e', 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256 --encoding=UTF8 --locale=C',
     IMAGE,
     '-c', 'max_connections=300',
     ...LOGGING.flatMap((setting) => ['-c', setting]),

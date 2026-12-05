@@ -143,7 +143,7 @@ All of these passed on 2026-12-05.
 | Item | Status |
 |---|---|
 | Versioned contracts and migrations | PASS. `contracts/` is version `p0-2026-12-03`. Migrations 0001–0008 are forward-only with pinned checksums. |
-| Reproducible test environment | PASS with local binaries: `VR_PG_BIN=… npm run verify` builds everything from scratch and removes it. EVIDENCE.md records the npm package integrity, and `summary.json` records the SHA-256 of the `postgres` binary that ran. PARTIAL overall: the Docker image is pinned by tag, not digest, and has not been run. |
+| Reproducible test environment | PASS with local binaries: `VR_PG_BIN=… npm run verify` builds everything from scratch and removes it. EVIDENCE.md records the npm package integrity, and `summary.json` records the SHA-256 of the `postgres` binary that ran. PARTIAL overall: the Docker engine (image pinned by digest) has no recorded run yet. CI (`.github/workflows/verify.yml`) runs it on Linux. |
 | Evidence report | PASS: [EVIDENCE.md](EVIDENCE.md) records the run, the defects and the checksums. The JUnit files in `.tmp/evidence/` are not committed. |
 | Closed implementation findings | PASS: all findings are closed (D1–D7 from the first run, D8–D11 from the second increment, D12–D14 from the third, in EVIDENCE.md) |
 | Traceability | PARTIAL: this document, without INV or F numbers |

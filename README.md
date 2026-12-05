@@ -31,6 +31,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `scripts/db.ts`, `scripts/state.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk), its state file, and full verification with redacted, scanned evidence. |
 | `scripts/unsafe-variants.ts` | Runs each unsafe variant in a disposable copy of the database and retains the counterexamples. |
 | `docs/` | Evidence, traceability and the unsafe-variant counterexamples. |
+| `.github/workflows/verify.yml` | CI: `npm run verify` with the Docker engine on every push to `main` and every pull request. |
 
 ## Run
 
@@ -89,7 +90,7 @@ mkdir -p ~/pg18 && cd ~/pg18 && npm pack @embedded-postgres/darwin-arm64@18.7.0-
 
 The binaries are then in `~/pg18/package/native/bin`.
 
-**Docker.** Without `VR_PG_BIN`, the scripts start a `postgres:18-alpine` container with data in tmpfs. This path has not been executed yet.
+**Docker.** Without `VR_PG_BIN`, the scripts start a `postgres:18-alpine` container, pinned by digest, with data in tmpfs. CI uses this engine; the recorded local evidence used the native one.
 
 **For iteration:**
 
@@ -104,6 +105,12 @@ npm run db:down
 - `npm run unsafe` runs the unsafe variants against it; `npm run unsafe -- --write-doc` also rewrites [docs/UNSAFE-VARIANTS.md](docs/UNSAFE-VARIANTS.md).
 - `db:down` removes the server. It reads the engine from `.tmp/pg.json`.
 - `node scripts/verify.ts --reuse` runs the full check against the running server and leaves it in place.
+
+**CI.** [.github/workflows/verify.yml](.github/workflows/verify.yml) runs `npm run verify` with the Docker engine on GitHub Actions (ubuntu-24.04), for every push to `main` and every pull request.
+
+- Actions are pinned by commit, the image by digest, and Node to 24.21.0.
+- The job can only read the repository. It holds no secret, keeps no token in the checkout (`persist-credentials: false`) and runs no install scripts (`npm ci --ignore-scripts`).
+- Each run keeps its redacted evidence, also when it fails, as the `evidence` artifact for 30 days. `summary.json` names the commit, the platform and the run.
 
 ## Model in brief
 

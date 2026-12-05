@@ -59,7 +59,7 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | Unsafe variants | `npm run unsafe` | **PASS: 18/18 as expected** | 17 killed, 1 held, about 24 s. Each variant runs in its own disposable copy of the database. |
 | Leak scan | part of `npm run verify` | **PASS: 0 findings** | 7 files: `summary.json`, `verify.log`, both JUnit reports, `postgres-server.log`, `unsafe-variants.json` and `docs/UNSAFE-VARIANTS.md`. The canary came out redacted in `verify.log`, both JUnit reports and `postgres-server.log`. |
 | Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T10:17:35Z for commit `111ff34`, clean tree: unit 14/0/0, postgres 68/0/0 (tests/failures/skipped), 18 unsafe variants as expected, redaction 0 findings. The database was removed afterwards. Earlier increments: 2026-12-05T07:47:37Z (unit 4/0/0, postgres 63/0/0), 2026-12-05T08:55:10Z (unit 4/0/0, postgres 65/0/0, 18 variants) and 2026-12-05T09:46:38Z (unit 14/0/0, postgres 68/0/0, 18 variants, 0 findings). |
-| Full verification in CI | `npm run verify` in `.github/workflows/verify.yml` (Docker engine) | **PASSED** | GitHub Actions on Linux x64, finished 2026-12-05T10:19:51Z: unit 14/0/0, postgres 68/0/0, 18 unsafe variants as expected, redaction 0 findings. The container was removed afterwards. See "CI run" below. |
+| Full verification in CI | `npm run verify` in `.github/workflows/verify.yml` (Docker engine) | **PASSED** | GitHub Actions on Linux x64, finished 2026-12-05T10:19:51Z: unit 14/0/0, postgres 68/0/0, 18 unsafe variants as expected, redaction 0 findings. The container was removed afterwards. The run on `main` after the merge, finished 2026-12-05T10:22:44Z, gave the same results. See "CI run" below. |
 
 ### Run history
 
@@ -82,6 +82,7 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | Third increment: `verify`, final | fresh | PASSED: 68/68, 14 unit tests, 18 variants as expected, 0 findings; server and RAM disk removed |
 | Fourth increment: `verify` | fresh | PASSED on commit `111ff34` with a clean tree: 68/68, 14 unit tests, 18 variants as expected, 0 findings; server and RAM disk removed |
 | Fourth increment: CI, Docker engine | fresh container | PASSED at its first attempt, the engine's first execution: 68/68, 14 unit tests, 18 variants as expected, 0 findings; container removed |
+| Fourth increment: CI on `main` after the merge | fresh container | PASSED on merge commit `a58a3eb`, the same tree: 68/68, 14 unit tests, 18 variants as expected, 0 findings; container removed |
 
 ### CI run
 
@@ -96,6 +97,7 @@ The first execution of the Docker engine, in GitHub Actions.
 | PostgreSQL | **18.7** from `postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71`. Data in tmpfs. Published on the runner only at `127.0.0.1:55432`. Inside its container the server listens on the container's own interfaces, the image's default. |
 | Results | typecheck; unit 14/0/0; postgres 68/0/0 in 37 s; 18 unsafe variants as expected (17 killed, 1 held) in 47 s; leak scan of 7 files, 0 findings, with the canary redacted in all four sinks; container removed |
 | Evidence | Artifact `evidence`, 38,038 bytes, SHA-256 `94c33cd46c5d68ba283778db03beec356f865f98a6fbad6a48ba301e4164fcb4` as computed by `upload-artifact`. Kept for 30 days. |
+| Run on `main` | [47508941147](https://github.com/Gatsby01k/volumerail-core/actions/runs/47508941147): event `push` of merge commit `a58a3eb`, which has the same tree, 2026-12-05 10:21–10:23 UTC. Same runner image, PostgreSQL 18.7 and results: postgres 68/0/0 in 22 s, 18 variants as expected in 32 s, 0 findings, container removed. Artifact `evidence`: 37,776 bytes, SHA-256 `2ad82138b5abd7bfc45577227cb7655757ebf765ed4c12e0ba3d9fc8db430564`. |
 
 ### PostgreSQL acceptance tests (all PASS)
 

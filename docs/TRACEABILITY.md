@@ -32,7 +32,7 @@ Tests are cited as `file › test name`. All 68 PostgreSQL tests and the 14 unit
 |---|---|---|---|
 | Financial kernel; atomic reservation and recognition | `vr.post_journal` (0002). The `accept_*` commands write order, reservation, instruction and J05 in one transaction. The `recognize_*` commands are in 0003. | `ledger`, `payout`, `concurrency` | PASS |
 | Immutable instruction and state contracts | `vr.execution_instruction` is guarded. Lifecycles follow `vr.state_transition`, with the same machines in `contracts/state-machines.json`. | `contracts › transitions outside the machines are refused on real rows` | PASS |
-| Against real local PostgreSQL | `scripts/db.ts` and `scripts/verify.ts` start a disposable PostgreSQL 18 on 127.0.0.1 with data in memory: local binaries on a RAM disk, or a Docker container in tmpfs | all 68 PostgreSQL tests | **PASS** on 18.7 with local binaries; the Docker engine has not been run |
+| Against real local PostgreSQL | `scripts/db.ts` and `scripts/verify.ts` start a disposable PostgreSQL 18 on 127.0.0.1 with data in memory: local binaries on a RAM disk, or a Docker container in tmpfs | all 68 PostgreSQL tests | **PASS** on 18.7 with both engines: local binaries (macOS arm64) and the Docker container in CI (Linux x64) |
 | Separate abstract model | TypeScript model in `tests/postgres/model.test.ts`, independent of the SQL | `model › … match the abstract model step by step` | PASS |
 
 ### Dependencies
@@ -143,7 +143,7 @@ All of these passed on 2026-12-05.
 | Item | Status |
 |---|---|
 | Versioned contracts and migrations | PASS. `contracts/` is version `p0-2026-12-03`. Migrations 0001–0008 are forward-only with pinned checksums. |
-| Reproducible test environment | PASS with local binaries: `VR_PG_BIN=… npm run verify` builds everything from scratch and removes it. EVIDENCE.md records the npm package integrity, and `summary.json` records the SHA-256 of the `postgres` binary that ran. PARTIAL overall: the Docker engine (image pinned by digest) has no recorded run yet. CI (`.github/workflows/verify.yml`) runs it on Linux. |
+| Reproducible test environment | PASS. `npm run verify` builds everything from scratch and removes it, with either engine. With local binaries, EVIDENCE.md records the npm package integrity, and `summary.json` records the SHA-256 of the `postgres` binary that ran. With Docker, the image is pinned by digest. CI (`.github/workflows/verify.yml`) runs Docker on every push to `main` and every pull request, and its first run passed. `summary.json` names the commit and platform of each run. |
 | Evidence report | PASS: [EVIDENCE.md](EVIDENCE.md) records the run, the defects and the checksums. The JUnit files in `.tmp/evidence/` are not committed. |
 | Closed implementation findings | PASS: all findings are closed (D1–D7 from the first run, D8–D11 from the second increment, D12–D14 from the third, in EVIDENCE.md) |
 | Traceability | PARTIAL: this document, without INV or F numbers |
@@ -153,8 +153,8 @@ All of these passed on 2026-12-05.
 
 | Item | Status |
 |---|---|
-| Rebuild disposable local DB | PASS: `verify.ts` creates and always removes the server. Observed with local binaries: the server stops and its RAM disk is detached. The Docker path removes the container. |
-| Retain failing traces | PASS: `.tmp/evidence/` keeps the JUnit reports, the console log and the server log of each run, redacted. A model failure prints its seed and steps, also for an assertion failure; `VR_MODEL_SEED` replays it. The unsafe variants' counterexamples are committed in [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). |
+| Rebuild disposable local DB | PASS: `verify.ts` creates and always removes the server. Observed with both engines: with local binaries the server stops and its RAM disk is detached, and in CI the container is removed. |
+| Retain failing traces | PASS: `.tmp/evidence/` keeps the JUnit reports, the console log and the server log of each run, redacted. CI keeps the same evidence of every run, failed ones included, as the `evidence` artifact for 30 days. A model failure prints its seed and steps, also for an assertion failure; `VR_MODEL_SEED` replays it. The unsafe variants' counterexamples are committed in [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). |
 | No production history-delete rollback | PASS: migrations are forward-only, and drift stops the run (`migrations › an edited or missing applied migration stops the run before any change`) |
 | Restore from a backup (beyond the table; runbook RB05) | PASS, bounded: `recovery` ×2 restore a copy of a database that dispatched after the snapshot. Nothing restored is released or sent before the receipt inventory completes. See "Missing-order recovery" below for what is not covered. |
 

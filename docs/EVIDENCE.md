@@ -2,17 +2,18 @@
 
 Date: 2026-12-05.
 
-Three increments were verified, each on a fresh PostgreSQL 18.7 server:
+Four increments were verified, each on a fresh PostgreSQL 18.7 server:
 
 1. **First run:** commit `e365ea4` plus the fixes and the native engine described below. These were committed afterwards as `766ad05`.
 2. **Second increment:** `766ad05` plus migration 0008 (restore from a backup), the unsafe variants and the test-harness changes. These were committed as `3de9e85`.
-3. **Third increment:** `3de9e85` plus redaction of logs and evidence, SCRAM verifiers for role passwords and the hardened server logging. These are committed together with this report.
+3. **Third increment:** `3de9e85` plus redaction of logs and evidence, SCRAM verifiers for role passwords and the hardened server logging. These were committed as `d9acf4e`.
+4. **Fourth increment (CI):** `d9acf4e` plus the GitHub Actions workflow, the image pinned by digest and the provenance in `summary.json`, committed as `111ff34`. It ran with both engines: local binaries on macOS, and Docker on Linux in CI.
 
-Each tree was uncommitted at the time of its run. There is no remote.
+The first three trees were uncommitted at the time of their runs. The fourth was committed before it ran, and the local `summary.json` names `111ff34` with a clean tree. Since 2026-12-05 the repository has a private GitHub remote.
 
 ## Verdict
 
-**Executable evidence: PASSED.** The full verification of the third increment ran on a fresh PostgreSQL 18.7 server:
+**Executable evidence: PASSED.** The full verification of the fourth increment passed with both engines, each on a fresh PostgreSQL 18.7 server: local binaries on macOS arm64, and the Docker container in CI on Linux x64. Each run covered:
 
 - typecheck;
 - 14 unit tests;
@@ -45,7 +46,7 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | PostgreSQL binaries | npm package `@embedded-postgres/darwin-arm64@18.7.0-beta.19`, MIT. This is a third-party packaging of PostgreSQL, not a PGDG build; `beta.19` versions the packaging. Unpacked outside the repository. Tarball SHA-256 `e8ac62b2cf2c5aeb3d4da81e77a12cd92683312987c535ccd367992bda3a806a`. Its sha512 equals the registry's `dist.integrity`: `sha512-cUehAUPzwxweDYLrzYDvAQSV7Ie9+19RbT7m+jhOCQoykjjWFInPu0FB+58k/nlyQ8xIkjEzFg/OTMQg4wgRdw==`. |
 | Server | Listens on `127.0.0.1:55432` only. scram-sha-256 authentication with passwords generated per run; roles are created from SCRAM verifiers, so no password reaches the server. Logs errors and warnings in UTC, without statement parameters. Data on a 1 GiB RAM disk (HFS+). Server and RAM disk are removed at the end of the run. |
 | `postgres` binary | SHA-256 `5789058c715792c239d2c6986dbba5ea204d2b71e7782f26707453242faff86f`, as recorded in `summary.json` |
-| Docker | Not used. The daemon is still not running: Docker Desktop asks for its license to be accepted, and that is the owner's decision. The Docker engine (`postgres:18-alpine`) is therefore **not executed**. |
+| Docker | Not used locally: Docker Desktop asks for its license to be accepted, and that is the owner's decision. The Docker engine ran in CI instead; see "CI run" below. |
 
 ## Results
 
@@ -57,7 +58,8 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | PostgreSQL acceptance tests | `npm run test:pg` | **PASS 68/68** | 14 files, about 15 s. Outside `verify` the canary test is skipped. |
 | Unsafe variants | `npm run unsafe` | **PASS: 18/18 as expected** | 17 killed, 1 held, about 24 s. Each variant runs in its own disposable copy of the database. |
 | Leak scan | part of `npm run verify` | **PASS: 0 findings** | 7 files: `summary.json`, `verify.log`, both JUnit reports, `postgres-server.log`, `unsafe-variants.json` and `docs/UNSAFE-VARIANTS.md`. The canary came out redacted in `verify.log`, both JUnit reports and `postgres-server.log`. |
-| Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T09:46:38Z: unit 14/0/0, postgres 68/0/0 (tests/failures/skipped), 18 unsafe variants as expected, redaction 0 findings. The database was removed afterwards. Earlier increments: 2026-12-05T07:47:37Z (unit 4/0/0, postgres 63/0/0) and 2026-12-05T08:55:10Z (unit 4/0/0, postgres 65/0/0, 18 variants). |
+| Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T10:17:35Z for commit `111ff34`, clean tree: unit 14/0/0, postgres 68/0/0 (tests/failures/skipped), 18 unsafe variants as expected, redaction 0 findings. The database was removed afterwards. Earlier increments: 2026-12-05T07:47:37Z (unit 4/0/0, postgres 63/0/0), 2026-12-05T08:55:10Z (unit 4/0/0, postgres 65/0/0, 18 variants) and 2026-12-05T09:46:38Z (unit 14/0/0, postgres 68/0/0, 18 variants, 0 findings). |
+| Full verification in CI | `npm run verify` in `.github/workflows/verify.yml` (Docker engine) | **PASSED** | GitHub Actions on Linux x64, finished 2026-12-05T10:19:51Z: unit 14/0/0, postgres 68/0/0, 18 unsafe variants as expected, redaction 0 findings. The container was removed afterwards. The run on `main` after the merge, finished 2026-12-05T10:22:44Z, gave the same results. See "CI run" below. |
 
 ### Run history
 
@@ -78,6 +80,24 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | Third increment: `verify` | fresh | PASSED: 68/68, 14 unit tests, 18 variants as expected, 0 findings; server and RAM disk removed |
 | Third increment: `verify` after the documentation | fresh | FAILED at the unit tests: the repository scan reported a home-directory path in the new text of this report, a bare `Users` directory prefix in backticks. The pattern now requires a user name after the prefix, and the sentence was reworded. |
 | Third increment: `verify`, final | fresh | PASSED: 68/68, 14 unit tests, 18 variants as expected, 0 findings; server and RAM disk removed |
+| Fourth increment: `verify` | fresh | PASSED on commit `111ff34` with a clean tree: 68/68, 14 unit tests, 18 variants as expected, 0 findings; server and RAM disk removed |
+| Fourth increment: CI, Docker engine | fresh container | PASSED at its first attempt, the engine's first execution: 68/68, 14 unit tests, 18 variants as expected, 0 findings; container removed |
+| Fourth increment: CI on `main` after the merge | fresh container | PASSED on merge commit `a58a3eb`, the same tree: 68/68, 14 unit tests, 18 variants as expected, 0 findings; container removed |
+
+### CI run
+
+The first execution of the Docker engine, in GitHub Actions.
+
+| Item | Value |
+|---|---|
+| Run | [47508646153](https://github.com/Gatsby01k/volumerail-core/actions/runs/47508646153), attempt 1. Event `pull_request` (PR #1), 2026-12-05 10:18–10:20 UTC, about 2 minutes. |
+| Tree | Merge commit `5ea6d3e`: `111ff34` merged into `d9acf4e`. The tree is the same as `111ff34`. |
+| Runner | GitHub-hosted `ubuntu-24.04`, x64, runner image version 20261129.29.1 |
+| Node | 24.21.0 through `actions/setup-node`. `npm ci --ignore-scripts` installed the 18 locked packages. |
+| PostgreSQL | **18.7** from `postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71`. Data in tmpfs. Published on the runner only at `127.0.0.1:55432`. Inside its container the server listens on the container's own interfaces, the image's default. |
+| Results | typecheck; unit 14/0/0; postgres 68/0/0 in 37 s; 18 unsafe variants as expected (17 killed, 1 held) in 47 s; leak scan of 7 files, 0 findings, with the canary redacted in all four sinks; container removed |
+| Evidence | Artifact `evidence`, 38,038 bytes, SHA-256 `94c33cd46c5d68ba283778db03beec356f865f98a6fbad6a48ba301e4164fcb4` as computed by `upload-artifact`. Kept for 30 days. |
+| Run on `main` | [47508941147](https://github.com/Gatsby01k/volumerail-core/actions/runs/47508941147): event `push` of merge commit `a58a3eb`, which has the same tree, 2026-12-05 10:21–10:23 UTC. Same runner image, PostgreSQL 18.7 and results: postgres 68/0/0 in 22 s, 18 variants as expected in 32 s, 0 findings, container removed. Artifact `evidence`: 37,776 bytes, SHA-256 `2ad82138b5abd7bfc45577227cb7655757ebf765ed4c12e0ba3d9fc8db430564`. |
 
 ### PostgreSQL acceptance tests (all PASS)
 
@@ -293,7 +313,7 @@ Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON
      - `postgres-server.log`;
    - scans that evidence for leaks;
    - removes the server and the RAM disk, also on failure.
-4. Without `VR_PG_BIN`, the same command uses Docker (`postgres:18-alpine` pinned by digest, data in tmpfs). CI runs this path (`.github/workflows/verify.yml`); this document records no run of it yet.
+4. Without `VR_PG_BIN`, the same command uses Docker (`postgres:18-alpine` pinned by digest, data in tmpfs). CI runs this path (`.github/workflows/verify.yml`); see "CI run".
 5. A model failure prints its seed and steps; `VR_MODEL_SEED=<n>` replays it.
 6. To iterate: `npm run db:up` keeps a server running. `npm run test:pg` runs the tests against it, one file at a time. `npm run unsafe` runs the variants, and `npm run unsafe -- --write-doc` also rewrites [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md).
 
@@ -301,7 +321,7 @@ Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON
 
 - **Independent review.** A qualified reviewer must review the journal and ownership fixtures (`contracts/*.json`, the ledger tests). The foundation requires this for acceptance.
 - **Independent test oracle.** The tests and the kernel were written by the same author. Passing tests show that the kernel does what the tests expect, not that the expectations match the foundation.
-- **The Docker engine and other platforms.** The recorded runs used macOS arm64 with the native engine. The `postgres:18-alpine` path on Linux runs in CI; its result is not recorded here yet.
+- **Other platforms.** The native engine ran on macOS arm64, and the Docker engine on Linux x64 in CI. Docker on macOS and Linux arm64 were not run.
 - **Invariant and failure traceability.** INV01–INV30 and the F-scenarios cannot be traced by number. Their texts (`data/registers.json`, `data/failure-matrix.json`) were not available. See [TRACEABILITY.md](TRACEABILITY.md).
 - **Comparison with the foundation's reference artifacts.** These were not available:
   - reference SQL;

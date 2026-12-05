@@ -14,13 +14,13 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { bootstrap } from '../db/bootstrap.ts';
 import { migrate } from '../db/migrate.ts';
+import { STATE_FILE, readState, type DbState, type Engine } from './state.ts';
 
 export const CONTAINER = 'volumerail-core-pg';
 export const IMAGE = 'postgres:18-alpine';
@@ -29,33 +29,7 @@ export const PORT = 55432;
 export const DATABASE = 'volumerail';
 const RAM_DISK_BYTES = 1024 * 1024 * 1024;
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-export const STATE_FILE = resolve(ROOT, '.tmp/pg.json');
-
-export type Engine = 'docker' | 'native';
-
-export interface DbState {
-  host: string;
-  port: number;
-  database: string;
-  superuser: string;
-  superPassword: string;
-  migratorPassword: string;
-  engine?: Engine; // absent in state written before the native engine existed: docker
-  image?: string; // docker
-  binDir?: string; // native
-  ramDisk?: string; // native: the /dev/diskN that hdiutil created for this run
-  ramVolume?: string; // native: the volume name given to it
-  dataDir?: string; // native
-  serverVersion?: string;
-}
-
-export function readState(file = process.env.VR_PG_STATE ?? STATE_FILE): DbState {
-  if (!existsSync(file)) {
-    throw new Error(`No database state at ${file}. Run: npm run db:up`);
-  }
-  return JSON.parse(readFileSync(file, 'utf8')) as DbState;
-}
+export { STATE_FILE, readState, type DbState, type Engine } from './state.ts';
 
 function tryReadState(): DbState | undefined {
   try {

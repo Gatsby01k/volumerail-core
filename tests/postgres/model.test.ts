@@ -230,9 +230,9 @@ async function run(seed: number): Promise<{ steps: string[] }> {
       await op.run();
       assert.deepEqual(sorted(await nonZero(w.book)), m.nonZero());
     } catch (err) {
-      const e = err as Error;
-      e.message = `seed ${seed}, step ${i} (${steps.join(' > ')}): ${e.message}`;
-      throw e;
+      // A new error, so the seed and steps reach the report: some errors keep their first message
+      // in the stack that reporters print.
+      throw new Error(`seed ${seed}, step ${i} (${steps.join(' > ')}): ${(err as Error).message}`, { cause: err });
     }
   }
   await assertBookIntegrity(w.book);

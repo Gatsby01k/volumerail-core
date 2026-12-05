@@ -113,7 +113,7 @@ function locate(sql: string, position: number): string {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { readState } = await import('../scripts/db.ts');
+  const { readState } = await import('../scripts/state.ts');
   const s = readState();
   const r = await migrate({ host: s.host, port: s.port, database: s.database, user: 'vr_migrator', password: s.migratorPassword });
   console.log(`applied: ${r.applied.join(', ') || 'none'}; already applied: ${r.skipped.length}`);

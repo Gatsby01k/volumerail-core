@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit -p .",
     "test:unit": "node --test \"tests/unit/**/*.test.ts\"",
     "test:pg": "node --test --test-concurrency=1 \"tests/postgres/*.test.ts\"",
+    "unsafe": "node scripts/unsafe-variants.ts",
     "test": "node scripts/verify.ts",
     "verify": "node scripts/verify.ts"
   },

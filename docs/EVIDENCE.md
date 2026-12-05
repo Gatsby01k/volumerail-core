@@ -1,24 +1,32 @@
 # Evidence report — P0 offline kernel
 
 Date: 2026-12-05.
-Verified tree: commit `e365ea4` plus the fixes and the native engine described below. These were uncommitted at the time of the run. There is no remote.
+
+Two increments were verified, each on a fresh PostgreSQL 18.7 server:
+
+1. **First run:** commit `e365ea4` plus the fixes and the native engine described below. These were committed afterwards as `766ad05`.
+2. **Second increment:** `766ad05` plus migration 0008 (restore from a backup), the unsafe variants and the test-harness changes. These are committed together with this report.
+
+Each tree was uncommitted at the time of its run. There is no remote.
 
 ## Verdict
 
-**Executable evidence: PASSED.** The full verification ran on a fresh PostgreSQL 18.7 server:
+**Executable evidence: PASSED.** The full verification of the second increment ran on a fresh PostgreSQL 18.7 server:
 
 - typecheck;
 - 4 unit tests;
-- bootstrap and migrations 0001–0007;
-- all 63 PostgreSQL acceptance tests.
+- bootstrap and migrations 0001–0008;
+- all 65 PostgreSQL acceptance tests;
+- 18 deliberately unsafe kernel variants, each with its expected outcome: 17 killed, 1 held ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
 
-After the fixes, five consecutive full runs passed 63/63.
+In the first run, after the fixes, five consecutive full runs passed 63/63.
 
 **P0 acceptance per the foundation: NOT PASSED.** Passing tests is one criterion of several. These are still open:
 
 - independent review of the journal and ownership fixtures by a qualified reviewer;
-- traceability to INV01–INV30 and the F-scenarios;
-- a retained failing unsafe-model counterexample.
+- traceability to INV01–INV30 and the F-scenarios.
+
+The retained failing unsafe-model counterexample, still open after the first run, is now in place for this kernel (see "Unsafe variants" below).
 
 Real-money production remains **NO-GO**. The kernel has no provider adapter, no network client and no secret.
 
@@ -42,9 +50,10 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 |---|---|---|---|
 | Typecheck | `npm run typecheck` | **PASS** | `tsc --noEmit` exit 0 |
 | Unit tests | `npm run test:unit` | **PASS 4/4** | Money parsing and formatting; statement building refuses injected parameter names |
-| Bootstrap + migrations 0001–0007 | `npm run db:up` | **PASS** | Applied on a fresh server as `vr_migrator`. The catalog checks in 0007 passed. |
-| PostgreSQL acceptance tests | `npm run test:pg` | **PASS 63/63** | 12 files, about 11 s |
-| Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T07:47:37Z: unit 4/0/0, postgres 63/0/0 (tests/failures/skipped). The database was removed afterwards. |
+| Bootstrap + migrations 0001–0008 | `npm run db:up` | **PASS** | Applied on a fresh server as `vr_migrator`. The catalog checks in 0007 passed. |
+| PostgreSQL acceptance tests | `npm run test:pg` | **PASS 65/65** | 13 files, about 15 s |
+| Unsafe variants | `npm run unsafe` | **PASS: 18/18 as expected** | 17 killed, 1 held, about 24 s. Each variant runs in its own disposable copy of the database. |
+| Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T08:55:10Z: unit 4/0/0, postgres 65/0/0 (tests/failures/skipped), 18 unsafe variants as expected. The database was removed afterwards. The first run's verification (2026-12-05T07:47:37Z) passed unit 4/0/0 and postgres 63/0/0. |
 
 ### Run history
 
@@ -55,6 +64,10 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | 2 | fresh, after the fixes | 63/63 |
 | 3, 4, 5 | the same database as run 2, with the data of the earlier runs | 63/63 each. Tests isolate by identity and never truncate, so they also pass on a used database. |
 | `verify` | fresh | 63/63, plus typecheck and unit tests; server and RAM disk removed |
+| Second increment: `test:pg` | the development server | 65/65 |
+| Second increment: `npm run unsafe` | the development server | 18 variants as expected |
+| Second increment: `verify --keep` | fresh | PASSED. The server was kept for inspection, then removed with `node scripts/db.ts down`. |
+| Second increment: `verify` | fresh | PASSED: 65/65 and 18 variants as expected, plus typecheck and unit tests; server and RAM disk removed |
 
 ### PostgreSQL acceptance tests (all PASS)
 
@@ -69,9 +82,10 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | `corporate.test.ts` | 4 | J17/J11/J12; maker/checker by person, digest, single use; expiry and changed invoices; finance logins limited to the corporate book |
 | `exceptions.test.ts` | 6 | Amount mismatch, extra or unknown debits, fee above cap, contradiction, collection-fee deficit, unverified or wrong-asset evidence |
 | `durability.test.ts` | 6 | COMMIT-loss proxy (lost before and after the server commits), outbox atomicity, serialization retry, terminated backend |
-| `migrations.test.ts` | 5 | Checksums, concurrent re-runs, drift detection, migrator privileges, catalog security invariants |
+| `migrations.test.ts` | 5 | Checksums, concurrent re-runs, drift detection, migrator privileges, catalog security invariants. The 0007 catalog checks are repeated over the whole catalog after the last migration. Each command is executable by exactly one purpose group, and the client's command list equals the database's. |
 | `contracts.test.ts` | 5 | Chart, journals, state machines and error codes equal `contracts/*.json`; illegal transitions refused |
 | `model.test.ts` | 1 | 12 seeded sequences × 40 steps against an abstract model (base seed 20261203) |
+| `recovery.test.ts` | 2 | Restore from a backup taken before later dispatches. Surviving orders are rebuilt from receipts under their original ids and keys, and a missing order fails closed. Restored holds, sends and resume wait for the receipt inventory. Receipts are checked against the backup. |
 
 ## Defects found and fixed
 
@@ -93,6 +107,17 @@ The first execution found six kernel defects and one test defect.
 
 The first-run failing traces were retained during triage. The model test printed its seed and step sequence for D3, for example `seed 20261205, step 23 (accept > … > discharge)`.
 
+### Second increment
+
+Writing the unsafe variants and the restore exercise found one kernel gap and three test or tooling defects.
+
+| # | Where | Defect | Effect before the fix | Fix | Found by |
+|---|---|---|---|---|---|
+| D8 | `tests/postgres/model.test.ts` (test defect) | On failure the test rewrote the error's message, but an `AssertionError` keeps its first message in the stack that reporters print | A failed model sequence was reported without its seed and steps, so it could not be replayed | The test throws a new error carrying the seed, the steps and the cause | The counterexamples of U04 and U11 |
+| D9 | `tests/postgres/settlement.test.ts` (test defect) | An assertion over the allocation errors had no message | The report read only "expression evaluated to a falsy value" | The message lists the unexpected errors | The counterexample of U02 |
+| D10 | `scripts/db.ts`, `db/migrate.ts` (tooling) | An import cycle with a top-level `await` | `npm run migrate` never finished ("Detected unsettled top-level await"). `verify` and `db:up` were unaffected. | The state-file reader moved to `scripts/state.ts` | Running `npm run migrate` |
+| D11 | `0003` `vr.release_precommit` and `vr_api.recognize_execution` (kernel gap) | The kernel could not tell a hold restored from a backup from any other hold | After a restore, cancellation or expiry could release a hold whose order may have been dispatched after the snapshot, so principal that may have left would become available again. Execution evidence for that order was booked as an exception (`UNDISPATCHED_IDENTITY_DEBIT`), not as its execution. | Migration 0008 | The restore exercise. U13 and U14 reproduce the behaviour before 0008. |
+
 ### Migration checksums
 
 The migrator pins these SHA-256 checksums in `vr_meta.schema_migrations` on first apply. The fixes changed 0001, 0002 and 0004 before any persistent database applied them.
@@ -106,6 +131,63 @@ The migrator pins these SHA-256 checksums in `vr_meta.schema_migrations` on firs
 | 0005_corporate | `9c548c240128617b5b269b44d508d00abc5183c84cd0616623ae63e1a7f40c94` |
 | 0006_controls | `b6a6860e53588fb5bb7bcbaad3f4dfe359d2ac4fc2d7e49437fd406b669f8220` |
 | 0007_security | `5e8b001a78d15e692c7cd2f4e54b956c5963469fca22e8fded63455bf48d08b5` |
+| 0008_recovery | `344e7e10e5493d5692387bcea4a6b94e7ae6330a6103b32f5814efd0257e6fc3` |
+
+The second increment added 0008 and left 0001–0007 unchanged.
+
+## Unsafe variants
+
+`scripts/unsafe-variants.ts` gives the P0 criterion "retained failing unsafe-model counterexample" an executable form for this kernel. The variants are in `tests/unsafe/variants.ts`; the results, with every counterexample, are in [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md).
+
+- **How a variant runs:**
+  - It gets a disposable copy of the migrated database under test (`CREATE DATABASE … TEMPLATE`).
+  - Its edits replace text inside kernel functions in that copy only, for example a guard's condition becomes `false`.
+  - The named probe tests run against the copy, and the copy is dropped.
+- **Control:** every probe must first pass against an unmodified copy, or the run stops. A failure is therefore caused by the edit alone.
+- **Outcomes:**
+  - KILLED: a probe failed, and its normalised failure is retained as the counterexample. Ids, hashes and times are replaced by placeholders. Two consecutive runs with `--write-doc` produced identical documents.
+  - HELD: every probe passed, and the variant names the second control that kept the property.
+  - The run fails if any variant's outcome differs from its declared expectation.
+- **Result:** 17 killed and 1 held, each as expected. U12 removes the floor check in `vr.post_journal`. The balance-row trigger `vr.check_balance_row` still refuses a negative protected balance, so the variant is held. U11 removes both checks and is killed.
+- **Relation to the foundation:** its TLA+/TLC unsafe models were not available. U03, U04 and U11 reproduce their unsafe release and overspend behaviour on the SQL kernel. The abstract model test is a probe for U04 and U11 and catches both.
+- `verify` runs the variants after the PostgreSQL tests pass. `npm run unsafe -- --write-doc` regenerates the document.
+
+## Restore exercise (bounded, after runbook RB05)
+
+`tests/postgres/recovery.test.ts` and migration 0008 cover the foundation's open gap "missing-order recovery" within the bounded proof the foundation describes.
+
+**The scenario:**
+
+1. A primary database holds two merchants with prefunded orders.
+2. A backup is taken (a copy of the primary).
+3. On the primary, order A is dispatched and executed. Order B is accepted and dispatched with an unknown outcome.
+4. The primary is lost, and the backup is restored.
+
+**What the tests show:**
+
+- **The restored database is consistent.** `migrate` finds nothing to apply, and book integrity holds.
+- **Recovery starts under a new authority epoch.** `prov_begin_recovery` advances the epoch and pauses every active tenant.
+- **Nothing restored is released or sent while the receipt inventory is open:**
+  - restored holds cannot be cancelled or expire (VR423);
+  - restored instructions cannot be dispatched or sent;
+  - no new order is accepted, and no tenant resumes;
+  - execution evidence for a restored, undispatched instruction is deferred (VR412), and the observation stays recorded.
+- **A surviving order is rebuilt from its dispatch receipt.** J06 is posted under the original recognition key. A's journals J05, J06 and J07 have the same keys and payload hashes as on the lost primary. The deferred evidence is then recognised as A's execution.
+- **A missing order fails closed.** B's receipt names an order the backup does not have. The perimeter is frozen, an incident records the amount, and B's debit is booked as `UNKNOWN_IDENTITY_DEBIT`. No order is invented.
+- **Receipts are checked against the backup.** A receipt that contradicts the backup is a CONFLICT and freezes the perimeter. A reused receipt reference with different content is refused. Receipts are taken only during an open recovery and only for an older authority epoch.
+- **The inventory completes only when complete.** The number of receipts presented must equal the number the receipt store lists for the gap. After that:
+  - expired holds are released;
+  - instructions prepared under the old epoch cannot be sent and are cancelled instead;
+  - new orders dispatch under the new epoch;
+  - the frozen perimeter stays frozen.
+- Final balances are asserted exactly for both merchants. U13–U18 show that the tests notice the removal of each of these guards.
+
+**What it does not show:**
+
+- **That the receipt store is complete or authentic.** The receipts and the listed count are test inputs, not provider records.
+- **An approved reconstruction of a missing order.** P0 freezes and stops there, and unfreezing is not built.
+- **Lost receipt history, key loss or missing configuration.**
+- **An infrastructure restore.** The exercise copies a database within one server. There is no physical backup, no point-in-time recovery and no `pg_dump`.
 
 ## Holds by inspection, not by test
 
@@ -127,11 +209,12 @@ The migrator pins these SHA-256 checksums in `vr_meta.schema_migrations` on firs
    - runs the typecheck and unit tests;
    - starts a fresh server on `127.0.0.1:55432` with data on a RAM disk;
    - bootstraps and migrates;
-   - runs every PostgreSQL test;
+   - runs every PostgreSQL test, then the unsafe variants;
    - writes `.tmp/evidence/summary.json`, `unit.junit.xml` and `postgres.junit.xml`;
    - removes the server and the RAM disk, also on failure.
 4. Without `VR_PG_BIN`, the same command uses Docker (`postgres:18-alpine`, data in tmpfs). That path has not been executed yet.
 5. A model failure prints its seed and steps; `VR_MODEL_SEED=<n>` replays it.
+6. To iterate: `npm run db:up` keeps a server running. `npm run test:pg` runs the tests against it, one file at a time. `npm run unsafe` runs the variants, and `npm run unsafe -- --write-doc` also rewrites [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md).
 
 ## Not established
 
@@ -146,8 +229,8 @@ The migrator pins these SHA-256 checksums in `vr_meta.schema_migrations` on firs
   - `reference/native_acceptance.py`.
 
   The contracts in `contracts/` were derived from the Markdown foundation only.
-- **A retained failing unsafe-model counterexample.** None was produced. The model test checks the real kernel against a model; it does not run a deliberately unsafe variant.
-- **Model coverage.** The model covers prefunds, payouts, cancellation, fees, settlement, discharge and freezes. It does not cover collections, refunds or exceptions; dedicated tests cover those.
+- **Coverage beyond the chosen unsafe variants.** The 18 variants were written by the kernel's author. A killed variant shows that the tests notice that particular weakening, not that they would notice every weakening. The foundation's own TLA+/TLC unsafe models were not run.
+- **Model coverage.** The model covers prefunds, payouts, cancellation, fees, settlement, discharge and freezes. It does not cover collections, refunds, exceptions or recovery; dedicated tests cover those.
 - **Performance.** The concurrency tests prove exactness under contention (up to 40 concurrent commands), not throughput or latency. No load test was run.
 - **Scope limits of this kernel:**
   - more than one execution attempt per order (fixed to generation 1);
@@ -157,8 +240,8 @@ The migrator pins these SHA-256 checksums in `vr_meta.schema_migrations` on firs
   - servicing-book corrections (only reversal of an unpaid fee invoice exists);
   - per-account visibility filtering (the `visibility` column exists; RLS filters by tenant only);
   - read models or an API view surfacing `has_financial_exception`;
-  - missing-order recovery;
-  - backup and restore.
+  - approved reconstruction of an order missing from a backup (P0 freezes the perimeter and stops);
+  - restore beyond the bounded exercise: physical backups, point-in-time recovery, lost receipt history, key loss, missing configuration.
 - **Not built:**
   - log or evidence redaction tooling;
   - CI;

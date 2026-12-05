@@ -4,7 +4,7 @@ The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Fo
 
 It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client and native acceptance tests.
 
-> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 4 unit tests, migrations 0001–0007 and all 63 PostgreSQL acceptance tests. The first run found six kernel defects and one test defect. All are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 4 unit tests, migrations 0001–0008, all 65 PostgreSQL acceptance tests and 18 deliberately unsafe kernel variants (17 killed by the tests, 1 held by a second control, each as expected). The findings of both runs are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
 > P0 acceptance per the foundation is still **not passed**: it also requires an independent review of the journal and ownership fixtures and traceability to INV01–INV30. The kernel cannot move real money: there is no provider adapter, no network client, no secret and no live endpoint.
 
@@ -19,13 +19,16 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0005_corporate.sql` | Corporate book (J11/J12/J16/J17) and maker/checker approval of an invoice reversal by two people. |
 | `db/migrations/0006_controls.sql` | Tenant pause, authority epoch, checked login binding and provisioning. |
 | `db/migrations/0007_security.sql` | Forced RLS and least-privilege grants. Catalog checks fail the migration if the security model is violated. |
+| `db/migrations/0008_recovery.sql` | Restore from backup: recovery epoch, dispatch-receipt reconstruction under original identities, a fence on restored holds, and a counted receipt inventory before resume. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
 | `contracts/` | Chart of accounts, journal kinds J01–J17 (+R05, X01), state machines and error codes, as reviewed JSON. |
 | `tests/unit/` | Money parsing and statement building. |
-| `tests/postgres/` | Acceptance tests against a real PostgreSQL, plus a COMMIT-loss TCP proxy and a seeded model test. |
-| `scripts/db.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk) and full verification with an evidence summary. |
-| `docs/` | Evidence and traceability. |
+| `tests/postgres/` | Acceptance tests against a real PostgreSQL, plus a COMMIT-loss TCP proxy, a seeded model test and a restore-from-backup exercise on scratch database copies. |
+| `tests/unsafe/variants.ts` | Deliberately unsafe kernel variants and the tests that must notice them. |
+| `scripts/db.ts`, `scripts/state.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk), its state file, and full verification with an evidence summary. |
+| `scripts/unsafe-variants.ts` | Runs each unsafe variant in a disposable copy of the database and retains the counterexamples. |
+| `docs/` | Evidence, traceability and the unsafe-variant counterexamples. |
 
 ## Run
 
@@ -41,7 +44,8 @@ npm run test:unit
 
 - the typecheck and unit tests;
 - a fresh PostgreSQL 18 with bootstrap and migrations;
-- every PostgreSQL test.
+- every PostgreSQL test;
+- every unsafe variant, after the tests have passed.
 
 It writes `.tmp/evidence/summary.json` with JUnit files and removes the database at the end, also on failure. Either engine:
 
@@ -76,7 +80,9 @@ npm run test:pg
 npm run db:down
 ```
 
-- `db:up` keeps a server running, and `test:pg` runs the tests against it.
+- `db:up` keeps a server running, and `test:pg` runs the tests against it. Run the test files one at a time, as `test:pg` does: the restore exercise copies the database under test, which needs it idle.
+- `npm run migrate` applies pending migrations to the running server.
+- `npm run unsafe` runs the unsafe variants against it; `npm run unsafe -- --write-doc` also rewrites [docs/UNSAFE-VARIANTS.md](docs/UNSAFE-VARIANTS.md).
 - `db:down` removes the server. It reads the engine from `.tmp/pg.json`.
 - `node scripts/verify.ts --reuse` runs the full check against the running server and leaves it in place.
 
@@ -122,6 +128,12 @@ Commands run in READ COMMITTED with explicit locks.
 - Execution must match the instruction exactly (J07). Anything else is recorded as an X01 exception: the perimeter is frozen and an incident is opened.
 - No-execution proof releases principal (J10). The fee cap waits for fee evidence (J08/J09).
 
+**Restore from backup (bounded, after runbook RB05).** A restored database cannot tell whether an instruction it holds as PREPARED was dispatched after the backup. Its identity survives, because it was persisted at acceptance; its dispatch and result may not.
+- `prov_begin_recovery` allocates a new authority epoch and pauses every tenant.
+- Until the receipt inventory is complete, no restored hold is released, by expiry or by cancel. Execution evidence for a restored instruction waits for its receipt.
+- `reconstruct_dispatch` takes one receipt from the independent receipt store. A receipt whose identity the backup holds rebuilds the dispatch (J06) under the original ids and recognition key, and the order becomes UNKNOWN until evidence. A receipt for an order the backup lacks, or one that contradicts it, freezes the perimeter and opens an incident: fail-closed pending an approved reconstruction, which P0 does not have.
+- `prov_complete_recovery_inventory` needs the number of receipts the store listed, and every one must have been presented. Afterwards holds without a receipt may be released, and tenants resume one by one. Old instructions stay fenced by the epoch.
+
 **Refunds.**
 - Only from a released original payment, only to its original payer.
 - The parent collection is locked, and a CHECK bounds the aggregate.
@@ -142,7 +154,7 @@ Commands run in READ COMMITTED with explicit locks.
 - FX, multi-asset books and partial collection release.
 - Unfreezing a perimeter and production resume. Resume exists only as a provisioning fixture.
 - Read models with per-account visibility filtering.
-- Missing-order recovery.
+- Approved reconstruction of an order or configuration missing from a backup; lost receipt history; key loss; infrastructure backup and restore. The restore exercise copies a database inside one server, and its receipts are test inputs, not an independent store.
 - Production key management.
 
 The foundation's INV01–INV30 and F-scenario registers (`data/registers.json`) were not available, so traceability cites specification sections instead.

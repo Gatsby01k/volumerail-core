@@ -48,7 +48,8 @@ describe('settlement', () => {
     const r = await receipt(w, '3500');
     const results = await settle(obligations.map((o) => allocate(w, r.receipt_id, o.obligation_id, '1000')));
     assert.equal(results.ok.length, 3);
-    assert.ok(results.errors.every((e) => e.code === 'VR402'));
+    assert.ok(results.errors.every((e) => e.code === 'VR402'),
+      `unexpected errors: ${[...new Set(results.errors.map((e) => e.message))].join(' | ')}`);
     const rest = await settle(obligations.map((o) => allocate(w, r.receipt_id, o.obligation_id, '500')));
     assert.equal(rest.ok.length, 1);
     const total = await row<{ allocated_total: string; amount: string }>(

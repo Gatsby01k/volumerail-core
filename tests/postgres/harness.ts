@@ -4,6 +4,8 @@
 // isolate by identity, never by truncation. Commands run only through bound runtime logins.
 // The superuser pool is used for two things only: creating test login roles (what an identity
 // provider would do) and global read-only invariant checks that must see every tenant.
+// Fixtures default to the database in the state file. The restore exercise works on scratch
+// copies of it (a primary, its backup) and passes their names explicitly.
 
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -12,21 +14,32 @@ import { dirname, resolve } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { purposeGroup, type Purpose } from '../../db/bootstrap.ts';
+import { databaseAccessSql, purposeGroup, type Purpose } from '../../db/bootstrap.ts';
 import { Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const state = readState();
-export const conn = { host: state.host, port: state.port, database: state.database };
+// Every session this process opens carries its name, so it can end its own sessions (and only
+// those) on a database it is about to copy.
+const APP = `vr-test-${process.pid}`;
+export const conn = { host: state.host, port: state.port, database: state.database, application_name: APP };
 
 export const admin = new pg.Pool({ ...conn, user: state.superuser, password: state.superPassword, max: 6 });
 admin.on('error', () => undefined);
 
-const kernels = new Set<Kernel>();
+// Cluster statements (roles, databases) run from the maintenance database, so creating a login
+// opens no session on a database that a test may need to copy.
+const server = new pg.Pool({ ...conn, database: 'postgres', user: state.superuser, password: state.superPassword, max: 2 });
+server.on('error', () => undefined);
+
+const kernels = new Map<string, Set<Kernel>>(); // by database
+const admins = new Map<string, pg.Pool>([[state.database, admin]]);
+const scratch = new Set<string>();
 after(async () => {
-  await Promise.allSettled([...kernels].map((k) => k.close()));
-  await admin.end();
+  for (const name of scratch) await dropDatabase(name).catch(() => undefined);
+  await Promise.allSettled([...kernels.values()].flatMap((set) => [...set]).map((k) => k.close()));
+  await Promise.allSettled([...admins.values(), server].map((p) => p.end()));
 });
 
 export const uid = (bytes = 6): string => randomBytes(bytes).toString('hex');
@@ -45,36 +58,108 @@ export async function createLogin(purpose: Purpose | null, attributes = ''): Pro
   const name = `t_${purpose ?? 'none'}_${uid()}`;
   const password = uid(16);
   const inRole = purpose ? ` IN ROLE ${purposeGroup(purpose)}` : '';
-  await admin.query(`CREATE ROLE ${name} LOGIN ${attributes} PASSWORD '${password}'${inRole}`);
+  await server.query(`CREATE ROLE ${name} LOGIN ${attributes} PASSWORD '${password}'${inRole}`);
   return { name, password };
 }
 
-export function kernelFor(login: Login, options: KernelOptions = {}, poolMax = 10, port = state.port): Kernel {
-  const k = new Kernel({ ...conn, port, user: login.name, password: login.password, max: poolMax }, options);
-  kernels.add(k);
+export function kernelFor(login: Login, options: KernelOptions = {}, poolMax = 10, port = state.port,
+                          database = state.database): Kernel {
+  const k = new Kernel({ ...conn, port, database, user: login.name, password: login.password, max: poolMax }, options);
+  let set = kernels.get(database);
+  if (!set) kernels.set(database, (set = new Set()));
+  set.add(k);
   return k;
 }
 
-/** The first provisioner is bound by bootstrap (here: the superuser), with the same checks. */
-export async function bindProvisioner(): Promise<Kernel> {
-  const l = await createLogin('provisioning');
-  await admin.query('SELECT vr.bind_login_checked($1, NULL, $2, NULL)', [l.name, 'provisioning']);
-  return kernelFor(l);
+/** Superuser pool of another database (global read-only checks there). */
+export function adminFor(database: string): pg.Pool {
+  let pool = admins.get(database);
+  if (!pool) {
+    pool = new pg.Pool({ ...conn, database, user: state.superuser, password: state.superPassword, max: 4 });
+    pool.on('error', () => undefined);
+    admins.set(database, pool);
+  }
+  return pool;
 }
 
-let sharedProvisioner: Promise<Kernel> | undefined;
-export const provisioner = (): Promise<Kernel> => (sharedProvisioner ??= bindProvisioner());
+/** The first provisioner is bound by bootstrap (here: the superuser), with the same checks. */
+export async function bindProvisioner(database = state.database): Promise<Kernel> {
+  const l = await createLogin('provisioning');
+  await adminFor(database).query('SELECT vr.bind_login_checked($1, NULL, $2, NULL)', [l.name, 'provisioning']);
+  return kernelFor(l, {}, 10, state.port, database);
+}
+
+const provisioners = new Map<string, Promise<Kernel>>();
+export const provisioner = (database = state.database): Promise<Kernel> => {
+  let p = provisioners.get(database);
+  if (!p) provisioners.set(database, (p = bindProvisioner(database)));
+  return p;
+};
 
 export async function bound(purpose: Purpose, tenant: string | null, person: string | null = null,
-                            options: KernelOptions = {}, poolMax = 10): Promise<Kernel> {
-  const prov = await provisioner();
+                            options: KernelOptions = {}, poolMax = 10, database = state.database): Promise<Kernel> {
+  const prov = await provisioner(database);
   const l = await createLogin(purpose);
   await prov.call('prov_bind_login', [l.name, tenant, purpose, person]);
-  return kernelFor(l, options, poolMax);
+  return kernelFor(l, options, poolMax, state.port, database);
 }
 
-export async function person(label = 'person'): Promise<string> {
-  return (await provisioner()).call<string>('prov_create_person', [`${label}-${uid()}`]);
+export async function person(label = 'person', database = state.database): Promise<string> {
+  return (await provisioner(database)).call<string>('prov_create_person', [`${label}-${uid()}`]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scratch databases (restore exercise)
+// ---------------------------------------------------------------------------------------------
+
+const SCRATCH_PREFIX = /^vr_[a-z]{2,20}$/;
+
+/** End this process's sessions on a database and wait until its pools have dropped them. */
+export async function disconnect(database: string): Promise<void> {
+  await server.query(
+    'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND application_name = $2 AND pid <> pg_backend_pid()',
+    [database, APP]);
+  const pools = [...(kernels.get(database) ?? [])].map((k) => k.pool);
+  const own = admins.get(database);
+  if (own) pools.push(own);
+  for (let i = 0; i < 250 && pools.some((p) => p.totalCount > 0); i++) await sleep(20);
+  assert.ok(pools.every((p) => p.totalCount === 0), `sessions of ${database} did not end`);
+}
+
+/**
+ * A copy of a database at this instant (CREATE DATABASE … TEMPLATE), dropped when the test file
+ * ends. Copying a scratch database is what restoring a backup of it yields. Copying the database
+ * under test (the default) gives a scratch kernel that runs exactly its functions and policies,
+ * including an unsafe variant's edit. A template must be idle: this process's sessions on it end
+ * first (its pools reconnect on next use); another process's session makes the copy fail.
+ */
+export async function copyDatabase(prefix: string, source = state.database): Promise<string> {
+  if (!SCRATCH_PREFIX.test(prefix)) throw new Error(`invalid scratch database prefix ${prefix}`);
+  const name = `${prefix}_${uid(4)}`;
+  await disconnect(source);
+  try {
+    await server.query(`CREATE DATABASE ${name} TEMPLATE ${source} OWNER vr_owner`);
+  } catch (err) {
+    if ((err as { code?: string }).code === '55006') {
+      throw new Error(`${source} is in use by another session, so it cannot be copied; run the PostgreSQL tests one file `
+        + 'at a time (npm run test:pg does)', { cause: err });
+    }
+    throw err;
+  }
+  scratch.add(name);
+  await adminFor(name).query(databaseAccessSql(name));
+  return name;
+}
+
+export async function dropDatabase(name: string): Promise<void> {
+  if (!scratch.has(name)) throw new Error(`${name} is not a scratch database of this test file`);
+  await Promise.allSettled([...(kernels.get(name) ?? [])].map((k) => k.close()));
+  kernels.delete(name);
+  provisioners.delete(name);
+  await admins.get(name)?.end().catch(() => undefined);
+  admins.delete(name);
+  await server.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+  scratch.delete(name);
 }
 
 export interface MerchantWorld {
@@ -92,8 +177,10 @@ export interface MerchantWorld {
   ops: Kernel;
 }
 
-export async function merchantWorld(opts: { asset?: string; poolMax?: number; options?: KernelOptions } = {}): Promise<MerchantWorld> {
-  const prov = await provisioner();
+export async function merchantWorld(opts: { asset?: string; poolMax?: number; options?: KernelOptions; database?: string } = {}):
+  Promise<MerchantWorld> {
+  const database = opts.database ?? state.database;
+  const prov = await provisioner(database);
   const asset = opts.asset ?? 'FIAT:GHS';
   const s = uid();
   const recordingEntity = await prov.call<string>('prov_create_legal_entity', [`VolumeRail Test ${s}`, 'GH']);
@@ -102,16 +189,28 @@ export async function merchantWorld(opts: { asset?: string; poolMax?: number; op
   const tenant = await prov.call<string>('prov_create_tenant', ['MERCHANT', `merchant-${s}`, merchantParty]);
   const perimeter = await prov.call<string>('prov_create_perimeter', [tenant, processorParty, `wallet-${s}`, asset]);
   const book = await prov.call<string>('prov_create_servicing_book', [tenant, recordingEntity, perimeter]);
-  const opsPerson = await person('ops');
-  const max = opts.poolMax ?? 10;
+  return { tenant, merchantParty, processorParty, recordingEntity, perimeter, book, asset,
+           ...(await worldLogins(tenant, database, opts.options, opts.poolMax)) };
+}
+
+/** Fresh runtime logins for one tenant. In a restored copy, these stand for the new credentials
+ *  that replace the old gateway's and workers'. */
+async function worldLogins(tenant: string, database: string, options: KernelOptions = {}, poolMax = 10):
+  Promise<Pick<MerchantWorld, 'api' | 'gateway' | 'evidence' | 'recon' | 'ops'>> {
+  const opsPerson = await person('ops', database);
   const [api, gateway, evidence, recon, ops] = await Promise.all([
-    bound('api', tenant, null, opts.options, max),
-    bound('gateway', tenant, null, opts.options, max),
-    bound('evidence', tenant, null, opts.options, max),
-    bound('reconciliation', tenant, null, opts.options, max),
-    bound('operations', tenant, opsPerson, opts.options, max),
+    bound('api', tenant, null, options, poolMax, database),
+    bound('gateway', tenant, null, options, poolMax, database),
+    bound('evidence', tenant, null, options, poolMax, database),
+    bound('reconciliation', tenant, null, options, poolMax, database),
+    bound('operations', tenant, opsPerson, options, poolMax, database),
   ]);
-  return { tenant, merchantParty, processorParty, recordingEntity, perimeter, book, asset, api, gateway, evidence, recon, ops };
+  return { api, gateway, evidence, recon, ops };
+}
+
+/** The same tenant, book and perimeter, served from another database (a restored copy). */
+export async function worldIn(w: MerchantWorld, database: string): Promise<MerchantWorld> {
+  return { ...w, ...(await worldLogins(w.tenant, database)) };
 }
 
 export interface PlatformWorld {
@@ -262,29 +361,36 @@ export async function fee(w: MerchantWorld, providerExecutionId: string, amount:
 // ---------------------------------------------------------------------------------------------
 
 export async function rejectsWith(p: Promise<unknown>, code: string, message?: RegExp): Promise<Error & { code?: string }> {
+  let result: unknown;
   try {
-    await p;
+    result = await p;
   } catch (err) {
     const e = err as Error & { code?: string };
     if (e.code === code && (!message || message.test(e.message))) return e;
     throw new assert.AssertionError({ message: `expected ${code}${message ? ` ${message}` : ''}, got ${e.code}: ${e.message}`,
                                       actual: e.code, expected: code });
   }
-  assert.fail(`expected ${code}, but the command succeeded`);
+  let shown: string;
+  try {
+    shown = JSON.stringify(result) ?? String(result);
+  } catch {
+    shown = String(result);
+  }
+  assert.fail(`expected ${code}${message ? ` ${message}` : ''}, but the command succeeded: ${shown.slice(0, 400)}`);
 }
 
 export const isKernelError = (e: unknown, code?: string): boolean => e instanceof KernelError && (!code || e.code === code);
 
-export async function balances(book: string): Promise<Record<string, bigint>> {
-  const r = await admin.query<{ chart_code: string; balance: string }>(
+export async function balances(book: string, db: pg.Pool = admin): Promise<Record<string, bigint>> {
+  const r = await db.query<{ chart_code: string; balance: string }>(
     `SELECT a.chart_code, b.balance::text FROM vr.account a JOIN vr.account_balance b USING (account_id)
       WHERE a.book_id = $1`, [book]);
   return Object.fromEntries(r.rows.map((x) => [x.chart_code, BigInt(x.balance)]));
 }
 
 /** Non-zero balances only, for compact equality checks. */
-export async function nonZero(book: string): Promise<Record<string, bigint>> {
-  return Object.fromEntries(Object.entries(await balances(book)).filter(([, v]) => v !== 0n));
+export async function nonZero(book: string, db: pg.Pool = admin): Promise<Record<string, bigint>> {
+  return Object.fromEntries(Object.entries(await balances(book, db)).filter(([, v]) => v !== 0n));
 }
 
 export type Line = [side: string, chart: string, amount: string];
@@ -303,14 +409,15 @@ export async function journals(book: string, kind?: string): Promise<{ journal_i
   return r.rows;
 }
 
-export async function row<T extends Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T> {
-  const r = await admin.query<T>(sql, params);
+export async function row<T extends Record<string, unknown>>(sql: string, params: unknown[] = [], db: pg.Pool = admin):
+  Promise<T> {
+  const r = await db.query<T>(sql, params);
   assert.equal(r.rowCount, 1, `expected one row for: ${sql}`);
   return r.rows[0]!;
 }
 
-export async function scalar<T = string>(sql: string, params: unknown[] = []): Promise<T> {
-  const r = await admin.query(sql, params);
+export async function scalar<T = string>(sql: string, params: unknown[] = [], db: pg.Pool = admin): Promise<T> {
+  const r = await db.query(sql, params);
   return Object.values(r.rows[0] ?? {})[0] as T;
 }
 
@@ -328,15 +435,15 @@ export async function outboxTypes(tenant: string, aggregateId?: string): Promise
  *  - no protected (NONNEGATIVE) balance is negative;
  *  - debit-normal balances equal credit-normal balances in total (the book balances).
  */
-export async function assertBookIntegrity(book: string): Promise<void> {
-  const unbalanced = await admin.query(
+export async function assertBookIntegrity(book: string, db: pg.Pool = admin): Promise<void> {
+  const unbalanced = await db.query(
     `SELECT j.journal_id FROM vr.journal j LEFT JOIN vr.entry e USING (journal_id) WHERE j.book_id = $1
       GROUP BY j.journal_id
      HAVING count(e.*) < 2 OR coalesce(sum(e.amount) FILTER (WHERE e.side = 'D'), 0)
                             <> coalesce(sum(e.amount) FILTER (WHERE e.side = 'C'), 0)`, [book]);
   assert.equal(unbalanced.rowCount, 0, `unbalanced journals: ${JSON.stringify(unbalanced.rows)}`);
 
-  const drift = await admin.query(
+  const drift = await db.query(
     `SELECT a.chart_code, b.debit_total, b.credit_total, b.balance, x.d, x.c
        FROM vr.account a JOIN vr.account_balance b USING (account_id)
        LEFT JOIN (SELECT account_id, sum(amount) FILTER (WHERE side = 'D') AS d, sum(amount) FILTER (WHERE side = 'C') AS c
@@ -347,7 +454,7 @@ export async function assertBookIntegrity(book: string): Promise<void> {
                                                 ELSE coalesce(x.c, 0) - coalesce(x.d, 0) END)`, [book]);
   assert.equal(drift.rowCount, 0, `balance projections differ from entries: ${JSON.stringify(drift.rows)}`);
 
-  const negative = await admin.query(
+  const negative = await db.query(
     `SELECT a.chart_code, b.balance FROM vr.account a JOIN vr.account_balance b USING (account_id)
       WHERE a.book_id = $1 AND a.floor_policy = 'NONNEGATIVE' AND b.balance < 0`, [book]);
   assert.equal(negative.rowCount, 0, `negative protected balances: ${JSON.stringify(negative.rows)}`);
@@ -355,7 +462,7 @@ export async function assertBookIntegrity(book: string): Promise<void> {
   const sides = await row<{ d: string; c: string }>(
     `SELECT coalesce(sum(b.balance) FILTER (WHERE a.normal_side = 'D'), 0)::text AS d,
             coalesce(sum(b.balance) FILTER (WHERE a.normal_side = 'C'), 0)::text AS c
-       FROM vr.account a JOIN vr.account_balance b USING (account_id) WHERE a.book_id = $1`, [book]);
+       FROM vr.account a JOIN vr.account_balance b USING (account_id) WHERE a.book_id = $1`, [book], db);
   assert.equal(sides.d, sides.c, 'debit-normal and credit-normal balances must be equal');
 }
 

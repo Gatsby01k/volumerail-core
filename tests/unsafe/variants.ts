@@ -1,0 +1,329 @@
+// Deliberately unsafe variants of the kernel, run by scripts/unsafe-variants.ts.
+//
+// Each variant edits one guard (or one layered pair of guards) of the migrated kernel in a
+// disposable copy of the database. Then it runs the acceptance tests that must notice:
+//   killed  a probe fails; that failure is the retained counterexample;
+//   held    every probe still passes, because another control keeps the property (defence in
+//           depth). The variant names that control.
+//
+// The edits find their text in pg_get_functiondef output, which keeps the function body exactly
+// as written in db/migrations. A variant whose text no longer occurs exactly once stops the run:
+// the guard has changed and the variant must be reviewed with it.
+
+export interface FunctionEdit {
+  kind: 'function';
+  /** regprocedure signature, e.g. vr_api.cancel_order(uuid) */
+  fn: string;
+  find: string;
+  replace: string;
+}
+
+export interface PolicyEdit {
+  kind: 'policy';
+  table: string;
+  policy: string;
+  /** new USING expression */
+  using: string;
+}
+
+export type Edit = FunctionEdit | PolicyEdit;
+
+export interface Probe {
+  file: string;
+  /** the test's name, or a unique part of it */
+  test: string;
+}
+
+export interface UnsafeVariant {
+  id: string;
+  title: string;
+  /** the property the variant breaks */
+  property: string;
+  /** the foundation's own unsafe control this variant mirrors, if any */
+  foundation?: string;
+  edits: Edit[];
+  probes: Probe[];
+  expect: 'killed' | 'held';
+  /** for 'held': the control that still keeps the property */
+  heldBy?: string;
+}
+
+const T = {
+  exceptions: 'tests/postgres/exceptions.test.ts',
+  settlement: 'tests/postgres/settlement.test.ts',
+  payout: 'tests/postgres/payout.test.ts',
+  ledger: 'tests/postgres/ledger.test.ts',
+  corporate: 'tests/postgres/corporate.test.ts',
+  roles: 'tests/postgres/roles.test.ts',
+  concurrency: 'tests/postgres/concurrency.test.ts',
+  model: 'tests/postgres/model.test.ts',
+  recovery: 'tests/postgres/recovery.test.ts',
+} as const;
+
+const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
+const RESTORE: Probe = { file: T.recovery, test: 'receipts rebuild surviving orders under their original identities' };
+const RECONSTRUCT = 'vr_api.reconstruct_dispatch(text,uuid,uuid,uuid,uuid,text,text,bigint)';
+
+const POST_JOURNAL =
+  'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
+
+// Releasing in-flight principal without no-execution evidence: the unsafe step shared by U03/U04.
+const releaseInFlight = (key: string, order: string, reservation: string) => `
+    v_journal := vr.post_journal(c.tenant_id, v_book.book_id, 'J10', '${key}:' || v_ins.instruction_id,
+      ARRAY['P100', 'M230', 'P130', 'M200'], ARRAY['D', 'D', 'C', 'C'],
+      ARRAY[v_ins.amount, v_ins.amount, v_ins.amount, v_ins.amount], p_order => ${order});
+    UPDATE vr.execution_instruction SET state = 'NO_EXECUTION_PROVEN', terminal_at = now(), updated_at = now()
+     WHERE instruction_id = v_ins.instruction_id;
+    UPDATE vr.reservation SET principal_state = 'RELEASED', principal_journal_id = v_journal, updated_at = now()
+     WHERE reservation_id = ${reservation};
+    UPDATE vr.payment_order SET state = 'NOT_EXECUTED', updated_at = now() WHERE order_id = ${order};`;
+
+export const VARIANTS: UnsafeVariant[] = [
+  {
+    id: 'U01',
+    title: 'A second real debit after execution is answered as a replay',
+    property: 'Every real external debit is recorded; none is suppressed',
+    foundation: 'SQL mutation suppressing a second real external debit (rejected at SQL19)',
+    edits: [{
+      kind: 'function', fn: 'vr_api.recognize_execution(uuid)',
+      find: `  ELSIF v_ins.state = 'EXECUTED' THEN
+    v_outcome := 'EXTRA_DEBIT';`,
+      replace: `  ELSIF v_ins.state = 'EXECUTED' THEN
+    -- UNSAFE: a second real debit after execution is answered as a replay and never recorded
+    RETURN jsonb_build_object('outcome', 'ALREADY_RECORDED', 'order_id', v_order.order_id, 'replayed', true);`,
+    }],
+    probes: [{ file: T.exceptions, test: 'a second debit after execution and a debit for an unknown identity are exceptions' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U02',
+    title: 'A bank receipt is allocated without checking its remaining budget',
+    property: 'One bank receipt is one allocation budget across obligations',
+    foundation: 'Receipt-budget suppression (rejected at SQL35)',
+    edits: [{
+      kind: 'function', fn: 'vr_api.allocate_receipt(uuid,uuid,text,text)',
+      find: '  IF v_receipt.allocated_total + v_amount > v_receipt.amount THEN',
+      replace: '  IF false THEN -- UNSAFE: the receipt budget is not checked',
+    }],
+    probes: [{ file: T.settlement, test: 'one bank receipt is one allocation budget across obligations, under concurrency' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U03',
+    title: 'Committed authority is released when its hold time runs out',
+    property: 'Dispatch-committed or unknown authority stays reserved until external evidence',
+    foundation: 'TLC model with time-based release/reroute (violated NoExternalOverspend)',
+    edits: [{
+      kind: 'function', fn: 'vr_api.expire_hold(uuid)',
+      find: `  IF v_ins.state <> 'PREPARED' THEN
+    RAISE EXCEPTION USING ERRCODE = 'VR412',`,
+      replace: `  IF v_ins.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN') AND now() >= v_res.expires_at THEN
+    -- UNSAFE: time-based release of committed authority, without no-execution evidence${
+        releaseInFlight('unsafe-timer', 'v_ins.order_id', 'v_res.reservation_id')}
+    RETURN jsonb_build_object('instruction_id', p_instruction_id, 'state', 'NO_EXECUTION_PROVEN',
+                              'journal_id', v_journal, 'replayed', false);
+  END IF;
+  IF v_ins.state <> 'PREPARED' THEN
+    RAISE EXCEPTION USING ERRCODE = 'VR412',`,
+    }],
+    probes: [{ file: T.payout, test: 'a pre-dispatch hold expires exactly once; dispatch-committed or unknown authority never expires' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U04',
+    title: "The merchant's cancel releases principal after dispatch commitment",
+    property: 'After dispatch commitment nothing but external evidence releases principal',
+    foundation: 'Unsafe release model; here the abstract model of tests/postgres/model.test.ts is the checker',
+    edits: [{
+      kind: 'function', fn: 'vr_api.cancel_order(uuid)',
+      find: "  ELSIF v_order.state IN ('DISPATCH_COMMITTED', 'PROCESSING', 'UNKNOWN') THEN",
+      replace: `  ELSIF v_order.state IN ('DISPATCH_COMMITTED', 'PROCESSING', 'UNKNOWN') THEN
+    -- UNSAFE: cancellation releases committed principal although the payment may still execute${
+        releaseInFlight('unsafe-cancel', 'p_order_id', 'v_ins.reservation_id')}
+    RETURN jsonb_build_object('order_id', p_order_id, 'state', 'NOT_EXECUTED', 'journal_id', v_journal, 'replayed', false);`,
+    }],
+    probes: [
+      { file: T.payout, test: 'cancel after dispatch commitment is only recorded; principal waits for evidence, fee cap for fee evidence' },
+      MODEL,
+    ],
+    expect: 'killed',
+  },
+  {
+    id: 'U05',
+    title: 'A reused idempotency key replays the first result for a different request',
+    property: 'Same key and request replays; same key with another request conflicts',
+    edits: [{
+      kind: 'function', fn: 'vr.idem_lookup(uuid,text,text,text)',
+      find: '  IF r.request_hash <> p_hash THEN',
+      replace: '  IF false THEN -- UNSAFE: the request behind a reused key is not compared',
+    }],
+    probes: [{ file: T.payout, test: 'idempotency: same key and request replays, same key with another request conflicts' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U06',
+    title: 'A recognition key returns the original journal for a different payload',
+    property: 'A recognition key identifies one journal payload; a different payload conflicts',
+    edits: [{
+      kind: 'function', fn: POST_JOURNAL,
+      find: `    IF v_existing.payload_hash = v_hash THEN
+      RETURN v_existing.journal_id;
+    END IF;`,
+      replace: '    RETURN v_existing.journal_id; -- UNSAFE: the payload behind a recognition key is not compared',
+    }],
+    probes: [{ file: T.ledger, test: 'posting enforces kind policy, book class, floors and recognition keys' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U07',
+    title: 'A send is authorized while the tenant is paused',
+    property: 'Pause blocks sends; it is re-checked at send time',
+    edits: [{
+      kind: 'function', fn: 'vr_api.authorize_send(uuid)',
+      find: '  PERFORM vr.require_execution_open(v_tenant, v_book);',
+      replace: '  -- UNSAFE: the send does not re-check pause or freeze',
+    }],
+    probes: [{ file: T.payout, test: 'pause blocks new reservations, dispatch and sends' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U08',
+    title: 'An instruction committed under an older authority epoch is sent',
+    property: 'The authority epoch fences instructions prepared or committed before it advanced',
+    edits: [{
+      kind: 'function', fn: 'vr_api.authorize_send(uuid)',
+      find: '  IF v_ins.authorization_epoch <> v_epoch THEN',
+      replace: '  IF false THEN -- UNSAFE: the authority epoch is not compared at send',
+    }],
+    probes: [{ file: T.payout, test: 'the authority epoch fences instructions prepared or committed under an older epoch' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U09',
+    title: 'The maker approves their own reversal',
+    property: 'Maker and checker are different people, not different logins',
+    edits: [{
+      kind: 'function', fn: 'vr_api.approve_invoice_reversal(uuid,text)',
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker may approve their own proposal',
+    }],
+    probes: [{ file: T.corporate, test: 'a reversal needs a second person, the exact digest, and consumes the approval once' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U10',
+    title: 'Row-level security on payment orders lets every tenant read every order',
+    property: 'Each tenant sees and touches only its own rows',
+    edits: [{ kind: 'policy', table: 'vr.payment_order', policy: 'tenant_scope', using: 'true' }],
+    probes: [{ file: T.roles, test: 'forced row-level security: each tenant sees and touches only its own rows' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U11',
+    title: 'Protected balances may go negative (both floor checks removed)',
+    property: 'No protected balance becomes negative; reservations never overdraw',
+    edits: [
+      {
+        kind: 'function', fn: POST_JOURNAL,
+        find: "    IF r.floor_policy = 'NONNEGATIVE' AND",
+        replace: "    -- UNSAFE: no floor on protected balances\n    IF false AND r.floor_policy = 'NONNEGATIVE' AND",
+      },
+      {
+        kind: 'function', fn: 'vr.check_balance_row()',
+        find: "  IF v_floor = 'NONNEGATIVE' AND NEW.balance < 0 THEN",
+        replace: '  IF false THEN -- UNSAFE: no floor on protected balances',
+      },
+    ],
+    probes: [{ file: T.concurrency, test: '40 concurrent reservations against one balance' }, MODEL],
+    expect: 'killed',
+  },
+  {
+    id: 'U12',
+    title: 'The floor check in the posting function is removed',
+    property: 'No protected balance becomes negative; reservations never overdraw',
+    edits: [{
+      kind: 'function', fn: POST_JOURNAL,
+      find: "    IF r.floor_policy = 'NONNEGATIVE' AND",
+      replace: "    -- UNSAFE: no floor on protected balances\n    IF false AND r.floor_policy = 'NONNEGATIVE' AND",
+    }],
+    probes: [{ file: T.concurrency, test: '40 concurrent reservations against one balance' }],
+    expect: 'held',
+    heldBy: 'the balance-row trigger vr.check_balance_row still refuses a negative protected balance (VR402)',
+  },
+  {
+    id: 'U13',
+    title: 'A hold restored from a backup is released while its receipt may be outstanding',
+    property: 'After a restore, nothing that may have been sent is released before the receipt inventory completes',
+    foundation: 'Time-based or merchant release of restored authority (forbidden by the retry table and RB05)',
+    edits: [{
+      kind: 'function', fn: 'vr.release_precommit(uuid,uuid,uuid,text)',
+      find: '  IF vr.restored_pending_inventory(v_ins.authorization_epoch) THEN',
+      replace: '  IF false THEN -- UNSAFE: a restored hold is released like any other',
+    }],
+    probes: [RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U14',
+    title: "Evidence for a restored instruction is booked before its receipt is reconstructed",
+    property: "After a restore, a surviving order's execution is recognised as that order's, under its original keys",
+    edits: [{
+      kind: 'function', fn: 'vr_api.recognize_execution(uuid)',
+      find: "  ELSIF v_ins.state = 'PREPARED' AND vr.restored_pending_inventory(v_ins.authorization_epoch) THEN",
+      replace: '  ELSIF false THEN -- UNSAFE: restored evidence does not wait for its receipt',
+    }],
+    probes: [RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U15',
+    title: 'A tenant resumes while the receipt inventory is open',
+    property: 'No tenant resumes before the inventory is complete; resume is per account afterwards',
+    foundation: 'RB05: "If receipt completeness or provider history is unavailable, remain paused"',
+    edits: [{
+      kind: 'function', fn: 'vr_api.prov_resume_tenant(uuid)',
+      find: '  IF EXISTS (SELECT 1 FROM vr.recovery WHERE completed_at IS NULL) THEN',
+      replace: '  IF false THEN -- UNSAFE: resume ignores the open recovery',
+    }],
+    probes: [RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U16',
+    title: 'A reconstructed dispatch gets a fresh recognition key',
+    property: 'Reconstruction preserves the original identity and recognition key',
+    foundation: 'RB05: "Reconstruct missing identities and journals with original recognition keys"',
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT,
+      find: "'J06', 'dispatch:' || v_ins.instruction_id,",
+      replace: "'J06', 'reconstructed:' || gen_random_uuid(), -- UNSAFE: a new identity for the lost dispatch",
+    }],
+    probes: [RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U17',
+    title: 'The receipt inventory completes without every listed receipt',
+    property: 'Releases and resume wait for a complete receipt inventory',
+    edits: [{
+      kind: 'function', fn: 'vr_api.prov_complete_recovery_inventory(uuid,integer)',
+      find: '  IF v_presented <> p_listed_receipts THEN',
+      replace: '  IF false THEN -- UNSAFE: the inventory is not counted',
+    }],
+    probes: [RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U18',
+    title: 'A receipt for an order missing from the backup leaves the perimeter open',
+    property: 'Missing-order recovery fails closed pending an approved reconstruction',
+    foundation: 'Validation strategy: "Missing order/config … remain fail-closed pending approved reconstruction"',
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT,
+      find: "    PERFORM vr.freeze_book(v_book.book_id, 'RECOVERY_' || v_outcome);",
+      replace: '    -- UNSAFE: a receipt without a restorable identity does not freeze the perimeter',
+    }],
+    probes: [RESTORE],
+    expect: 'killed',
+  },
+];

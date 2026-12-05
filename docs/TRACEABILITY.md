@@ -22,7 +22,7 @@ This document traces two parts of *VolumeRail Master Foundation v1.2.0*:
 | **GAP** | Not done |
 | **INSPECTION** | Holds by reading the code; there is no test |
 
-Tests are cited as `file › test name`. All 63 PostgreSQL tests and the 4 unit tests passed on 2026-12-05 (PostgreSQL 18.7).
+Tests are cited as `file › test name`. All 65 PostgreSQL tests and the 4 unit tests passed on 2026-12-05 (PostgreSQL 18.7), and all 18 unsafe variants behaved as expected ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
 
 ## P0 table
 
@@ -32,7 +32,7 @@ Tests are cited as `file › test name`. All 63 PostgreSQL tests and the 4 unit 
 |---|---|---|---|
 | Financial kernel; atomic reservation and recognition | `vr.post_journal` (0002). The `accept_*` commands write order, reservation, instruction and J05 in one transaction. The `recognize_*` commands are in 0003. | `ledger`, `payout`, `concurrency` | PASS |
 | Immutable instruction and state contracts | `vr.execution_instruction` is guarded. Lifecycles follow `vr.state_transition`, with the same machines in `contracts/state-machines.json`. | `contracts › transitions outside the machines are refused on real rows` | PASS |
-| Against real local PostgreSQL | `scripts/db.ts` and `scripts/verify.ts` start a disposable PostgreSQL 18 on 127.0.0.1 with data in memory: local binaries on a RAM disk, or a Docker container in tmpfs | all 63 PostgreSQL tests | **PASS** on 18.7 with local binaries; the Docker engine has not been run |
+| Against real local PostgreSQL | `scripts/db.ts` and `scripts/verify.ts` start a disposable PostgreSQL 18 on 127.0.0.1 with data in memory: local binaries on a RAM disk, or a Docker container in tmpfs | all 65 PostgreSQL tests | **PASS** on 18.7 with local binaries; the Docker engine has not been run |
 | Separate abstract model | TypeScript model in `tests/postgres/model.test.ts`, independent of the SQL | `model › … match the abstract model step by step` | PASS |
 
 ### Dependencies
@@ -71,12 +71,12 @@ Tests are cited as `file › test name`. All 63 PostgreSQL tests and the 4 unit 
 | Refund aggregate | `vr.collection.refund_allocated`, bounded by `CHECK (refund_allocated <= amount)`; `contradiction_flag` | `refunds` ×4 | PASS |
 | Reservation generations | `reservation.generation` and `execution_instruction.generation` with `UNIQUE (order_id, generation)` | `concurrency › 10 concurrent dispatch commitments … post J06 once` | PARTIAL: one generation only |
 | Immutable instructions | Guarded `vr.execution_instruction`; the payload digest is persisted | `payout › reserve -> dispatch -> send …` | PASS |
-| Authority and epochs | `vr.authority_epoch` (0001). Commands take it FOR SHARE; `prov_advance_epoch` (0006) advances it. | `payout › the authority epoch fences instructions …` | PASS |
+| Authority and epochs | `vr.authority_epoch` (0001). Commands take it FOR SHARE; `prov_advance_epoch` (0006) advances it. A restore allocates a recovery epoch (`vr.recovery`, `prov_begin_recovery`, 0008). | `payout › the authority epoch fences instructions …`; `recovery › receipts rebuild surviving orders …` | PASS |
 | Recognition, inbox, outbox | Recognition keys and `vr.outbox` (0002); `vr.observation` inbox and `vr.external_movement` (0003) | `concurrency › callback and status poller …`; `concurrency › a redelivered message id …`; `durability › outbox rows commit or roll back …` | PASS |
 | Approvals | `vr.approval_proposal`, `vr.approval_consumption` (0005) | `corporate` ×3 | PASS |
 | Obligations and evidence ids | `vr.obligation` (creditor and debtor parties), `vr.bank_receipt`, discharges (0004) | `settlement` ×4 | PASS |
-| Composite foreign keys | 31 `(tenant_id, …)` references in 0001–0005 | `roles › forced row-level security …` | PASS |
-| Protected functions | 36 `vr_api` commands, SECURITY DEFINER with `search_path = pg_catalog, pg_temp`. The 0007 catalog checks fail the migration otherwise. | `migrations › catalog security invariants hold` | PASS |
+| Composite foreign keys | 31 `(tenant_id, …)` references in 0001–0005 and 3 in 0008 | `roles › forced row-level security …` | PASS |
+| Protected functions | 39 `vr_api` commands, SECURITY DEFINER with `search_path = pg_catalog, pg_temp`. The 0007 catalog checks fail that migration otherwise, and the test repeats them over the whole catalog after the last migration, so 0008's commands are covered too. Each command is executable by exactly one purpose group, and the client's command list equals the database's. | `migrations › catalog security invariants hold` | PASS |
 | No direct runtime financial DML | Runtime groups get SELECT only; checked in 0007 | `roles › runtime logins cannot write any table directly` | PASS |
 
 ### APIs
@@ -132,20 +132,20 @@ All of these passed on 2026-12-05.
 
 | Criterion | Status |
 |---|---|
-| All real DB, concurrency and role tests pass | **PASS**: 63/63 in five consecutive runs after the fixes |
+| All real DB, concurrency and role tests pass | **PASS**: 63/63 in five consecutive runs after the first fixes; 65/65 with the restore exercise |
 | Journal and ownership fixtures independently reviewed | **GAP** |
-| No unresolved critical kernel defect | None known. The first run found six kernel defects and one test defect; all are fixed and covered by passing tests (EVIDENCE.md › Defects found and fixed). Unknown defects may remain: the tests share the kernel's author, and nothing has been independently reviewed. |
-| Retained failing unsafe-model counterexample | **GAP** |
+| No unresolved critical kernel defect | None known. The first run found six kernel defects and one test defect. The second increment found a kernel gap with a safety consequence (restored holds could be released) and three test or tooling defects. All are fixed and covered by passing tests (EVIDENCE.md › Defects found and fixed). Unknown defects may remain: the tests share the kernel's author, and nothing has been independently reviewed. |
+| Retained failing unsafe-model counterexample | **PASS** for this kernel: [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). 18 deliberately unsafe variants run in disposable copies; 17 are killed with retained counterexamples, 1 is held by a named second control, each as expected. Every probe passed on an unmodified copy first. `verify` runs them. The foundation's own TLA+/TLC unsafe models were not available: U03, U04 and U11 reproduce their unsafe release and overspend behaviour on the SQL kernel, and the abstract model catches U04 and U11. |
 | Negative permission tests deny correctly | **PASS** (`roles` ×7, `corporate`, `migrations`) |
 
 ### Definition of Done
 
 | Item | Status |
 |---|---|
-| Versioned contracts and migrations | PASS. `contracts/` is version `p0-2026-12-03`. Migrations 0001–0007 are forward-only with pinned checksums. |
+| Versioned contracts and migrations | PASS. `contracts/` is version `p0-2026-12-03`. Migrations 0001–0008 are forward-only with pinned checksums. |
 | Reproducible test environment | PASS with local binaries: `VR_PG_BIN=… npm run verify` builds everything from scratch and removes it, and the npm package integrity is recorded in EVIDENCE.md. PARTIAL overall: the Docker image is pinned by tag, not digest, and has not been run. |
 | Evidence report | PASS: [EVIDENCE.md](EVIDENCE.md) records the run, the defects and the checksums. The JUnit files in `.tmp/evidence/` are not committed. |
-| Closed implementation findings | PASS: all seven findings of the first run are closed (D1–D7 in EVIDENCE.md) |
+| Closed implementation findings | PASS: all findings are closed (D1–D7 from the first run, D8–D11 from the second increment, in EVIDENCE.md) |
 | Traceability | PARTIAL: this document, without INV or F numbers |
 | Runtime incapable of live execution | INSPECTION: no adapter, no network client, no secret |
 
@@ -154,8 +154,9 @@ All of these passed on 2026-12-05.
 | Item | Status |
 |---|---|
 | Rebuild disposable local DB | PASS: `verify.ts` creates and always removes the server. Observed with local binaries: the server stops and its RAM disk is detached. The Docker path removes the container. |
-| Retain failing traces | PASS (observed in the first run): JUnit output goes to `.tmp/evidence/`. A model failure prints its seed and steps; `VR_MODEL_SEED` replays it. |
+| Retain failing traces | PASS: JUnit output goes to `.tmp/evidence/`. A model failure prints its seed and steps, also for an assertion failure; `VR_MODEL_SEED` replays it. The unsafe variants' counterexamples are committed in [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). |
 | No production history-delete rollback | PASS: migrations are forward-only, and drift stops the run (`migrations › an edited or missing applied migration stops the run before any change`) |
+| Restore from a backup (beyond the table; runbook RB05) | PASS, bounded: `recovery` ×2 restore a copy of a database that dispatched after the snapshot. Nothing restored is released or sent before the receipt inventory completes. See "Missing-order recovery" below for what is not covered. |
 
 ## ADR11–ADR16 ("Durable financial contracts and controlled evolution")
 
@@ -184,5 +185,5 @@ The foundation lists gaps that remained open after its own reference increment (
 | Native multi-session locking, authentication and pool tests | PASS |
 | Process and COMMIT-loss faults | PASS |
 | Target party/account registry | PARTIAL |
-| Missing-order recovery | **GAP** |
+| Missing-order recovery | **PASS**, bounded as the foundation scopes it: `recovery` ×2, migration 0008, unsafe variants U13–U18. An order that survives a snapshot is reconstructed from its dispatch receipt under its original ids and recognition keys. The paused recovery epoch blocks new sends. A missing order fails closed: frozen perimeter, incident, exception. Not covered: approved reconstruction, lost receipt history, key loss, missing configuration, infrastructure restore. |
 | Independent review | **GAP** |

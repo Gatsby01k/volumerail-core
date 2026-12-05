@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
+import { COMMANDS } from '../../modules/finance/kernel.ts';
 import { admin, conn, state } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -60,24 +61,33 @@ describe('migrations', () => {
     assert.ok(groups.rows.every((g) => !g.rolcanlogin), 'purpose groups cannot log in');
   });
 
+  // 0007 checks these when it is applied; this repeats them over the whole catalog after the last
+  // migration, so objects added later are covered too.
   test('catalog security invariants hold', async () => {
     const q = async (sql: string) => (await admin.query(sql)).rows;
     assert.deepEqual(await q(`
       SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
        WHERE n.nspname = 'vr' AND c.relkind = 'r' AND c.relname <> 'login_binding'
-         AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id')
+         AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped)
          AND NOT (c.relrowsecurity AND c.relforcerowsecurity)`), [], 'forced RLS on every tenant table');
     assert.deepEqual(await q(`
       SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
        WHERE n.nspname IN ('vr', 'vr_api') AND has_function_privilege('public', p.oid, 'EXECUTE')`), [], 'nothing executable by PUBLIC');
     assert.deepEqual(await q(`
       SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-       WHERE n.nspname = 'vr_api' AND NOT (p.prosecdef AND 'search_path=pg_catalog, pg_temp' = ANY (p.proconfig))`), [],
-      'every command is SECURITY DEFINER with a pinned search_path');
+       WHERE (n.nspname = 'vr_api' AND NOT p.prosecdef)
+          OR (n.nspname IN ('vr', 'vr_api') AND NOT coalesce('search_path=pg_catalog, pg_temp' = ANY (p.proconfig), false))`), [],
+      'every command is SECURITY DEFINER and every kernel function pins its search_path');
+    assert.deepEqual(await q(`
+      SELECT c.relname::text AS object FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname IN ('vr', 'vr_api') AND c.relowner <> 'vr_owner'::regrole
+      UNION ALL
+      SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname IN ('vr', 'vr_api') AND p.proowner <> 'vr_owner'::regrole`), [], 'vr_owner owns every kernel object');
     assert.deepEqual(await q(`SELECT nspname FROM pg_namespace WHERE nspname = 'public'`), [], 'no public schema');
     assert.deepEqual(await q(`
       SELECT g.rolname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN pg_roles g
-       WHERE n.nspname IN ('vr', 'vr_meta') AND c.relkind = 'r' AND g.rolname LIKE 'vr\\_rt\\_%'
+       WHERE n.nspname IN ('vr', 'vr_meta') AND c.relkind IN ('r', 'p', 'v') AND g.rolname LIKE 'vr\\_rt\\_%'
          AND (has_table_privilege(g.oid, c.oid, 'INSERT') OR has_table_privilege(g.oid, c.oid, 'UPDATE')
               OR has_table_privilege(g.oid, c.oid, 'DELETE') OR has_table_privilege(g.oid, c.oid, 'TRUNCATE'))`), [],
       'no runtime group can write a table');
@@ -86,8 +96,12 @@ describe('migrations', () => {
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace CROSS JOIN pg_roles g
        WHERE n.nspname = 'vr_api' AND g.rolname LIKE 'vr\\_rt\\_%' AND has_function_privilege(g.oid, p.oid, 'EXECUTE')
        GROUP BY p.proname`);
-    assert.ok(commands.length >= 36);
     const shared = commands.filter((c) => (c.groups as string[]).length !== 1);
     assert.deepEqual(shared, [], 'each command belongs to exactly one purpose');
+    // A new command without a grant would be missing above; one the client does not know is unusable.
+    const declared = (await q(`SELECT p.proname::text AS proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                                WHERE n.nspname = 'vr_api' ORDER BY 1`)).map((c) => c.proname as string);
+    assert.deepEqual(commands.map((c) => c.proname as string).sort(), declared, 'every command is callable by a purpose');
+    assert.deepEqual([...COMMANDS].sort(), declared, 'the kernel client knows exactly the database commands');
   });
 });

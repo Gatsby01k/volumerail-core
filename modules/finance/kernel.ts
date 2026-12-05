@@ -21,6 +21,7 @@ export const COMMANDS = [
   // reconciliation
   'recognize_prefund', 'recognize_collection', 'release_collection', 'recognize_collection_fee',
   'recognize_execution', 'recognize_no_execution', 'recognize_fee', 'register_bank_receipt', 'allocate_receipt',
+  'reconstruct_dispatch',
   // operations
   'pause_tenant', 'commit_settlement', 'apply_freeze',
   // finance
@@ -29,7 +30,7 @@ export const COMMANDS = [
   // provisioning
   'prov_create_legal_entity', 'prov_create_party', 'prov_create_person', 'prov_create_tenant', 'prov_bind_login',
   'prov_create_perimeter', 'prov_create_servicing_book', 'prov_create_corporate_book', 'prov_advance_epoch',
-  'prov_resume_tenant',
+  'prov_resume_tenant', 'prov_begin_recovery', 'prov_complete_recovery_inventory',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 const KNOWN = new Set<string>(COMMANDS);

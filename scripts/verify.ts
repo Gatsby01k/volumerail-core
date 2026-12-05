@@ -1,6 +1,7 @@
 // Full local verification:
 //   1. typecheck  2. unit tests  3. fresh PostgreSQL 18 (127.0.0.1, data in memory) + bootstrap
-//   + migrations  4. PostgreSQL acceptance tests  5. evidence in .tmp/evidence/  6. remove the database
+//   + migrations  4. PostgreSQL acceptance tests  5. unsafe variants (scripts/unsafe-variants.ts)
+//   6. evidence in .tmp/evidence/  7. remove the database
 //
 //   node scripts/verify.ts            everything, database removed at the end (also on failure)
 //   node scripts/verify.ts --reuse    run tests against the database started by `npm run db:up`
@@ -14,6 +15,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadMigrations } from '../db/migrate.ts';
 import { down, readState, serverRunning, up, type DbState } from './db.ts';
+import { runUnsafeVariants } from './unsafe-variants.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const EVIDENCE = resolve(ROOT, '.tmp/evidence');
@@ -64,6 +66,25 @@ try {
     '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=junit',
     `--test-reporter-destination=${pgJunit}`, 'tests/postgres/*.test.ts']) !== 0;
   results.postgres = { ...junitCounts(pgJunit), seconds: Math.round((Date.now() - started) / 1000) };
+
+  if (failed) {
+    results.unsafe = 'skipped: an earlier step failed';
+  } else {
+    console.log('\n=== unsafe variants ===');
+    const startedUnsafe = Date.now();
+    const unsafe = await runUnsafeVariants(state);
+    writeFileSync(resolve(EVIDENCE, 'unsafe-variants.json'), JSON.stringify(unsafe, null, 2) + '\n');
+    const seconds = Math.round((Date.now() - startedUnsafe) / 1000);
+    results.unsafe = {
+      variants: unsafe.variants.length,
+      killed: unsafe.variants.filter((v) => v.outcome === 'killed').length,
+      held: unsafe.variants.filter((v) => v.outcome === 'held').length,
+      as_expected: unsafe.passed,
+      seconds,
+    };
+    console.log(`=== unsafe variants: ${unsafe.passed ? 'ok' : 'FAILED'} in ${seconds}s`);
+    failed ||= !unsafe.passed;
+  }
 } catch (err) {
   failed = true;
   console.error(err);

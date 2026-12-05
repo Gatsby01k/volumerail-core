@@ -8,7 +8,8 @@
 //
 // The edits find their text in pg_get_functiondef output, which keeps the function body exactly
 // as written in db/migrations. A variant whose text no longer occurs exactly once stops the run:
-// the guard has changed and the variant must be reviewed with it.
+// the guard has changed and the variant must be reviewed with it. A grant edit gives a runtime
+// group back SELECT on a whole table, as a careless later grant would.
 
 export interface FunctionEdit {
   kind: 'function';
@@ -26,7 +27,15 @@ export interface PolicyEdit {
   using: string;
 }
 
-export type Edit = FunctionEdit | PolicyEdit;
+export interface GrantEdit {
+  kind: 'grant';
+  /** a kernel table, e.g. vr.journal */
+  table: string;
+  /** the runtime group that regains SELECT on every column, e.g. vr_rt_api */
+  role: string;
+}
+
+export type Edit = FunctionEdit | PolicyEdit | GrantEdit;
 
 export interface Probe {
   file: string;
@@ -61,6 +70,7 @@ const T = {
   registry: 'tests/postgres/registry.test.ts',
   corrections: 'tests/postgres/corrections.test.ts',
   destinations: 'tests/postgres/destinations.test.ts',
+  identities: 'tests/postgres/identities.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -70,6 +80,7 @@ const GATE = 'vr.require_execution_open(vr.tenant,vr.book)';
 const CORRECTION_EVIDENCE = { file: T.corrections, test: 'a correction rests on a verified statement line about the same movement' };
 const APPROVE_DESTINATION = 'vr_api.approve_settlement_destination(uuid,text)';
 const DESTINATION_CHANGE = { file: T.destinations, test: 'a change of destination needs its own approval' };
+const NO_IDENTITY_READ = { file: T.identities, test: 'nothing a merchant login can read names a login or a person' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -460,6 +471,27 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN -- UNSAFE: the stored proposal is not digested again',
     }],
     probes: [{ file: T.destinations, test: 'an approval covers the exact destination' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U29',
+    title: 'A merchant login reads who made and who approved each proposal',
+    property: 'The mapping of logins to persons stays private to staff',
+    foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
+    edits: [
+      { kind: 'grant', table: 'vr.approval_proposal', role: 'vr_rt_api' },
+      { kind: 'grant', table: 'vr.approval_consumption', role: 'vr_rt_api' },
+    ],
+    probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U30',
+    title: 'A merchant login reads which login recorded each journal',
+    property: 'Merchant logins read no login that recorded a row',
+    foundation: 'Threat model, privilege escalation: "Least privilege, scoped RBAC, grants review"',
+    edits: [{ kind: 'grant', table: 'vr.journal', role: 'vr_rt_api' }],
+    probes: [NO_IDENTITY_READ],
     expect: 'killed',
   },
 ];

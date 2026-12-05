@@ -23,6 +23,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0009_registry.sql` | Party/account registry (ADR11): MERCHANT and FUND_HOLDER roles per party and asset as append-only versions with contract, jurisdiction and validity. Execution needs both roles in force, instructions record the versions, and a merchant API login sees only its own accounts. |
 | `db/migrations/0010_corrections.sql` | Servicing corrections: a prefund contradicted by the processor's statement is corrected by two people, as a linked reversal (R01) plus a corrected journal at the original event time. The approval envelope of 0005 is shared. |
 | `db/migrations/0011_settlement_destinations.sql` | Settlement destinations: each servicing book's bank destinations as append-only versions, approved by two people under the shared approval envelope and revocable at once by one operations person. A settlement names the version in force and its obligation records it. |
+| `db/migrations/0012_staff_identity_visibility.sql` | Staff identities stay private: merchant-facing logins read their tenant's rows without the logins and persons recorded in them (who proposed or approved, who recorded a destination version, a journal, an observation, a send authorization, a recovery receipt or a beneficiary version). Staff and service logins keep whole rows. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
@@ -127,6 +128,7 @@ npm run db:down
 - `vr_owner` (NOLOGIN) owns everything. `vr_migrator` can `SET ROLE vr_owner` but inherits nothing.
 - Runtime groups have no INSERT/UPDATE/DELETE/TRUNCATE on any table. They `EXECUTE` only their own `vr_api` commands, all SECURITY DEFINER with `search_path = pg_catalog, pg_temp`.
 - They `SELECT` under forced RLS, which applies even inside the definer functions.
+- A merchant-facing login (`vr_rt_api`) reads no login and no person (0012). On the eight tables that record one, it holds SELECT on every other column instead of the whole table, so `SELECT *` there fails with 42501. An identity column is a column of type `name` or a reference to `vr.person`. A check in the migration and a catalog test keep every such column from the merchant-facing group. Staff and service groups read whole rows, so a checker sees who proposed.
 
 **Ledger.**
 - Amounts are `numeric(38,0)` minor units and cross every boundary as canonical strings.
@@ -210,7 +212,7 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - Multi-attempt execution (generation is fixed at 1).
 - FX, multi-asset books and partial collection release.
 - Unfreezing a perimeter and production resume. Resume exists only as a provisioning fixture.
-- Read models and a merchant read API. Row-level visibility exists: a merchant API login sees only its own accounts (0009).
+- Read models and a merchant read API. Visibility exists in the database: a merchant API login sees only its own accounts (0009) and no login or person recorded in its rows (0012).
 - Correction types other than a prefund amount: paid-invoice credit notes, loss allocations, external payment reversals, and corrections of other servicing recognitions. A correction larger than the available entitlement needs loss allocation.
 - For settlement destinations: a cooling period before a new destination takes effect, the merchant's own confirmation of a change, delivery of the change alerts (the outbox records them) and settlement batches with a batch digest.
 - Party roles other than MERCHANT and FUND_HOLDER. Group headquarters, operating entity and player-payment country are not separate attributes; a role records one jurisdiction.

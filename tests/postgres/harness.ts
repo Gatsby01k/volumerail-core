@@ -469,6 +469,19 @@ export async function rejectsWith(p: Promise<unknown>, code: string, message?: R
 
 export const isKernelError = (e: unknown, code?: string): boolean => e instanceof KernelError && (!code || e.code === code);
 
+/** Identity columns, as 0012 defines them: logins (type name) and references to persons. Merchant
+ *  logins may read none of them. */
+export const IDENTITY_COLUMNS_SQL = `
+  SELECT c.relname::text AS table, a.attname::text AS column, c.oid AS relid, a.attnum
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid
+   WHERE n.nspname = 'vr' AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND a.attnum > 0 AND NOT a.attisdropped
+     AND (a.atttypid = 'name'::regtype
+          OR c.oid IN ('vr.person'::regclass, 'vr.login_binding'::regclass)
+          OR EXISTS (SELECT 1 FROM pg_constraint f
+                      WHERE f.contype = 'f' AND f.conrelid = c.oid AND f.confrelid = 'vr.person'::regclass
+                        AND a.attnum = ANY (f.conkey)))
+   ORDER BY 1, 2`;
+
 export async function balances(book: string, db: pg.Pool = admin): Promise<Record<string, bigint>> {
   const r = await db.query<{ chart_code: string; balance: string }>(
     `SELECT a.chart_code, b.balance::text FROM vr.account a JOIN vr.account_balance b USING (account_id)

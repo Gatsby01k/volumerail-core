@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  admin, assertBookIntegrity, balances, beneficiary, collect, correctedPrefund, dispatch, executed, fee, journals, lines,
-  merchantWorld,
+  admin, assertBookIntegrity, balances, beneficiary, collect, commitSettlement, correctedPrefund, dispatch, executed, fee,
+  journals, lines, merchantWorld,
   notExecuted, observe, payout, platformWorld, prefund, readJson, rejectsWith, row, sha, uid, uuid, type Line,
 } from './harness.ts';
 
@@ -31,8 +31,7 @@ describe('ledger', () => {
     const p2 = await payout(w, { amount: '500', feeCap: '10' });
     await dispatch(w, p2.instruction_id);
     await notExecuted(w, p2.provider_execution_id);                                 // J10
-    const settlement = await w.ops.call<{ obligation_id: string }>('commit_settlement',
-      [`settle-${uid()}`, w.book, '2000', sha('bank-destination')]);               // J13
+    const settlement = await commitSettlement(w, '2000');                         // J13
     const bankObs = await observe(w, { source: 'BANK', assertion: 'BANK_CREDIT', amount: '2000', movementRef: `bank-${uid()}` });
     const receipt = await w.recon.call<{ receipt_id: string }>('register_bank_receipt', [bankObs]);
     await w.recon.call('allocate_receipt', [receipt.receipt_id, settlement.obligation_id, '2000', `alloc-${uid()}`]); // J14

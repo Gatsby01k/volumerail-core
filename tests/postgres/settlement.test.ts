@@ -4,11 +4,11 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  assertBookIntegrity, merchantWorld, nonZero, observe, prefund, rejectsWith, row, settle, sha, uid, type MerchantWorld,
+  assertBookIntegrity, commitSettlement, merchantWorld, nonZero, observe, prefund, rejectsWith, row, settle, uid,
+  type MerchantWorld,
 } from './harness.ts';
 
-const commit = (w: MerchantWorld, amount: string) =>
-  w.ops.call<{ obligation_id: string; state: string }>('commit_settlement', [`settle-${uid()}`, w.book, amount, sha('dest')]);
+const commit = (w: MerchantWorld, amount: string) => commitSettlement(w, amount);
 const receipt = async (w: MerchantWorld, amount: string, movementRef = `bank-${uid()}`) => {
   const obs = await observe(w, { source: 'BANK', assertion: 'BANK_CREDIT', amount, movementRef });
   return (await w.recon.call<{ receipt_id: string; replayed: boolean }>('register_bank_receipt', [obs]));

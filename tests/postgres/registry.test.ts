@@ -9,8 +9,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, assertBookIntegrity, beneficiary, bound, executed, lines, merchantWorld, payout, prefund, provisioner,
-  rejectsWith, row, scalar, sha, sleep, uid, type Accepted,
+  admin, assertBookIntegrity, beneficiary, bound, commitSettlement, executed, lines, merchantWorld, payout, prefund,
+  provisioner, rejectsWith, row, scalar, sleep, uid, type Accepted,
 } from './harness.ts';
 
 interface Role {
@@ -124,8 +124,7 @@ describe('registry', () => {
     await rejectsWith(w.gateway.call('commit_dispatch', [held.instruction_id]), 'VR423',
       /fund holder holds no FUND_HOLDER role in force for FIAT:GHS/);
     await rejectsWith(w.gateway.call('authorize_send', [committed.instruction_id]), 'VR423', /FUND_HOLDER/);
-    await rejectsWith(w.ops.call('commit_settlement', [`idem-${uid()}`, w.book, '10', sha(`bank-${uid()}`)]), 'VR423',
-      /FUND_HOLDER/);
+    await rejectsWith(commitSettlement(w, '10'), 'VR423', /FUND_HOLDER/);
     await rejectsWith(payout(w, { amount: '1' }), 'VR423', /FUND_HOLDER/);
 
     // Releases and evidence are not gated: they give funds back and record what happened.

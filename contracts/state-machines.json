@@ -1,0 +1,68 @@
+{
+  "$comment": "P0 lifecycle transitions. Anything not listed is forbidden and refused by the database (VR412). Source: Master Foundation v1.2.0, system architecture §4-§6 and durable contracts §3-§4. P0 runs one attempt per order (generation = 1).",
+  "version": "p0-2026-12-03",
+  "machines": {
+    "order": {
+      "initial": "RESERVED",
+      "terminal": ["CANCELLED", "EXECUTED", "NOT_EXECUTED"],
+      "transitions": [
+        ["RESERVED", "CANCELLED"], ["RESERVED", "DISPATCH_COMMITTED"],
+        ["DISPATCH_COMMITTED", "PROCESSING"], ["DISPATCH_COMMITTED", "UNKNOWN"],
+        ["DISPATCH_COMMITTED", "EXECUTED"], ["DISPATCH_COMMITTED", "NOT_EXECUTED"],
+        ["PROCESSING", "UNKNOWN"], ["PROCESSING", "EXECUTED"], ["PROCESSING", "NOT_EXECUTED"],
+        ["UNKNOWN", "PROCESSING"], ["UNKNOWN", "EXECUTED"], ["UNKNOWN", "NOT_EXECUTED"]
+      ]
+    },
+    "instruction": {
+      "initial": "PREPARED",
+      "terminal": ["CANCELLED_BEFORE_DISPATCH", "EXECUTED", "NO_EXECUTION_PROVEN"],
+      "transitions": [
+        ["PREPARED", "CANCELLED_BEFORE_DISPATCH"], ["PREPARED", "DISPATCH_COMMITTED"],
+        ["DISPATCH_COMMITTED", "ACKNOWLEDGED"], ["DISPATCH_COMMITTED", "UNKNOWN"],
+        ["DISPATCH_COMMITTED", "EXECUTED"], ["DISPATCH_COMMITTED", "NO_EXECUTION_PROVEN"],
+        ["ACKNOWLEDGED", "UNKNOWN"], ["ACKNOWLEDGED", "EXECUTED"], ["ACKNOWLEDGED", "NO_EXECUTION_PROVEN"],
+        ["UNKNOWN", "ACKNOWLEDGED"], ["UNKNOWN", "EXECUTED"], ["UNKNOWN", "NO_EXECUTION_PROVEN"]
+      ]
+    },
+    "principal": {
+      "initial": "HELD",
+      "terminal": ["CONSUMED", "RELEASED"],
+      "transitions": [["HELD", "IN_FLIGHT"], ["HELD", "RELEASED"], ["IN_FLIGHT", "CONSUMED"], ["IN_FLIGHT", "RELEASED"]]
+    },
+    "fee": {
+      "initial": "HELD",
+      "terminal": ["RESOLVED"],
+      "transitions": [["HELD", "RESOLVED"]]
+    },
+    "collection": {
+      "initial": "PROVISIONAL",
+      "terminal": [],
+      "transitions": [["PROVISIONAL", "AVAILABLE"]]
+    },
+    "obligation": {
+      "initial": "OPEN",
+      "terminal": ["DISCHARGED"],
+      "transitions": [["OPEN", "PARTIAL"], ["OPEN", "DISCHARGED"], ["PARTIAL", "DISCHARGED"]]
+    },
+    "invoice": {
+      "initial": "ISSUED",
+      "terminal": ["PAID", "REVERSED"],
+      "transitions": [["ISSUED", "PARTIALLY_PAID"], ["ISSUED", "PAID"], ["PARTIALLY_PAID", "PAID"], ["ISSUED", "REVERSED"]]
+    },
+    "tenant_execution": {
+      "initial": "ACTIVE",
+      "terminal": [],
+      "transitions": [["ACTIVE", "PAUSED"], ["PAUSED", "ACTIVE"]]
+    },
+    "book_restriction": {
+      "initial": "OPEN",
+      "terminal": ["FROZEN"],
+      "transitions": [["OPEN", "FROZEN"]]
+    },
+    "flag": {
+      "initial": "false",
+      "terminal": ["true"],
+      "transitions": [["false", "true"]]
+    }
+  }
+}

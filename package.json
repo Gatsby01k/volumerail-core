@@ -1,0 +1,29 @@
+{
+  "name": "volumerail-core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "VolumeRail P0 offline financial kernel: PostgreSQL migrations, protected commands and native acceptance tests. Cannot execute live payments.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "db:up": "node scripts/db.ts up",
+    "db:down": "node scripts/db.ts down",
+    "migrate": "node db/migrate.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "test:unit": "node --test \"tests/unit/**/*.test.ts\"",
+    "test:pg": "node --test --test-concurrency=1 \"tests/postgres/*.test.ts\"",
+    "test": "node scripts/verify.ts",
+    "verify": "node scripts/verify.ts"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/pg": "8.23.1",
+    "typescript": "5.9.3"
+  }
+}

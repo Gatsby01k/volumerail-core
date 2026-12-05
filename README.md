@@ -1,0 +1,122 @@
+# volumerail-core
+
+The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Foundation v1.2.0*, section "P0 — first engineering phase: offline kernel and authority proof".
+
+It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client and native acceptance tests.
+
+> **Status: written, not yet executed against PostgreSQL.** The typecheck and unit tests pass. The migrations and the 63 PostgreSQL acceptance tests have **not been run**: Docker Desktop was not available. Expect the first run to surface defects. See [docs/EVIDENCE.md](docs/EVIDENCE.md).
+>
+> The kernel cannot move real money. There is no provider adapter, no network client, no secret and no live endpoint. P0 acceptance per the foundation is **not passed**.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `db/migrations/0001_foundation.sql` | Schemas, reference data, identities (tenant / party / recording entity / fund holder / person), funding perimeters, books, UUID accounts and balance projections. Also the append-only and state-machine guard triggers. |
+| `db/migrations/0002_ledger.sql` | Journals and entries, the single posting function, the transactional outbox and the external-debit exception path (X01). |
+| `db/migrations/0003_payments.sql` | Beneficiaries, idempotency, the observation inbox, external movements, collections, orders, reservations, immutable instructions, send authorizations, and commands T1–T4. |
+| `db/migrations/0004_settlement.sql` | Obligations, bank receipts as one allocation budget, discharges (J13/J14) and freezes (J15). |
+| `db/migrations/0005_corporate.sql` | Corporate book (J11/J12/J16/J17) and maker/checker approval of an invoice reversal by two people. |
+| `db/migrations/0006_controls.sql` | Tenant pause, authority epoch, checked login binding and provisioning. |
+| `db/migrations/0007_security.sql` | Forced RLS and least-privilege grants. Catalog checks fail the migration if the security model is violated. |
+| `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
+| `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
+| `contracts/` | Chart of accounts, journal kinds J01–J17 (+R05, X01), state machines and error codes, as reviewed JSON. |
+| `tests/unit/` | Money parsing and statement building. |
+| `tests/postgres/` | Acceptance tests against a real PostgreSQL, plus a COMMIT-loss TCP proxy and a seeded model test. |
+| `scripts/db.ts`, `scripts/verify.ts` | Disposable container and full verification with an evidence summary. |
+| `docs/` | Evidence and traceability. |
+
+## Run
+
+Requires Node ≥ 24 (TypeScript runs by type stripping) and Docker.
+
+```bash
+npm ci
+npm run typecheck
+npm run test:unit
+npm run verify
+```
+
+`npm run verify` starts a fresh `postgres:18-alpine` container and runs bootstrap and migrations. It then runs every test, writes `.tmp/evidence/summary.json` with JUnit files and removes the container, also on failure. The container:
+
+- listens only on `127.0.0.1:55432`;
+- keeps its data in tmpfs, i.e. memory;
+- uses generated passwords stored in `.tmp/pg.json` (git-ignored, mode 600).
+
+For iteration:
+
+```bash
+npm run db:up
+npm run test:pg
+npm run db:down
+```
+
+`db:up` keeps a container running. `test:pg` runs the tests against it, and `db:down` removes it.
+
+## Model in brief
+
+**Identity.**
+- A runtime login is an ordinary PostgreSQL role: not superuser, not BYPASSRLS, not the owner.
+- It is a member of exactly one purpose group (`vr_rt_api`, `…_gateway`, `…_evidence`, `…_reconciliation`, `…_operations`, `…_finance`, `…_provisioning`).
+- It is bound to one tenant through `vr.login_binding`, and commands resolve the caller from `session_user`. No GUC or header can change the tenant, so a pooled connection cannot carry another tenant's context.
+- Finance and operations logins carry a person, so two logins of one person are one approver.
+
+**Privileges.**
+- `vr_owner` (NOLOGIN) owns everything. `vr_migrator` can `SET ROLE vr_owner` but inherits nothing.
+- Runtime groups have no INSERT/UPDATE/DELETE/TRUNCATE on any table. They `EXECUTE` only their own `vr_api` commands, all SECURITY DEFINER with `search_path = pg_catalog, pg_temp`.
+- They `SELECT` under forced RLS, which applies even inside the definer functions.
+
+**Ledger.**
+- Amounts are `numeric(38,0)` minor units and cross every boundary as canonical strings.
+- One posting function (`vr.post_journal`) checks the kind/side/chart policy, balance and recognition-key replay (same key + payload replays; a different payload is VR409). It locks balance rows in ascending account id and enforces non-negative floors (VR402).
+- A deferred constraint trigger re-checks every journal at COMMIT.
+- Journals, entries, outbox, observations and movements are append-only, even for a superuser short of disabling triggers.
+- Lifecycle rows may change only along `vr.state_transition`; every other column is immutable.
+
+**Lock order.** Every command acquires locks in this order:
+
+1. authority epoch FOR SHARE
+2. tenant FOR SHARE (pause takes it FOR UPDATE)
+3. book FOR UPDATE
+4. order
+5. reservation
+6. instruction
+7. collection or obligation
+8. balance rows in ascending id
+
+Commands run in READ COMMITTED with explicit locks.
+
+**Payments (one attempt per order in P0).**
+- `accept_payout` / `accept_refund` reserve principal plus fee cap (J05) and persist an immutable instruction with its provider execution id and payload digest.
+- `commit_dispatch` (J06) is the point after which nothing can promise cancellation.
+- `authorize_send` re-checks the pause state and epoch and returns the persisted payload.
+- Transport outcomes have no financial effect.
+- Only a pre-dispatch hold can expire; committed or unknown authority waits for evidence.
+- Execution must match the instruction exactly (J07). Anything else is recorded as an X01 exception: the perimeter is frozen and an incident is opened.
+- No-execution proof releases principal (J10). The fee cap waits for fee evidence (J08/J09).
+
+**Refunds.**
+- Only from a released original payment, only to its original payer.
+- The parent collection is locked, and a CHECK bounds the aggregate.
+- Cancelled or failed refunds return the budget once.
+- A contradictory result flags the original and blocks further refunds.
+
+**Settlement.**
+- J13 opens an obligation.
+- A bank receipt is one allocation budget across obligations, enforced by a CHECK and the lock.
+- J14 discharges only the evidenced amount; a partial discharge keeps the residual.
+
+**Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
+
+## Not in P0
+
+- Provider adapters, network, secrets, public API and UI.
+- Multi-attempt execution (generation is fixed at 1).
+- FX, multi-asset books and partial collection release.
+- Unfreezing a perimeter and production resume. Resume exists only as a provisioning fixture.
+- Read models with per-account visibility filtering.
+- Missing-order recovery.
+- Production key management.
+
+The foundation's INV01–INV30 and F-scenario registers (`data/registers.json`) were not available, so traceability cites specification sections instead.

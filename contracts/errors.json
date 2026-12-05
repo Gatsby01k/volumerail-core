@@ -1,0 +1,16 @@
+{
+  "$comment": "Kernel SQLSTATE codes raised by protected commands. Standard PostgreSQL codes also surface: 42501 (permission denied: no grant), 40001/40P01 (retry the same command), 57P01 (backend terminated).",
+  "version": "p0-2026-12-03",
+  "codes": {
+    "VR401": "login is not bound, or its purpose may not call this command",
+    "VR402": "insufficient balance, refundable remainder or receipt allocation budget",
+    "VR403": "object is not in the caller's tenant scope",
+    "VR409": "idempotency or recognition key reused with different content, or a concurrent duplicate",
+    "VR410": "approval expired",
+    "VR412": "precondition or state does not allow the command",
+    "VR422": "malformed input",
+    "VR423": "execution paused, perimeter frozen, stale authority epoch, or open contradiction",
+    "VR428": "maker and checker are the same person",
+    "VR500": "kernel invariant violated (append-only, immutability, balance)"
+  }
+}

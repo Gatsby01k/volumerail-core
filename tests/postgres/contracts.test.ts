@@ -1,0 +1,74 @@
+// Contracts: the database's reference data equals the reviewed contract files, error codes are
+// documented, and transitions outside the state machines are refused.
+
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, test } from 'node:test';
+import { MIGRATIONS_DIR } from '../../db/migrate.ts';
+import { admin, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith } from './harness.ts';
+
+interface Chart { accounts: Record<string, { book_class: string; role: string; normal_side: string; floor: string; enabled: boolean }> }
+interface Journals { kinds: Record<string, { book_class: string; lines: [string, string][] }> }
+interface Machines { machines: Record<string, { transitions: [string, string][] }> }
+interface Errors { codes: Record<string, string> }
+
+describe('contracts', () => {
+  test('chart of accounts equals contracts/chart-of-accounts.json', async () => {
+    const c = readJson<Chart>('contracts/chart-of-accounts.json');
+    const rows = (await admin.query('SELECT chart_code, book_class, account_role, normal_side, floor_policy, enabled FROM vr.chart')).rows;
+    const db = Object.fromEntries(rows.map((r) => [r.chart_code, {
+      book_class: r.book_class, role: r.account_role, normal_side: r.normal_side, floor: r.floor_policy, enabled: r.enabled,
+    }]));
+    assert.deepEqual(db, c.accounts);
+  });
+
+  test('journal kinds and their lines equal contracts/journals.json', async () => {
+    const c = readJson<Journals>('contracts/journals.json');
+    const kinds = (await admin.query('SELECT journal_kind, book_class FROM vr.journal_kind')).rows;
+    const lines = (await admin.query('SELECT journal_kind, side, chart_code FROM vr.journal_kind_line')).rows;
+    const db = Object.fromEntries(kinds.map((k) => [k.journal_kind, {
+      book_class: k.book_class,
+      lines: lines.filter((l) => l.journal_kind === k.journal_kind).map((l) => [l.side, l.chart_code]).sort(),
+    }]));
+    const expected = Object.fromEntries(Object.entries(c.kinds).map(([k, v]) => [k, { ...v, lines: [...v.lines].sort() }]));
+    assert.deepEqual(db, expected);
+  });
+
+  test('state transitions equal contracts/state-machines.json', async () => {
+    const c = readJson<Machines>('contracts/state-machines.json');
+    const rows = (await admin.query('SELECT machine, from_state, to_state FROM vr.state_transition')).rows;
+    const db: Record<string, string[]> = {};
+    for (const r of rows) (db[r.machine] ??= []).push(`${r.from_state}->${r.to_state}`);
+    const expected = Object.fromEntries(Object.entries(c.machines).map(([m, v]) => [m, v.transitions.map(([a, b]) => `${a}->${b}`).sort()]));
+    assert.deepEqual(Object.fromEntries(Object.entries(db).map(([m, t]) => [m, t.sort()])), expected);
+  });
+
+  test('every kernel error code is documented in contracts/errors.json', () => {
+    const documented = Object.keys(readJson<Errors>('contracts/errors.json').codes).sort();
+    const used = new Set<string>();
+    for (const f of readdirSync(MIGRATIONS_DIR)) {
+      for (const m of readFileSync(join(MIGRATIONS_DIR, f), 'utf8').matchAll(/'(VR\d{3})'/g)) used.add(m[1]!);
+    }
+    assert.deepEqual([...used].sort(), documented);
+  });
+
+  test('transitions outside the machines are refused on real rows', async () => {
+    const w = await merchantWorld();
+    await prefund(w, '1000');
+    const p = await payout(w, { amount: '100', feeCap: '1' });
+    const q = await payout(w, { amount: '100', feeCap: '1' });
+    await dispatch(w, q.instruction_id);
+    for (const [sql, args] of [
+      ['UPDATE vr.payment_order SET state = $2 WHERE order_id = $1', [p.order_id, 'NOT_EXECUTED']],
+      ['UPDATE vr.payment_order SET state = $2 WHERE order_id = $1', [q.order_id, 'RESERVED']],
+      ['UPDATE vr.execution_instruction SET state = $2 WHERE instruction_id = $1', [p.instruction_id, 'EXECUTED']],
+      ['UPDATE vr.execution_instruction SET state = $2 WHERE instruction_id = $1', [q.instruction_id, 'PREPARED']],
+      ['UPDATE vr.reservation SET fee_state = $2 WHERE order_id = $1', [q.order_id, 'HELD_AGAIN']],
+      ['UPDATE vr.tenant SET execution_state = $2 WHERE tenant_id = $1', [w.tenant, 'DELETED']],
+    ] as const) {
+      // The guard trigger runs before CHECK constraints, so even unknown states are refused as transitions.
+      await rejectsWith(admin.query(sql, [...args]), 'VR412');
+    }
+  });
+});

@@ -1,0 +1,33 @@
+{
+  "$comment": "P0 journal kinds and the only (side, chart) lines each may post. Source: Master Foundation v1.2.0, financial specification §5 (J01-J17, deficit example); R05 and X01 are the P0 release and exception journals. Amount rules: integer minor units, every journal balances.",
+  "version": "p0-2026-12-03",
+  "kinds": {
+    "J01": { "book_class": "SERVICING", "lines": [["D", "P100"], ["C", "M200"]] },
+    "J02": { "book_class": "SERVICING", "lines": [["D", "P110"], ["C", "M210"]] },
+    "J03": { "book_class": "SERVICING", "lines": [["D", "P100"], ["D", "M210"], ["C", "P110"], ["C", "M200"]] },
+    "J04": { "book_class": "SERVICING", "lines": [["D", "M200"], ["C", "P100"]] },
+    "J05": { "book_class": "SERVICING", "lines": [["D", "P120"], ["D", "M200"], ["C", "P100"], ["C", "M220"]] },
+    "J06": { "book_class": "SERVICING", "lines": [["D", "P130"], ["D", "M220"], ["C", "P120"], ["C", "M230"]] },
+    "J07": { "book_class": "SERVICING", "lines": [["D", "M230"], ["C", "P130"]] },
+    "J08": { "book_class": "SERVICING", "lines": [["D", "M220"], ["C", "P120"]] },
+    "J09": { "book_class": "SERVICING", "lines": [["D", "P100"], ["D", "M220"], ["C", "P120"], ["C", "M200"]] },
+    "J10": { "book_class": "SERVICING", "lines": [["D", "P100"], ["D", "M230"], ["C", "P130"], ["C", "M200"]] },
+    "J11": { "book_class": "CORPORATE", "lines": [["D", "C110"], ["C", "C400"]] },
+    "J12": { "book_class": "CORPORATE", "lines": [["D", "C100"], ["C", "C110"]] },
+    "J13": { "book_class": "SERVICING", "lines": [["D", "P140"], ["D", "M200"], ["C", "P100"], ["C", "M240"]] },
+    "J14": { "book_class": "SERVICING", "lines": [["D", "M240"], ["C", "P140"]] },
+    "J15": { "book_class": "SERVICING", "lines": [["D", "P150"], ["D", "M200"], ["C", "P100"], ["C", "M250"]] },
+    "J16": { "book_class": "CORPORATE", "lines": [["D", "C400"], ["C", "C110"]] },
+    "J17": { "book_class": "CORPORATE", "lines": [["D", "C100"], ["C", "C300"]] },
+    "R05": { "book_class": "SERVICING", "lines": [["D", "P100"], ["D", "M220"], ["C", "P120"], ["C", "M200"]] },
+    "X01": { "book_class": "SERVICING", "lines": [["D", "X900"], ["C", "P100"], ["C", "X901"]] }
+  },
+  "examples": {
+    "deficit": {
+      "$comment": "Financial specification §5: a real external debit of 70 with only 30 of accessible backing.",
+      "available_p100": "30",
+      "external_debit": "70",
+      "expected_lines": [["D", "X900", "70"], ["C", "P100", "30"], ["C", "X901", "40"]]
+    }
+  }
+}

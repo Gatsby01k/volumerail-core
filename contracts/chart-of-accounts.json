@@ -1,0 +1,33 @@
+{
+  "$comment": "P0 chart of accounts. Chart code classifies an account; account identity is a UUID. Disabled codes never get accounts. SERVICING books are a memorandum of a merchant's claim at a named processor, not VolumeRail cash. Source: Master Foundation v1.2.0, financial specification §4.",
+  "version": "p0-2026-12-03",
+  "accounts": {
+    "C100": { "book_class": "CORPORATE", "role": "CORPORATE_CASH", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "C110": { "book_class": "CORPORATE", "role": "RECEIVABLE", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "C115": { "book_class": "CORPORATE", "role": "ALLOWANCE", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "C120": { "book_class": "CORPORATE", "role": "RECEIVABLE", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": false },
+    "C200": { "book_class": "CORPORATE", "role": "PAYABLE", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "C210": { "book_class": "CORPORATE", "role": "PAYABLE", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "C220": { "book_class": "CORPORATE", "role": "LIABILITY", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "C300": { "book_class": "CORPORATE", "role": "EQUITY", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "C400": { "book_class": "CORPORATE", "role": "REVENUE", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "C410": { "book_class": "CORPORATE", "role": "FX_RESULT", "normal_side": "D", "floor": "NONE", "enabled": false },
+    "C500": { "book_class": "CORPORATE", "role": "EXPENSE", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "C510": { "book_class": "CORPORATE", "role": "LOSS", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "C520": { "book_class": "CORPORATE", "role": "ROUNDING", "normal_side": "D", "floor": "NONE", "enabled": false },
+    "P100": { "book_class": "SERVICING", "role": "PROCESSOR_CLAIM", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "P110": { "book_class": "SERVICING", "role": "PROCESSOR_CLAIM", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "P120": { "book_class": "SERVICING", "role": "PROCESSOR_CLAIM", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "P130": { "book_class": "SERVICING", "role": "PROCESSOR_CLAIM", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "P140": { "book_class": "SERVICING", "role": "PROCESSOR_CLAIM", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "P150": { "book_class": "SERVICING", "role": "PROCESSOR_CLAIM", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "M200": { "book_class": "SERVICING", "role": "MERCHANT_ENTITLEMENT", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "M210": { "book_class": "SERVICING", "role": "MERCHANT_ENTITLEMENT", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "M220": { "book_class": "SERVICING", "role": "MERCHANT_ENTITLEMENT", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "M230": { "book_class": "SERVICING", "role": "MERCHANT_ENTITLEMENT", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "M240": { "book_class": "SERVICING", "role": "MERCHANT_ENTITLEMENT", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "M250": { "book_class": "SERVICING", "role": "MERCHANT_ENTITLEMENT", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true },
+    "X900": { "book_class": "SERVICING", "role": "EXCEPTION", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
+    "X901": { "book_class": "SERVICING", "role": "EXCEPTION", "normal_side": "C", "floor": "NONNEGATIVE", "enabled": true }
+  }
+}

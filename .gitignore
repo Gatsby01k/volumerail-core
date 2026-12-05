@@ -1,0 +1,7 @@
+node_modules/
+# Local disposable database state (generated passwords, container id)
+.tmp/
+*.log
+.DS_Store
+.env
+.env.*

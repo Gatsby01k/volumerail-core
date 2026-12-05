@@ -9,17 +9,20 @@
 //                               macOS RAM disk, detached by `down`
 //
 // Either way the server listens only on 127.0.0.1, keeps its data in memory and is removed by
-// `down` / `verify`. Generated passwords live in .tmp/pg.json (git-ignored, mode 600).
+// `down` / `verify`. Generated passwords live in .tmp/pg.json (git-ignored, mode 600); they are
+// never passed on a command line. The server logs errors and warnings but no statement
+// parameters; `verify` keeps that log, redacted, as evidence.
 // Nothing here can reach a provider or move money: it is a database for tests.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import pg from 'pg';
 import { bootstrap } from '../db/bootstrap.ts';
 import { migrate } from '../db/migrate.ts';
+import { redact } from '../modules/redaction/redact.ts';
 import { STATE_FILE, readState, type DbState, type Engine } from './state.ts';
 
 export const CONTAINER = 'volumerail-core-pg';
@@ -28,6 +31,10 @@ export const HOST = '127.0.0.1';
 export const PORT = 55432;
 export const DATABASE = 'volumerail';
 const RAM_DISK_BYTES = 1024 * 1024 * 1024;
+// Errors and warnings only; never statement text with parameters or bind values. Times in UTC,
+// so the log does not reveal the machine's time zone.
+const LOGGING = ['log_min_messages=warning', 'log_statement=none', 'log_parameter_max_length=0',
+  'log_parameter_max_length_on_error=0', 'log_timezone=UTC'];
 
 export { STATE_FILE, readState, type DbState, type Engine } from './state.ts';
 
@@ -45,20 +52,23 @@ function writeState(state: DbState): void {
   chmodSync(STATE_FILE, 0o600);
 }
 
-function run(cmd: string, args: string[], input?: string): string {
+function run(cmd: string, args: string[], input?: string, env?: NodeJS.ProcessEnv): string {
   try {
-    return execFileSync(cmd, args, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+    return execFileSync(cmd, args, {
+      encoding: 'utf8', input, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'],
+    }).trim();
   } catch (err) {
-    const e = err as { stderr?: string; stdout?: string; message: string };
-    throw new Error(`${cmd} ${args[0] ?? ''} failed: ${(e.stderr || e.stdout || e.message).trim()}`);
+    // The command's own output only: the error's message would repeat the whole argument list.
+    const e = err as { stderr?: string; stdout?: string; status?: number | null };
+    throw new Error(redact(`${cmd} ${args[0] ?? ''} failed: ${(e.stderr || e.stdout || `exit ${e.status ?? '?'}`).trim()}`));
   }
 }
 
 // ---------------------------------------------------------------------------------------------
 // docker engine
 
-function docker(args: string[]): string {
-  return run('docker', args);
+function docker(args: string[], env?: NodeJS.ProcessEnv): string {
+  return run('docker', args, undefined, env);
 }
 
 export function containerExists(): boolean {
@@ -76,13 +86,14 @@ function upDocker(state: DbState): void {
     '-p', `${HOST}:${PORT}:5432`,
     '--tmpfs', '/var/lib/postgresql:rw,size=1g',
     '--shm-size', '256m',
-    '-e', `POSTGRES_PASSWORD=${state.superPassword}`,
+    // The value comes from this process's environment, not from the command line.
+    '-e', 'POSTGRES_PASSWORD',
     '-e', 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256',
     IMAGE,
     '-c', 'max_connections=300',
-    '-c', 'log_min_messages=warning',
+    ...LOGGING.flatMap((setting) => ['-c', setting]),
     '-c', 'lock_timeout=0',
-  ]);
+  ], { POSTGRES_PASSWORD: state.superPassword });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -183,7 +194,7 @@ async function upNative(state: DbState): Promise<void> {
     `-c port=${state.port}`,
     `-c unix_socket_directories=${mount}`,
     '-c max_connections=300',
-    '-c log_min_messages=warning',
+    ...LOGGING.map((setting) => `-c ${setting}`),
     '-c lock_timeout=0',
   ].join(' ');
   run(pgCtl, ['-D', state.dataDir, '-l', join(mount, 'server.log'), '-w', '-t', '60', '-o', options, 'start']);
@@ -208,6 +219,19 @@ export function serverRunning(): boolean {
   if (!state) return false;
   if (state.engine === 'native') return Boolean(state.dataDir && existsSync(join(state.dataDir, 'postmaster.pid')));
   return containerExists();
+}
+
+/** The server's log so far (errors and warnings), or undefined if it cannot be read. */
+export function serverLog(state: DbState): string | undefined {
+  try {
+    if (state.engine === 'native') {
+      return state.dataDir ? readFileSync(join(dirname(state.dataDir), 'server.log'), 'utf8') : undefined;
+    }
+    const r = spawnSync('docker', ['logs', CONTAINER], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    return r.status === 0 ? `${r.stdout}${r.stderr}` : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function down(): void {

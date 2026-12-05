@@ -2,22 +2,24 @@
 
 Date: 2026-12-05.
 
-Two increments were verified, each on a fresh PostgreSQL 18.7 server:
+Three increments were verified, each on a fresh PostgreSQL 18.7 server:
 
 1. **First run:** commit `e365ea4` plus the fixes and the native engine described below. These were committed afterwards as `766ad05`.
-2. **Second increment:** `766ad05` plus migration 0008 (restore from a backup), the unsafe variants and the test-harness changes. These are committed together with this report.
+2. **Second increment:** `766ad05` plus migration 0008 (restore from a backup), the unsafe variants and the test-harness changes. These were committed as `3de9e85`.
+3. **Third increment:** `3de9e85` plus redaction of logs and evidence, SCRAM verifiers for role passwords and the hardened server logging. These are committed together with this report.
 
 Each tree was uncommitted at the time of its run. There is no remote.
 
 ## Verdict
 
-**Executable evidence: PASSED.** The full verification of the second increment ran on a fresh PostgreSQL 18.7 server:
+**Executable evidence: PASSED.** The full verification of the third increment ran on a fresh PostgreSQL 18.7 server:
 
 - typecheck;
-- 4 unit tests;
+- 14 unit tests;
 - bootstrap and migrations 0001–0008;
-- all 65 PostgreSQL acceptance tests;
-- 18 deliberately unsafe kernel variants, each with its expected outcome: 17 killed, 1 held ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
+- all 68 PostgreSQL acceptance tests;
+- 18 deliberately unsafe kernel variants, each with its expected outcome: 17 killed, 1 held ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md));
+- the leak scan of its redacted logs and evidence: 7 files, no finding, and the canary came out redacted in all four places it was planted.
 
 In the first run, after the fixes, five consecutive full runs passed 63/63.
 
@@ -41,7 +43,8 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | Dependencies | `pg` 8.23.1. Dev: `@types/node` 24.19.4, `@types/pg` 8.23.1, `typescript` 5.9.3. All are locked in `package-lock.json`. |
 | PostgreSQL | **18.7** (`postgres --version`: `postgres (PostgreSQL) 18.7`), started by the native engine of `scripts/db.ts` |
 | PostgreSQL binaries | npm package `@embedded-postgres/darwin-arm64@18.7.0-beta.19`, MIT. This is a third-party packaging of PostgreSQL, not a PGDG build; `beta.19` versions the packaging. Unpacked outside the repository. Tarball SHA-256 `e8ac62b2cf2c5aeb3d4da81e77a12cd92683312987c535ccd367992bda3a806a`. Its sha512 equals the registry's `dist.integrity`: `sha512-cUehAUPzwxweDYLrzYDvAQSV7Ie9+19RbT7m+jhOCQoykjjWFInPu0FB+58k/nlyQ8xIkjEzFg/OTMQg4wgRdw==`. |
-| Server | Listens on `127.0.0.1:55432` only. scram-sha-256 authentication with passwords generated per run. Data on a 1 GiB RAM disk (HFS+). Server and RAM disk are removed at the end of the run. |
+| Server | Listens on `127.0.0.1:55432` only. scram-sha-256 authentication with passwords generated per run; roles are created from SCRAM verifiers, so no password reaches the server. Logs errors and warnings in UTC, without statement parameters. Data on a 1 GiB RAM disk (HFS+). Server and RAM disk are removed at the end of the run. |
+| `postgres` binary | SHA-256 `5789058c715792c239d2c6986dbba5ea204d2b71e7782f26707453242faff86f`, as recorded in `summary.json` |
 | Docker | Not used. The daemon is still not running: Docker Desktop asks for its license to be accepted, and that is the owner's decision. The Docker engine (`postgres:18-alpine`) is therefore **not executed**. |
 
 ## Results
@@ -49,11 +52,12 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | Check | Command | Status | Detail |
 |---|---|---|---|
 | Typecheck | `npm run typecheck` | **PASS** | `tsc --noEmit` exit 0 |
-| Unit tests | `npm run test:unit` | **PASS 4/4** | Money parsing and formatting; statement building refuses injected parameter names |
+| Unit tests | `npm run test:unit` | **PASS 14/14** | Money parsing and formatting; statement building refuses injected parameter names; redaction, including a scan of the repository; SCRAM verifiers against the RFC 7677 example. Outside `verify` the canary test is skipped. |
 | Bootstrap + migrations 0001–0008 | `npm run db:up` | **PASS** | Applied on a fresh server as `vr_migrator`. The catalog checks in 0007 passed. |
-| PostgreSQL acceptance tests | `npm run test:pg` | **PASS 65/65** | 13 files, about 15 s |
+| PostgreSQL acceptance tests | `npm run test:pg` | **PASS 68/68** | 14 files, about 15 s. Outside `verify` the canary test is skipped. |
 | Unsafe variants | `npm run unsafe` | **PASS: 18/18 as expected** | 17 killed, 1 held, about 24 s. Each variant runs in its own disposable copy of the database. |
-| Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T08:55:10Z: unit 4/0/0, postgres 65/0/0 (tests/failures/skipped), 18 unsafe variants as expected. The database was removed afterwards. The first run's verification (2026-12-05T07:47:37Z) passed unit 4/0/0 and postgres 63/0/0. |
+| Leak scan | part of `npm run verify` | **PASS: 0 findings** | 7 files: `summary.json`, `verify.log`, both JUnit reports, `postgres-server.log`, `unsafe-variants.json` and `docs/UNSAFE-VARIANTS.md`. The canary came out redacted in `verify.log`, both JUnit reports and `postgres-server.log`. |
+| Full verification | `VR_PG_BIN=<bin> npm run verify` | **PASSED** | `.tmp/evidence/summary.json` generated 2026-12-05T09:46:38Z: unit 14/0/0, postgres 68/0/0 (tests/failures/skipped), 18 unsafe variants as expected, redaction 0 findings. The database was removed afterwards. Earlier increments: 2026-12-05T07:47:37Z (unit 4/0/0, postgres 63/0/0) and 2026-12-05T08:55:10Z (unit 4/0/0, postgres 65/0/0, 18 variants). |
 
 ### Run history
 
@@ -68,6 +72,12 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | Second increment: `npm run unsafe` | the development server | 18 variants as expected |
 | Second increment: `verify --keep` | fresh | PASSED. The server was kept for inspection, then removed with `node scripts/db.ts down`. |
 | Second increment: `verify` | fresh | PASSED: 65/65 and 18 variants as expected, plus typecheck and unit tests; server and RAM disk removed |
+| Third increment: unit tests | none | 13 passed at their first run; the canary test was skipped, as it is outside `verify` |
+| Third increment: `verify --keep` | fresh | PASSED, 0 findings. With the server kept, an independent search of every evidence file found neither of the run's two passwords, no home-directory or temp-directory path, no raw canary and no SCRAM verifier. It also showed server log times in the machine's time zone, so the server now logs in UTC. |
+| Third increment: negative check | the development server (`verify --reuse`) | A secret assignment appended to `docs/UNSAFE-VARIANTS.md` made the run fail: `unredacted assigned-secret in docs/UNSAFE-VARIANTS.md:329`, `summary.json` result FAILED, exit 1. The file was then restored. |
+| Third increment: `verify` | fresh | PASSED: 68/68, 14 unit tests, 18 variants as expected, 0 findings; server and RAM disk removed |
+| Third increment: `verify` after the documentation | fresh | FAILED at the unit tests: the repository scan reported a home-directory path in the new text of this report, a bare `Users` directory prefix in backticks. The pattern now requires a user name after the prefix, and the sentence was reworded. |
+| Third increment: `verify`, final | fresh | PASSED: 68/68, 14 unit tests, 18 variants as expected, 0 findings; server and RAM disk removed |
 
 ### PostgreSQL acceptance tests (all PASS)
 
@@ -86,6 +96,7 @@ Real-money production remains **NO-GO**. The kernel has no provider adapter, no 
 | `contracts.test.ts` | 5 | Chart, journals, state machines and error codes equal `contracts/*.json`; illegal transitions refused |
 | `model.test.ts` | 1 | 12 seeded sequences × 40 steps against an abstract model (base seed 20261203) |
 | `recovery.test.ts` | 2 | Restore from a backup taken before later dispatches. Surviving orders are rebuilt from receipts under their original ids and keys, and a missing order fails closed. Restored holds, sends and resume wait for the receipt inventory. Receipts are checked against the backup. |
+| `redaction.test.ts` | 3 | Logins are created from SCRAM verifiers, and the server stores exactly the verifier; the server logs no statement text or parameters, in UTC; the canary reaches the server log through an error message |
 
 ## Defects found and fixed
 
@@ -117,6 +128,16 @@ Writing the unsafe variants and the restore exercise found one kernel gap and th
 | D9 | `tests/postgres/settlement.test.ts` (test defect) | An assertion over the allocation errors had no message | The report read only "expression evaluated to a falsy value" | The message lists the unexpected errors | The counterexample of U02 |
 | D10 | `scripts/db.ts`, `db/migrate.ts` (tooling) | An import cycle with a top-level `await` | `npm run migrate` never finished ("Detected unsettled top-level await"). `verify` and `db:up` were unaffected. | The state-file reader moved to `scripts/state.ts` | Running `npm run migrate` |
 | D11 | `0003` `vr.release_precommit` and `vr_api.recognize_execution` (kernel gap) | The kernel could not tell a hold restored from a backup from any other hold | After a restore, cancellation or expiry could release a hold whose order may have been dispatched after the snapshot, so principal that may have left would become available again. Execution evidence for that order was booked as an exception (`UNDISPATCHED_IDENTITY_DEBIT`), not as its execution. | Migration 0008 | The restore exercise. U13 and U14 reproduce the behaviour before 0008. |
+
+### Third increment
+
+Closing the P0 item "redacted logs/evidence" found three defects in the tooling. No secret was found in any earlier evidence; the leaks were of local detail, or were possible on an error path.
+
+| # | Where | Defect | Effect before the fix | Fix | Found by |
+|---|---|---|---|---|---|
+| D12 | `scripts/verify.ts` (tooling, privacy) | Evidence kept local paths | The JUnit reports named the local user's home directory in every test's file path, and `summary.json` held the absolute path of the PostgreSQL binaries | Redaction turns local paths into `[repo]`, `[tmp]` and `~`. `summary.json` records the binary's SHA-256 instead of its path. | Inspection of `.tmp/evidence/`, before the redactor existed |
+| D13 | `db/bootstrap.ts`, `tests/postgres/harness.ts` (tooling, security) | Role passwords went to the server in cleartext inside `CREATE ROLE` statements | A failing statement is logged with its text, so the password of `vr_migrator` or of a test login could have reached the server log | Roles are created from SCRAM verifiers (`db/scram.ts`) | Reading the bootstrap for the redaction work |
+| D14 | `scripts/db.ts` (tooling, security; Docker path, not executed) | The Docker engine put the superuser password on the `docker run` command line, and a failing command's error repeated the whole command line | The password was visible in the process list and could be printed in an error | The password is passed through the environment. Errors carry only the command's name and output, redacted. | Reading the engine for the redaction work |
 
 ### Migration checksums
 
@@ -189,12 +210,66 @@ The second increment added 0008 and left 0001–0007 unchanged.
 - **Lost receipt history, key loss or missing configuration.**
 - **An infrastructure restore.** The exercise copies a database within one server. There is no physical backup, no point-in-time recovery and no `pg_dump`.
 
+## Redaction of logs and evidence
+
+This closes the P0 security item "redacted logs/evidence". The foundation also asks for "no secret in support logs".
+
+**What is redacted.** `modules/redaction/redact.ts` replaces each of these with a marker such as `[REDACTED:email]`:
+
+- known secrets: this run's two passwords, and the canary;
+- secret-shaped strings:
+  - password literals in SQL;
+  - SCRAM and MD5 password hashes;
+  - credentials in URIs;
+  - assigned secrets such as `password=…` or `"token": "…"`;
+  - bearer tokens and JWTs;
+  - common API key formats;
+  - private keys;
+- personal data:
+  - e-mail addresses;
+  - phone numbers in international format;
+  - card numbers that pass the Luhn check;
+  - IBANs that pass the mod-97 check;
+- local paths: the repository, temp and home directories become `[repo]`, `[tmp]` and `~`. Other users' homes become `/Users/[user]`.
+
+Redaction is idempotent, so a redacted file is a fixed point. The scan reports where redaction would still change a file, by kind and line, never the value.
+
+**Where it applies.** `verify` redacts before anything is shown or kept:
+
+- console output, its own and its child processes', line by line, kept as `verify.log`;
+- the JUnit reports, rewritten as soon as their step ends;
+- the server log, copied to `postgres-server.log` before the server is removed;
+- `unsafe-variants.json`;
+- `summary.json`.
+
+Run on its own, `scripts/unsafe-variants.ts` redacts its console lines, its JSON and `docs/UNSAFE-VARIANTS.md`.
+
+**How it is checked:**
+
+- **The canary.** Each run makes a random canary and registers it as a secret. It is printed to the console, named in a unit test and a PostgreSQL test, and sent to the server inside a value the server rejects and logs. `verify.log`, both JUnit reports and `postgres-server.log` must each contain it redacted. A sink that skipped redaction, or never received the canary, fails the run.
+- **The leak scan.** Every evidence file and `docs/UNSAFE-VARIANTS.md` must hold no known secret and nothing that redaction would still change. Otherwise the run fails, with `result: FAILED` in `summary.json`. The negative check in the run history shows this happening.
+- **Unit tests** cover each pattern on samples, and ordinary evidence that must stay unchanged: ids, digests, amounts, times, codes. They also check idempotence and that findings carry no values.
+- **The repository scan.** A unit test runs the strict patterns over every tracked and new file: no secret-shaped string and no home-directory path. Test samples are assembled at run time so that the scan stays meaningful.
+
+**Fewer secrets to redact:**
+
+- **Roles get SCRAM-SHA-256 verifiers.** The password itself never reaches the server. `db/scram.ts` is checked against the RFC 7677 example exchange. A PostgreSQL test shows the server stores exactly the verifier it was sent, and the login then authenticates.
+- **The server logs only what is needed.** It logs errors and warnings, never statement parameters (`log_statement=none`, `log_parameter_max_length=0`, `log_parameter_max_length_on_error=0`). Times are in UTC.
+- **The kernel stores digests, not raw values (0003).** Beneficiaries keep `destination_digest`. Observations keep `raw_hash`, `payload_hash` and `payer_ref`. The redactor is the second line, for logs.
+
+**Limits:**
+
+- **Recognition is by pattern.** It does not recognise names, postal addresses, or phone numbers written without the international prefix.
+- **Free text is caller input.** A free-text reason or reference that holds personal data in another form passes through. The kernel limits such fields only by length.
+- **Test reports are briefly unredacted.** Node writes the JUnit reports itself. Until their step ends they sit unredacted in `.tmp/evidence/` on the local disk.
+- **No production log pipeline is built** (collection, retention, access control). Redaction covers the logs and evidence this repository produces.
+
 ## Holds by inspection, not by test
 
 - **No live execution is possible.** `modules/`, `db/` and `scripts/` contain no network client (no `fetch`, `http`, `https` or similar). There is no provider adapter, no secret and no endpoint.
   - `authorize_send` returns the persisted payload; nothing transmits it.
   - The only socket code is the test-only COMMIT-loss proxy on `127.0.0.1`.
-- **No secret is committed.** Database passwords are generated per run into `.tmp/pg.json` (mode 600, git-ignored). The superuser password file used by `initdb` lives on the RAM disk and is deleted right after use. `.env*` files are ignored.
+- **No secret is committed.** Database passwords are generated per run into `.tmp/pg.json` (mode 600, git-ignored). The superuser password file used by `initdb` lives on the RAM disk and is deleted right after use. `.env*` files are ignored. The repository scan (a unit test) backs this with a check for secret-shaped strings.
 - **The native engine touches only its own RAM disk.** It formats or detaches a disk only if all of these hold:
   - it is a virtual disk image of exactly 1 GiB;
   - it is either blank or carries this run's volume name.
@@ -210,7 +285,13 @@ The second increment added 0008 and left 0001–0007 unchanged.
    - starts a fresh server on `127.0.0.1:55432` with data on a RAM disk;
    - bootstraps and migrates;
    - runs every PostgreSQL test, then the unsafe variants;
-   - writes `.tmp/evidence/summary.json`, `unit.junit.xml` and `postgres.junit.xml`;
+   - writes into `.tmp/evidence/`, redacted:
+     - `summary.json`;
+     - `unit.junit.xml` and `postgres.junit.xml`;
+     - `unsafe-variants.json`;
+     - `verify.log`;
+     - `postgres-server.log`;
+   - scans that evidence for leaks;
    - removes the server and the RAM disk, also on failure.
 4. Without `VR_PG_BIN`, the same command uses Docker (`postgres:18-alpine`, data in tmpfs). That path has not been executed yet.
 5. A model failure prints its seed and steps; `VR_MODEL_SEED=<n>` replays it.
@@ -242,8 +323,9 @@ The second increment added 0008 and left 0001–0007 unchanged.
   - read models or an API view surfacing `has_financial_exception`;
   - approved reconstruction of an order missing from a backup (P0 freezes the perimeter and stops);
   - restore beyond the bounded exercise: physical backups, point-in-time recovery, lost receipt history, key loss, missing configuration.
+- **Redaction beyond its patterns.** See "Redaction of logs and evidence" › Limits.
 - **Not built:**
-  - log or evidence redaction tooling;
+  - a production log and evidence pipeline;
   - CI;
   - an outbox publisher;
   - a fake provider (tests inject observations through `record_observation`);

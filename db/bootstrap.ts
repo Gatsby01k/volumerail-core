@@ -8,6 +8,7 @@
 // `public` schema is dropped so nothing can be created outside the kernel schemas.
 
 import pg from 'pg';
+import { scramVerifier } from './scram.ts';
 
 export const PURPOSES = ['api', 'gateway', 'evidence', 'reconciliation', 'operations', 'finance', 'provisioning'] as const;
 export type Purpose = (typeof PURPOSES)[number];
@@ -71,7 +72,7 @@ export async function bootstrap(t: BootstrapTarget): Promise<void> {
   try {
     await server.query(`
       CREATE ROLE vr_owner NOLOGIN;
-      CREATE ROLE vr_migrator LOGIN NOINHERIT PASSWORD '${t.migratorPassword}';
+      CREATE ROLE vr_migrator LOGIN NOINHERIT PASSWORD '${scramVerifier(t.migratorPassword)}';
       GRANT vr_owner TO vr_migrator WITH INHERIT FALSE, SET TRUE;
       ${groups.map((g) => `CREATE ROLE ${g} NOLOGIN;`).join('\n')}
     `);

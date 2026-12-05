@@ -4,7 +4,7 @@ The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Fo
 
 It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client and native acceptance tests.
 
-> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 4 unit tests, migrations 0001–0008, all 65 PostgreSQL acceptance tests and 18 deliberately unsafe kernel variants (17 killed by the tests, 1 held by a second control, each as expected). The findings of both runs are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0008, all 68 PostgreSQL acceptance tests and 18 deliberately unsafe kernel variants (17 killed by the tests, 1 held by a second control, each as expected). Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
 > P0 acceptance per the foundation is still **not passed**: it also requires an independent review of the journal and ownership fixtures and traceability to INV01–INV30. The kernel cannot move real money: there is no provider adapter, no network client, no secret and no live endpoint.
 
@@ -21,12 +21,14 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0007_security.sql` | Forced RLS and least-privilege grants. Catalog checks fail the migration if the security model is violated. |
 | `db/migrations/0008_recovery.sql` | Restore from backup: recovery epoch, dispatch-receipt reconstruction under original identities, a fence on restored holds, and a counted receipt inventory before resume. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
+| `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
+| `modules/redaction/redact.ts` | Redaction of logs and evidence: known secrets, secret-shaped strings, personal data and local paths become markers. Also the repository scan. |
 | `contracts/` | Chart of accounts, journal kinds J01–J17 (+R05, X01), state machines and error codes, as reviewed JSON. |
-| `tests/unit/` | Money parsing and statement building. |
-| `tests/postgres/` | Acceptance tests against a real PostgreSQL, plus a COMMIT-loss TCP proxy, a seeded model test and a restore-from-backup exercise on scratch database copies. |
+| `tests/unit/` | Money parsing, statement building, redaction with a scan of the repository, and SCRAM verifiers against RFC 7677. |
+| `tests/postgres/` | Acceptance tests against a real PostgreSQL, plus a COMMIT-loss TCP proxy, a seeded model test, a restore-from-backup exercise on scratch database copies, and the database side of redaction. |
 | `tests/unsafe/variants.ts` | Deliberately unsafe kernel variants and the tests that must notice them. |
-| `scripts/db.ts`, `scripts/state.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk), its state file, and full verification with an evidence summary. |
+| `scripts/db.ts`, `scripts/state.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk), its state file, and full verification with redacted, scanned evidence. |
 | `scripts/unsafe-variants.ts` | Runs each unsafe variant in a disposable copy of the database and retains the counterexamples. |
 | `docs/` | Evidence, traceability and the unsafe-variant counterexamples. |
 
@@ -47,11 +49,28 @@ npm run test:unit
 - every PostgreSQL test;
 - every unsafe variant, after the tests have passed.
 
-It writes `.tmp/evidence/summary.json` with JUnit files and removes the database at the end, also on failure. Either engine:
+It removes the database at the end, also on failure. It keeps the evidence of the run in `.tmp/evidence/`:
+
+- `summary.json`;
+- the JUnit reports;
+- `unsafe-variants.json`;
+- the console log (`verify.log`) and the server's log (`postgres-server.log`).
+
+Everything shown or kept is redacted first:
+
+- this run's passwords;
+- secret-shaped strings;
+- personal data;
+- local paths.
+
+A random canary is planted in both logs and both reports. The run fails unless each of them shows the canary redacted and no evidence file holds anything redaction would still change.
+
+Either engine:
 
 - listens only on `127.0.0.1:55432`;
 - keeps its data in memory;
-- uses generated passwords stored in `.tmp/pg.json` (git-ignored, mode 600).
+- uses generated passwords stored in `.tmp/pg.json` (git-ignored, mode 600);
+- never puts a password on a command line or in SQL. Roles get SCRAM verifiers.
 
 **Local binaries (macOS), used for the recorded evidence.** Set `VR_PG_BIN` to a directory with PostgreSQL 18 `initdb`, `pg_ctl` and `postgres`.
 
@@ -156,5 +175,6 @@ Commands run in READ COMMITTED with explicit locks.
 - Read models with per-account visibility filtering.
 - Approved reconstruction of an order or configuration missing from a backup; lost receipt history; key loss; infrastructure backup and restore. The restore exercise copies a database inside one server, and its receipts are test inputs, not an independent store.
 - Production key management.
+- A production log and evidence pipeline (collection, retention, access control). Redaction covers the logs and evidence this repository produces.
 
 The foundation's INV01–INV30 and F-scenario registers (`data/registers.json`) were not available, so traceability cites specification sections instead.

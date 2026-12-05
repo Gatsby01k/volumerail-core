@@ -15,6 +15,7 @@ import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { databaseAccessSql, purposeGroup, type Purpose } from '../../db/bootstrap.ts';
+import { scramVerifier } from '../../db/scram.ts';
 import { Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
 
@@ -51,15 +52,18 @@ export const readJson = <T>(rel: string): T => JSON.parse(readFileSync(resolve(R
 export interface Login {
   name: string;
   password: string;
+  /** What the server received instead of the password (db/scram.ts). */
+  verifier: string;
 }
 
 /** A fresh LOGIN role in one purpose group (what an identity provider would create). */
 export async function createLogin(purpose: Purpose | null, attributes = ''): Promise<Login> {
   const name = `t_${purpose ?? 'none'}_${uid()}`;
   const password = uid(16);
+  const verifier = scramVerifier(password);
   const inRole = purpose ? ` IN ROLE ${purposeGroup(purpose)}` : '';
-  await server.query(`CREATE ROLE ${name} LOGIN ${attributes} PASSWORD '${password}'${inRole}`);
-  return { name, password };
+  await server.query(`CREATE ROLE ${name} LOGIN ${attributes} PASSWORD '${verifier}'${inRole}`);
+  return { name, password, verifier };
 }
 
 export function kernelFor(login: Login, options: KernelOptions = {}, poolMax = 10, port = state.port,

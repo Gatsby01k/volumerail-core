@@ -24,6 +24,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { databaseAccessSql } from '../db/bootstrap.ts';
+import { Redactor } from '../modules/redaction/redact.ts';
 import { VARIANTS, type Edit, type Probe, type UnsafeVariant } from '../tests/unsafe/variants.ts';
 import { readState, type DbState } from './db.ts';
 
@@ -229,10 +230,15 @@ export function renderDoc(report: UnsafeReport, generatedAt: string): string {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const report = await runUnsafeVariants(readState());
+  // Run standalone, this script redacts its own output (under verify, verify does).
+  const state = readState();
+  const redactor = new Redactor({ root: ROOT, secrets: [state.superPassword, state.migratorPassword] });
+  const report = await runUnsafeVariants(state, (line) => console.log(redactor.redact(line)));
   mkdirSync(EVIDENCE, { recursive: true });
-  writeFileSync(resolve(EVIDENCE, 'unsafe-variants.json'), JSON.stringify(report, null, 2) + '\n');
-  if (process.argv.includes('--write-doc')) writeFileSync(DOC, renderDoc(report, new Date().toISOString().slice(0, 10)));
+  writeFileSync(resolve(EVIDENCE, 'unsafe-variants.json'), redactor.redact(JSON.stringify(report, null, 2) + '\n'));
+  if (process.argv.includes('--write-doc')) {
+    writeFileSync(DOC, redactor.redact(renderDoc(report, new Date().toISOString().slice(0, 10))));
+  }
   console.log(report.passed ? 'unsafe variants: all as expected' : 'unsafe variants: NOT as expected');
   process.exit(report.passed ? 0 : 1);
 }

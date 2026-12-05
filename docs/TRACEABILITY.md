@@ -22,7 +22,7 @@ This document traces two parts of *VolumeRail Master Foundation v1.2.0*:
 | **GAP** | Not done |
 | **INSPECTION** | Holds by reading the code; there is no test |
 
-Tests are cited as `file › test name`. All 65 PostgreSQL tests and the 4 unit tests passed on 2026-12-05 (PostgreSQL 18.7), and all 18 unsafe variants behaved as expected ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
+Tests are cited as `file › test name`. All 68 PostgreSQL tests and the 14 unit tests passed on 2026-12-05 (PostgreSQL 18.7), and all 18 unsafe variants behaved as expected ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
 
 ## P0 table
 
@@ -32,7 +32,7 @@ Tests are cited as `file › test name`. All 65 PostgreSQL tests and the 4 unit 
 |---|---|---|---|
 | Financial kernel; atomic reservation and recognition | `vr.post_journal` (0002). The `accept_*` commands write order, reservation, instruction and J05 in one transaction. The `recognize_*` commands are in 0003. | `ledger`, `payout`, `concurrency` | PASS |
 | Immutable instruction and state contracts | `vr.execution_instruction` is guarded. Lifecycles follow `vr.state_transition`, with the same machines in `contracts/state-machines.json`. | `contracts › transitions outside the machines are refused on real rows` | PASS |
-| Against real local PostgreSQL | `scripts/db.ts` and `scripts/verify.ts` start a disposable PostgreSQL 18 on 127.0.0.1 with data in memory: local binaries on a RAM disk, or a Docker container in tmpfs | all 65 PostgreSQL tests | **PASS** on 18.7 with local binaries; the Docker engine has not been run |
+| Against real local PostgreSQL | `scripts/db.ts` and `scripts/verify.ts` start a disposable PostgreSQL 18 on 127.0.0.1 with data in memory: local binaries on a RAM disk, or a Docker container in tmpfs | all 68 PostgreSQL tests | **PASS** on 18.7 with local binaries; the Docker engine has not been run |
 | Separate abstract model | TypeScript model in `tests/postgres/model.test.ts`, independent of the SQL | `model › … match the abstract model step by step` | PASS |
 
 ### Dependencies
@@ -124,15 +124,15 @@ All of these passed on 2026-12-05.
 | Requirement | Implementation | Tests | Status |
 |---|---|---|---|
 | Non-owner, no-BYPASSRLS runtime | `vr.bind_login_checked` refuses privileged or multi-purpose logins and object owners. Checked in 0007. | `roles › runtime logins are ordinary …`; `roles › provisioning binds only ordinary logins with one purpose`; `migrations › the migrator cannot act as the owner …` | PASS |
-| No provider secrets | None in the repo; `.env*` is ignored; database passwords are generated per run | — | INSPECTION |
+| No provider secrets | None in the repo; `.env*` is ignored; database passwords are generated per run. A scan of every tracked and new file finds no secret-shaped string and no home-directory path. | `redact › the repository holds no secret-shaped string and no home-directory path` | PASS for the scan; no adapter by INSPECTION |
 | Distinct maker/checker persons, not two logins of one person | `approve_invoice_reversal` compares `person_id` (VR428) | `corporate › a reversal needs a second person, the exact digest, and consumes the approval once` | PASS |
-| Redacted logs and evidence | — | — | **GAP** |
+| Redacted logs and evidence | `modules/redaction/redact.ts` turns known secrets, secret-shaped strings, personal data and local paths into markers. `verify` redacts the console log, both JUnit reports, the server log and `unsafe-variants.json` before showing or keeping them. A per-run canary planted in four of them must come out redacted, and the run fails if any evidence file holds anything redaction would still change. Roles get SCRAM verifiers, so passwords never reach the server; the server logs no statement parameters, in UTC. The kernel itself stores digests of destinations and payloads, not raw values (0003). | `redact` ×8 and `scram` ×2 (unit); `redaction` ×3; the leak scan of each `verify` run | **PASS** within the limits in EVIDENCE.md › Redaction |
 
 ### Acceptance
 
 | Criterion | Status |
 |---|---|
-| All real DB, concurrency and role tests pass | **PASS**: 63/63 in five consecutive runs after the first fixes; 65/65 with the restore exercise |
+| All real DB, concurrency and role tests pass | **PASS**: 63/63 in five consecutive runs after the first fixes; 65/65 with the restore exercise; 68/68 with redaction |
 | Journal and ownership fixtures independently reviewed | **GAP** |
 | No unresolved critical kernel defect | None known. The first run found six kernel defects and one test defect. The second increment found a kernel gap with a safety consequence (restored holds could be released) and three test or tooling defects. All are fixed and covered by passing tests (EVIDENCE.md › Defects found and fixed). Unknown defects may remain: the tests share the kernel's author, and nothing has been independently reviewed. |
 | Retained failing unsafe-model counterexample | **PASS** for this kernel: [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). 18 deliberately unsafe variants run in disposable copies; 17 are killed with retained counterexamples, 1 is held by a named second control, each as expected. Every probe passed on an unmodified copy first. `verify` runs them. The foundation's own TLA+/TLC unsafe models were not available: U03, U04 and U11 reproduce their unsafe release and overspend behaviour on the SQL kernel, and the abstract model catches U04 and U11. |
@@ -143,9 +143,9 @@ All of these passed on 2026-12-05.
 | Item | Status |
 |---|---|
 | Versioned contracts and migrations | PASS. `contracts/` is version `p0-2026-12-03`. Migrations 0001–0008 are forward-only with pinned checksums. |
-| Reproducible test environment | PASS with local binaries: `VR_PG_BIN=… npm run verify` builds everything from scratch and removes it, and the npm package integrity is recorded in EVIDENCE.md. PARTIAL overall: the Docker image is pinned by tag, not digest, and has not been run. |
+| Reproducible test environment | PASS with local binaries: `VR_PG_BIN=… npm run verify` builds everything from scratch and removes it. EVIDENCE.md records the npm package integrity, and `summary.json` records the SHA-256 of the `postgres` binary that ran. PARTIAL overall: the Docker image is pinned by tag, not digest, and has not been run. |
 | Evidence report | PASS: [EVIDENCE.md](EVIDENCE.md) records the run, the defects and the checksums. The JUnit files in `.tmp/evidence/` are not committed. |
-| Closed implementation findings | PASS: all findings are closed (D1–D7 from the first run, D8–D11 from the second increment, in EVIDENCE.md) |
+| Closed implementation findings | PASS: all findings are closed (D1–D7 from the first run, D8–D11 from the second increment, D12–D14 from the third, in EVIDENCE.md) |
 | Traceability | PARTIAL: this document, without INV or F numbers |
 | Runtime incapable of live execution | INSPECTION: no adapter, no network client, no secret |
 
@@ -154,7 +154,7 @@ All of these passed on 2026-12-05.
 | Item | Status |
 |---|---|
 | Rebuild disposable local DB | PASS: `verify.ts` creates and always removes the server. Observed with local binaries: the server stops and its RAM disk is detached. The Docker path removes the container. |
-| Retain failing traces | PASS: JUnit output goes to `.tmp/evidence/`. A model failure prints its seed and steps, also for an assertion failure; `VR_MODEL_SEED` replays it. The unsafe variants' counterexamples are committed in [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). |
+| Retain failing traces | PASS: `.tmp/evidence/` keeps the JUnit reports, the console log and the server log of each run, redacted. A model failure prints its seed and steps, also for an assertion failure; `VR_MODEL_SEED` replays it. The unsafe variants' counterexamples are committed in [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). |
 | No production history-delete rollback | PASS: migrations are forward-only, and drift stops the run (`migrations › an edited or missing applied migration stops the run before any change`) |
 | Restore from a backup (beyond the table; runbook RB05) | PASS, bounded: `recovery` ×2 restore a copy of a database that dispatched after the snapshot. Nothing restored is released or sent before the receipt inventory completes. See "Missing-order recovery" below for what is not covered. |
 

@@ -1,34 +1,88 @@
 // Full local verification:
 //   1. typecheck  2. unit tests  3. fresh PostgreSQL 18 (127.0.0.1, data in memory) + bootstrap
 //   + migrations  4. PostgreSQL acceptance tests  5. unsafe variants (scripts/unsafe-variants.ts)
-//   6. evidence in .tmp/evidence/  7. remove the database
+//   6. evidence in .tmp/evidence/, redacted and scanned  7. remove the database
 //
 //   node scripts/verify.ts            everything, database removed at the end (also on failure)
 //   node scripts/verify.ts --reuse    run tests against the database started by `npm run db:up`
 //   node scripts/verify.ts --keep     keep the fresh database afterwards (remove with `npm run db:down`)
 //
 // The engine is Docker unless VR_PG_BIN names local PostgreSQL 18 binaries (see scripts/db.ts).
+//
+// Logs and evidence are redacted (modules/redaction/redact.ts) before they are shown or kept:
+// this run's passwords, secret-shaped strings, personal data and local paths. A random canary
+// is planted in the console log, both test reports and the server log. The run fails unless
+// each of them shows the canary redacted, and no evidence file holds a secret or anything that
+// redaction would still change.
 
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { format } from 'node:util';
 import { loadMigrations } from '../db/migrate.ts';
-import { down, readState, serverRunning, up, type DbState } from './db.ts';
+import { marker, Redactor, type Finding } from '../modules/redaction/redact.ts';
+import { down, readState, serverLog, serverRunning, up, type DbState } from './db.ts';
 import { runUnsafeVariants } from './unsafe-variants.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const EVIDENCE = resolve(ROOT, '.tmp/evidence');
+const DOC = resolve(ROOT, 'docs/UNSAFE-VARIANTS.md');
 const args = new Set(process.argv.slice(2));
 const reuse = args.has('--reuse');
 const keep = args.has('--keep') || reuse;
 
-function step(name: string, cmd: string, argv: string[], env: NodeJS.ProcessEnv = process.env): number {
+// Everything shown or kept passes through the redactor first.
+const redactor = new Redactor({ root: ROOT });
+const canary = `vr-canary-${randomBytes(12).toString('hex')}`;
+redactor.addSecret(canary, 'canary');
+const CANARY_SINKS = ['verify.log', 'unit.junit.xml', 'postgres.junit.xml', 'postgres-server.log'];
+const transcript: string[] = [];
+
+function emit(stream: NodeJS.WriteStream, text: string): void {
+  const clean = redactor.redact(text);
+  transcript.push(clean);
+  stream.write(`${clean}\n`);
+}
+console.log = (...a: unknown[]) => emit(process.stdout, format(...a));
+console.info = console.log;
+console.warn = (...a: unknown[]) => emit(process.stderr, format(...a));
+console.error = console.warn;
+
+/** Run a child process; its output is redacted line by line before it is shown and kept. */
+function step(name: string, cmd: string, argv: string[]): Promise<number> {
   console.log(`\n=== ${name} ===`);
   const started = Date.now();
-  const r = spawnSync(cmd, argv, { cwd: ROOT, stdio: 'inherit', env });
-  console.log(`=== ${name}: ${r.status === 0 ? 'ok' : `FAILED (exit ${r.status ?? r.signal})`} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
-  return r.status ?? 1;
+  return new Promise((done) => {
+    const child = spawn(cmd, argv, {
+      cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VR_REDACTION_CANARY: canary },
+    });
+    const pump = (from: NodeJS.ReadableStream, to: NodeJS.WriteStream): void => {
+      let rest = '';
+      from.setEncoding('utf8');
+      from.on('data', (chunk: string) => {
+        rest += chunk;
+        const lines = rest.split('\n');
+        rest = lines.pop()!;
+        for (const line of lines) emit(to, line);
+      });
+      from.on('end', () => {
+        if (rest) emit(to, rest);
+      });
+    };
+    pump(child.stdout, process.stdout);
+    pump(child.stderr, process.stderr);
+    let settled = false;
+    const finish = (code: number | null, why: string): void => {
+      if (settled) return;
+      settled = true;
+      console.log(`=== ${name}: ${code === 0 ? 'ok' : `FAILED (${why})`} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+      done(code ?? 1);
+    };
+    child.on('error', (err) => finish(1, err.message));
+    child.on('close', (code, signal) => finish(code, `exit ${code ?? signal}`));
+  });
 }
 
 function junitCounts(file: string): { tests: number; failures: number; skipped: number } {
@@ -41,14 +95,63 @@ function junitCounts(file: string): { tests: number; failures: number; skipped: 
   return { tests: cases, failures, skipped };
 }
 
+/** Reports are written by the test runner; they are redacted as soon as the step ends. */
+function redactFile(file: string): void {
+  if (existsSync(file)) writeFileSync(file, redactor.redact(readFileSync(file, 'utf8')));
+}
+
+function writeEvidence(name: string, text: string): void {
+  writeFileSync(resolve(EVIDENCE, name), redactor.redact(text));
+}
+
+function sha256(file: string): string {
+  return createHash('sha256').update(readFileSync(file)).digest('hex');
+}
+
+interface Scan {
+  files: string[];
+  findings: Finding[];
+  canaryMissing: string[];
+}
+
+/**
+ * Secrets, and anything redaction would still change, in the given files; and the redacted canary
+ * in each of the given sinks, which must exist.
+ */
+function scan(files: string[], sinks: string[]): Scan {
+  const result: Scan = { files: [], findings: [], canaryMissing: [] };
+  for (const file of files) {
+    if (!existsSync(file)) continue;
+    const name = relative(ROOT, file);
+    const text = readFileSync(file, 'utf8');
+    result.files.push(name);
+    result.findings.push(...redactor.findings(text, name));
+  }
+  for (const sink of sinks) {
+    const file = resolve(EVIDENCE, sink);
+    if (!existsSync(file) || !readFileSync(file, 'utf8').includes(marker('canary'))) result.canaryMissing.push(sink);
+  }
+  return result;
+}
+
+function report(s: Scan): string[] {
+  return [
+    ...s.findings.map((f) => `unredacted ${f.kind} in ${f.file}:${f.line}`),
+    ...s.canaryMissing.map((f) => `the redaction canary never reached ${f}`),
+  ];
+}
+
+rmSync(EVIDENCE, { recursive: true, force: true }); // evidence of this run only
 mkdirSync(EVIDENCE, { recursive: true });
+console.log(`redaction canary for this run: ${canary}`);
 const results: Record<string, unknown> = {};
 let failed = false;
 
-failed ||= step('typecheck', resolve(ROOT, 'node_modules/.bin/tsc'), ['--noEmit', '-p', '.']) !== 0;
+failed ||= (await step('typecheck', resolve(ROOT, 'node_modules/.bin/tsc'), ['--noEmit', '-p', '.'])) !== 0;
 const unitJunit = resolve(EVIDENCE, 'unit.junit.xml');
-failed ||= step('unit tests', process.execPath, ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout',
-  '--test-reporter=junit', `--test-reporter-destination=${unitJunit}`, 'tests/unit/**/*.test.ts']) !== 0;
+failed ||= (await step('unit tests', process.execPath, ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout',
+  '--test-reporter=junit', `--test-reporter-destination=${unitJunit}`, 'tests/unit/**/*.test.ts'])) !== 0;
+redactFile(unitJunit);
 results.unit = junitCounts(unitJunit);
 
 let state: DbState | undefined;
@@ -60,11 +163,14 @@ try {
     console.log('\n=== database: fresh server ===');
     state = await up();
   }
+  redactor.addSecret(state.superPassword);
+  redactor.addSecret(state.migratorPassword);
   const pgJunit = resolve(EVIDENCE, 'postgres.junit.xml');
   const started = Date.now();
-  failed ||= step('postgres acceptance tests', process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=180000',
+  failed ||= (await step('postgres acceptance tests', process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=180000',
     '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=junit',
-    `--test-reporter-destination=${pgJunit}`, 'tests/postgres/*.test.ts']) !== 0;
+    `--test-reporter-destination=${pgJunit}`, 'tests/postgres/*.test.ts'])) !== 0;
+  redactFile(pgJunit);
   results.postgres = { ...junitCounts(pgJunit), seconds: Math.round((Date.now() - started) / 1000) };
 
   if (failed) {
@@ -73,7 +179,7 @@ try {
     console.log('\n=== unsafe variants ===');
     const startedUnsafe = Date.now();
     const unsafe = await runUnsafeVariants(state);
-    writeFileSync(resolve(EVIDENCE, 'unsafe-variants.json'), JSON.stringify(unsafe, null, 2) + '\n');
+    writeEvidence('unsafe-variants.json', JSON.stringify(unsafe, null, 2) + '\n');
     const seconds = Math.round((Date.now() - startedUnsafe) / 1000);
     results.unsafe = {
       variants: unsafe.variants.length,
@@ -89,9 +195,20 @@ try {
   failed = true;
   console.error(err);
 } finally {
+  const log = state ? serverLog(state) : undefined;
+  if (log !== undefined) writeEvidence('postgres-server.log', log);
   if (!keep) down();
 }
 
+// The scan covers every evidence file and the committed counterexamples. The console log is
+// written last, so it is checked after it is complete.
+const kept = readdirSync(EVIDENCE).map((f) => resolve(EVIDENCE, f));
+const first = scan([...kept, DOC], CANARY_SINKS.filter((s) => s !== 'verify.log'));
+const problems = report(first);
+if (problems.length) {
+  failed = true;
+  for (const p of problems) console.error(p);
+}
 const summary = {
   generated_at: new Date().toISOString(),
   result: failed ? 'FAILED' : 'PASSED',
@@ -99,7 +216,8 @@ const summary = {
   postgres: state
     ? {
         engine: state.engine ?? 'docker',
-        source: state.engine === 'native' ? state.binDir : state.image,
+        source: state.engine === 'native' ? 'local binaries (VR_PG_BIN)' : state.image,
+        binary_sha256: state.engine === 'native' && state.binDir ? sha256(join(state.binDir, 'postgres')) : undefined,
         server_version: state.serverVersion,
         bound_to: `${state.host}:${state.port}`,
         data: state.engine === 'native' ? 'RAM disk' : 'tmpfs',
@@ -108,8 +226,23 @@ const summary = {
   database_removed: !keep,
   migrations: loadMigrations().map((m) => ({ version: m.version, name: m.name, sha256: m.checksum })),
   tests: results,
+  redaction: {
+    files_scanned: [...first.files, 'verify.log', 'summary.json'].length,
+    findings: first.findings.length,
+    canary_redacted_in: CANARY_SINKS,
+  },
   note: 'Offline P0 kernel evidence. No provider, network rail or real money is involved.',
 };
-writeFileSync(resolve(EVIDENCE, 'summary.json'), JSON.stringify(summary, null, 2) + '\n');
-console.log(`\n${JSON.stringify(summary.tests)}\nverification ${summary.result}; evidence in .tmp/evidence/`);
-process.exit(failed ? 1 : 0);
+writeEvidence('summary.json', JSON.stringify(summary, null, 2) + '\n');
+console.log(`\n${JSON.stringify(summary.tests)}\nredaction: ${summary.redaction.files_scanned} files scanned, `
+  + `${summary.redaction.findings} findings\nverification ${summary.result}; evidence in .tmp/evidence/`);
+writeFileSync(resolve(EVIDENCE, 'verify.log'), transcript.join('\n') + '\n');
+
+const last = report(scan([resolve(EVIDENCE, 'verify.log'), resolve(EVIDENCE, 'summary.json')], ['verify.log']));
+if (last.length) {
+  failed = true;
+  writeEvidence('summary.json', JSON.stringify({ ...summary, result: 'FAILED', late_findings: last }, null, 2) + '\n');
+  for (const p of last) process.stderr.write(`${p}\nverification FAILED\n`);
+}
+// Exit once everything written to stdout has been flushed.
+process.stdout.write('', () => process.exit(failed ? 1 : 0));

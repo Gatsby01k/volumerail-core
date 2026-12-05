@@ -196,7 +196,10 @@ export async function merchantWorld(opts: { asset?: string; poolMax?: number; op
   await prov.call('prov_grant_party_role', [merchantParty, 'MERCHANT', asset, jurisdiction, `merchant-agreement-${s}`, null, null]);
   await prov.call('prov_grant_party_role', [processorParty, 'FUND_HOLDER', asset, jurisdiction, `processor-agreement-${s}`, null, null]);
   const tenant = await prov.call<string>('prov_create_tenant', ['MERCHANT', `merchant-${s}`, merchantParty]);
-  const perimeter = await prov.call<string>('prov_create_perimeter', [tenant, processorParty, `wallet-${s}`, asset]);
+  // The perimeter is the merchant's direct enforceable claim at the processor (0014), the only
+  // backing P0 accepts; the evidence stands for the processor's answer on funds (RFI02).
+  const perimeter = await prov.call<string>('prov_create_perimeter',
+    [tenant, processorParty, `wallet-${s}`, asset, 'ENFORCEABLE_CLAIM', `funds-answer-${s}`]);
   const book = await prov.call<string>('prov_create_servicing_book', [tenant, recordingEntity, perimeter]);
   return { tenant, merchantParty, processorParty, recordingEntity, perimeter, book, asset,
            ...(await worldLogins(tenant, database, opts.options, opts.poolMax)) };

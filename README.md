@@ -25,12 +25,13 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0011_settlement_destinations.sql` | Settlement destinations: each servicing book's bank destinations as append-only versions, approved by two people under the shared approval envelope and revocable at once by one operations person. A settlement names the version in force and its obligation records it. |
 | `db/migrations/0012_staff_identity_visibility.sql` | Staff identities stay private: merchant-facing logins read their tenant's rows without the logins and persons recorded in them (who proposed or approved, who recorded a destination version, a journal, an observation, a send authorization, a recovery receipt or a beneficiary version). Staff and service logins keep whole rows. |
 | `db/migrations/0013_two_person_resume.sql` | Two-person resume and unfreeze: an operations person proposes to resume a paused tenant or to unfreeze a frozen perimeter, and a different person in finance approves the exact proposal while its control version and exposure still hold and no recovery is open. A deficit, or a gap that a recovery found, keeps a perimeter frozen. Each lift is recorded, and the provisioning resume fixture is gone. |
+| `db/migrations/0014_count_cash_once.sql` | Count cash once: a funding perimeter says what its processor account reference identifies, and only the merchant's direct enforceable claim at the processor is accepted; shared-pool and custody backing stay disabled. One external account is one perimeter per fund holder and asset, however its reference is written. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
 | `modules/redaction/redact.ts` | Redaction of logs and evidence: known secrets, secret-shaped strings, personal data and local paths become markers. Also the repository scan. |
 | `contracts/` | Chart of accounts, journal kinds J01–J17 (+R05, X01), state machines and error codes, as reviewed JSON. |
-| `tests/unit/` | Money parsing, statement building, redaction with a scan of the repository, and SCRAM verifiers against RFC 7677. |
+| `tests/unit/` | Money parsing, statement building, redaction with a scan of the repository, SCRAM verifiers against RFC 7677, and an abstract model of a funding pool shared by several merchants (the SQL profile stays disabled). |
 | `tests/postgres/` | Acceptance tests against a real PostgreSQL, plus a COMMIT-loss TCP proxy, a seeded model test, a restore-from-backup exercise on scratch database copies, and the database side of redaction. |
 | `tests/unsafe/variants.ts` | Deliberately unsafe kernel variants and the tests that must notice them. |
 | `scripts/db.ts`, `scripts/state.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk), its state file, and full verification with redacted, scanned evidence. |
@@ -150,7 +151,7 @@ npm run db:down
 8. party rows FOR SHARE in ascending id (the execution gate, 0009)
 9. balance rows in ascending id
 
-Commands run in READ COMMITTED with explicit locks. A role change takes its party FOR NO KEY UPDATE and holds no other lock. An approval takes its book before its proposal row. A change of a book's settlement destination takes the book FOR UPDATE, so it waits for the settlements in flight (0011). A resume or unfreeze approval takes the epoch FOR SHARE first, then the tenant FOR UPDATE or the book, then its proposal row (0013).
+Commands run in READ COMMITTED with explicit locks. A role change takes its party FOR NO KEY UPDATE and holds no other lock. An approval takes its book before its proposal row. A change of a book's settlement destination takes the book FOR UPDATE, so it waits for the settlements in flight (0011). A resume or unfreeze approval takes the epoch FOR SHARE first, then the tenant FOR UPDATE or the book, then its proposal row (0013). The foundation puts funding pools between the tenant and the books; a P0 perimeter has one book, so the book lock serializes it.
 
 **Payments (one attempt per order in P0).**
 - `accept_payout` / `accept_refund` reserve principal plus fee cap (J05) and persist an immutable instruction with its provider execution id and payload digest.
@@ -214,12 +215,19 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - Two freezes are not lifted by an approval (VR423): a deficit, which needs a loss allocation, and a gap that a recovery found, which needs an approved reconstruction. P0 implements neither.
 - Each lift is recorded in `vr.control_change` with the reason it lifted and the epoch, and the consumed approval points to it. The merchant sees the lift and its proposal, not who proposed or approved.
 
+**Count cash once (0014).** One external account backs one book, and a reservation needs both the claim and the backing.
+- A funding perimeter records what its processor account reference identifies (`backing_kind`: `ENFORCEABLE_CLAIM`, `VIRTUAL_ALLOCATION` or `PHYSICAL_CASH`) and the evidence for it. Only `ENFORCEABLE_CLAIM`, the merchant's direct claim at the processor, is accepted, by the command and by a table constraint. A virtual allocation of a pooled account and cash belong to the shared-pool and custody profiles, which stay disabled.
+- The account key is the reference's letters and digits in upper case. It is unique per fund holder and asset across all tenants, so `wallet-7` and `WALLET 7` cannot be two perimeters. A perimeter has one servicing book.
+- A reservation (J05) debits the merchant's available entitlement (M200) and credits the available processor claim (P100), both with a floor, so it is limited by the entitlement and by the accessible backing together. A debit nobody can attribute lowers P100 and leaves M200: the merchant is still owed that amount, but it cannot be reserved.
+- `tests/unit/pool-model.test.ts` models a pool shared by several merchants, with the foundation's example of two claims of 70 on a pool of 140 with 40 restricted. Per-merchant checks against a copied backing break it.
+
 **Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role or settlement destination not in force, a resume or unfreeze during a recovery, or a deficit or recovery gap, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
 
 ## Not in P0
 
 - Provider adapters, network, secrets, public API and UI.
 - Multi-attempt execution (generation is fixed at 1).
+- Funding pools shared by several merchants and an entity-wide custody book. The foundation keeps both as future profiles that need their own acceptance. P0 refuses a virtual allocation or cash as a funding perimeter (0014), and the pooled rule exists only as an abstract model.
 - FX, multi-asset books and partial collection release.
 - Lifting a freeze over a deficit (needs a loss allocation) or over a gap that a recovery found (needs an approved reconstruction). Approval for pausing or freezing, resuming every tenant after a recovery in one decision, and delivery of control alerts (the outbox records them).
 - Read models and a merchant read API. Visibility exists in the database: a merchant API login sees only its own accounts (0009) and no login or person recorded in its rows (0012).

@@ -95,14 +95,15 @@ describe('registry', () => {
     const processor = await prov.call<string>('prov_create_party', ['PROCESSOR', `Processor ${s}`, null]);
     const entity = await prov.call<string>('prov_create_legal_entity', [`VolumeRail Test ${s}`, 'GH']);
     const tenant = await prov.call<string>('prov_create_tenant', ['MERCHANT', `merchant-${s}`, merchant]);
+    const perimeterArgs = [tenant, processor, `wallet-${s}`, 'FIAT:GHS', 'ENFORCEABLE_CLAIM', `funds-answer-${s}`];
 
-    await rejectsWith(prov.call('prov_create_perimeter', [tenant, processor, `wallet-${s}`, 'FIAT:GHS']), 'VR422',
+    await rejectsWith(prov.call('prov_create_perimeter', perimeterArgs), 'VR422',
       /no FUND_HOLDER role in force for FIAT:GHS/);
     await prov.call('prov_grant_party_role', [processor, 'FUND_HOLDER', 'FIAT:PEN', 'PE', `pa-${s}`, null, null]);
-    await rejectsWith(prov.call('prov_create_perimeter', [tenant, processor, `wallet-${s}`, 'FIAT:GHS']), 'VR422',
+    await rejectsWith(prov.call('prov_create_perimeter', perimeterArgs), 'VR422',
       /no FUND_HOLDER role in force for FIAT:GHS/);
     await prov.call('prov_grant_party_role', [processor, 'FUND_HOLDER', 'FIAT:GHS', 'GH', `pa-${s}`, null, null]);
-    const perimeter = await prov.call<string>('prov_create_perimeter', [tenant, processor, `wallet-${s}`, 'FIAT:GHS']);
+    const perimeter = await prov.call<string>('prov_create_perimeter', perimeterArgs);
 
     await rejectsWith(prov.call('prov_create_servicing_book', [tenant, entity, perimeter]), 'VR422',
       /no MERCHANT role in force for FIAT:GHS/);

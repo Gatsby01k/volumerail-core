@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 40 killed, 1 held, 41 in total.**
+**Result: every variant behaved as expected — 42 killed, 2 held, 44 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -56,6 +56,9 @@ These variants show that these particular defects are detected. They do not show
 | U39 | A perimeter is unfrozen while the receipt inventory is open | No perimeter is unfrozen before the inventory is complete | KILLED | **KILLED** |
 | U40 | A resume reads the authority epoch without locking it | A resume and a recovery declared at the same time cannot miss each other | KILLED | **KILLED** |
 | U41 | An unfreeze reads the authority epoch without locking it | An unfreeze and a recovery declared at the same time cannot miss each other | KILLED | **KILLED** |
+| U42 | A second perimeter counts the same processor account under a respelled reference | One external account is counted by one funding perimeter | KILLED | **KILLED** |
+| U43 | Provisioning accepts a virtual allocation or cash as a funding perimeter | Only a direct enforceable claim is a perimeter; shared-pool and custody backing stay disabled | HELD | **HELD** |
+| U44 | A reservation checks the merchant's entitlement but not the accessible backing | A reservation is limited by the accessible backing as well as by the entitlement | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -689,4 +692,44 @@ Probe `tests/postgres/resume.test.ts` › a recovery declared at the same time c
 AssertionError [ERR_ASSERTION]: the approvals wait for the recovery being declared
 
 1 !== 0
+```
+
+## U42 — A second perimeter counts the same processor account under a respelled reference
+
+Mirrors the foundation's control: Evolution model: "a deliberately unsafe copied-backing counterexample".
+
+Edits:
+
+- `vr.account_key: SELECT p_ref -- UNSAFE: references are compared as written`
+
+Probe `tests/postgres/backing.test.ts` › one external account is counted once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already counted by a funding perimeter/, but the command succeeded: "<uuid>"
+```
+
+## U43 — Provisioning accepts a virtual allocation or cash as a funding perimeter
+
+Mirrors the foundation's control: System architecture §3: "custody/shared-pool access requires its own accepted profile".
+
+Edits:
+
+- `vr_api.prov_create_perimeter: IF false THEN -- UNSAFE: a virtual allocation or cash is accepted as a perimeter`
+
+Held: the table constraint funding_perimeter_entry_profile still refuses the row, and the command reports it as the same refusal (VR422).
+
+Probe `tests/postgres/backing.test.ts` › a perimeter says what its account reference identifies: **passed**
+
+## U44 — A reservation checks the merchant's entitlement but not the accessible backing
+
+Mirrors the foundation's control: §2: "New allocation checks both the customer's remaining entitlement and the shared accessible funding budget".
+
+Edits:
+
+- `vr.open_accounts: ch.normal_side, CASE WHEN ch.chart_code = 'P100' THEN 'NONE' ELSE ch.floor_policy END, -- UNSAFE: the accessible backing has no floor`
+
+Probe `tests/postgres/backing.test.ts` › a reservation is limited by the accessible backing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR402 /insufficient balance in P100/, but the command succeeded: {"state":"RESERVED","order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
 ```

@@ -72,6 +72,7 @@ const T = {
   destinations: 'tests/postgres/destinations.test.ts',
   identities: 'tests/postgres/identities.test.ts',
   resume: 'tests/postgres/resume.test.ts',
+  backing: 'tests/postgres/backing.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -91,6 +92,10 @@ const UNFREEZE = { file: T.resume, test: 'a frozen perimeter is unfrozen by two 
 const CONTROLS_IN_RECOVERY = { file: T.resume, test: 'while a recovery is open nothing resumes and no perimeter is unfrozen' };
 const STALE_APPROVAL = 'Approval envelope: "Changing any sensitive target invalidates approval"';
 const CONTROL_RACE = { file: T.resume, test: 'a recovery declared at the same time cannot miss each other' };
+const CREATE_PERIMETER = 'vr_api.prov_create_perimeter(uuid,uuid,text,text,text,text)';
+const BACKING_KIND = { file: T.backing, test: 'a perimeter says what its account reference identifies' };
+const COUNT_ONCE = { file: T.backing, test: 'one external account is counted once' };
+const BACKING_CAP = { file: T.backing, test: 'a reservation is limited by the accessible backing' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -636,6 +641,48 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  v_epoch := (SELECT e.current_epoch FROM vr.authority_epoch e); -- UNSAFE: the epoch is read, not locked',
     }],
     probes: [CONTROL_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U42',
+    title: 'A second perimeter counts the same processor account under a respelled reference',
+    property: 'One external account is counted by one funding perimeter',
+    foundation: 'Evolution model: "a deliberately unsafe copied-backing counterexample"',
+    edits: [{
+      kind: 'function', fn: 'vr.account_key(text)',
+      find: `SELECT upper(regexp_replace(p_ref COLLATE "C", '[^A-Za-z0-9]', '', 'g'))`,
+      replace: 'SELECT p_ref -- UNSAFE: references are compared as written',
+    }],
+    probes: [COUNT_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U43',
+    title: 'Provisioning accepts a virtual allocation or cash as a funding perimeter',
+    property: 'Only a direct enforceable claim is a perimeter; shared-pool and custody backing stay disabled',
+    foundation: 'System architecture §3: "custody/shared-pool access requires its own accepted profile"',
+    edits: [{
+      kind: 'function', fn: CREATE_PERIMETER,
+      find: "  IF p_backing_kind <> 'ENFORCEABLE_CLAIM' THEN",
+      replace: '  IF false THEN -- UNSAFE: a virtual allocation or cash is accepted as a perimeter',
+    }],
+    probes: [BACKING_KIND],
+    expect: 'held',
+    heldBy: 'the table constraint funding_perimeter_entry_profile still refuses the row, and the command reports it '
+          + 'as the same refusal (VR422)',
+  },
+  {
+    id: 'U44',
+    title: 'A reservation checks the merchant\'s entitlement but not the accessible backing',
+    property: 'A reservation is limited by the accessible backing as well as by the entitlement',
+    foundation: '§2: "New allocation checks both the customer\'s remaining entitlement and the shared accessible funding budget"',
+    edits: [{
+      kind: 'function', fn: 'vr.open_accounts(uuid,uuid,text,uuid)',
+      find: 'ch.normal_side, ch.floor_policy,',
+      replace: "ch.normal_side, CASE WHEN ch.chart_code = 'P100' THEN 'NONE' ELSE ch.floor_policy END, "
+             + '-- UNSAFE: the accessible backing has no floor',
+    }],
+    probes: [BACKING_CAP],
     expect: 'killed',
   },
 ];

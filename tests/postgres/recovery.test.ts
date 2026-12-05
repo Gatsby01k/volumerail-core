@@ -6,11 +6,12 @@
 //   - the order that survives the snapshot is reconstructed from its dispatch receipt under its
 //     original ids and recognition keys, and its execution is recognised as that order's;
 //   - nothing restored is released, dispatched or sent while the receipt inventory is open, and
-//     no tenant resumes;
+//     no tenant resumes, although a resume may be proposed;
 //   - the order accepted after the backup is missing. Its receipt and its debit fail closed
 //     (frozen perimeter, incident, exception) pending an approved reconstruction;
 //   - once the inventory is complete, holds without a receipt are released and tenants resume
-//     one by one. Old instructions stay fenced by the epoch.
+//     one by one, each on two people's approval (0013). Old instructions stay fenced by the epoch.
+//     The perimeter with the gap stays frozen: an approval cannot unfreeze it.
 //
 // Receipts are controlled test inputs that stand in for the independent receipt store. Nothing
 // here proves real storage, signatures, a provider or an infrastructure restore. The primary is
@@ -21,8 +22,9 @@ import { describe, test } from 'node:test';
 import type pg from 'pg';
 import { migrate } from '../../db/migrate.ts';
 import {
-  adminFor, assertBookIntegrity, copyDatabase, dispatch, dropDatabase, executed, merchantWorld, nonZero, observe, payout,
-  prefund, provisioner, rejectsWith, row, scalar, sleep, state, uid, worldIn,
+  adminFor, approveResume, assertBookIntegrity, copyDatabase, dispatch, dropDatabase, executed, financeFor, merchantWorld,
+  nonZero, observe, payout, prefund, proposeResume, proposeUnfreeze, provisioner, rejectsWith, row, scalar, sleep, state,
+  uid, worldIn,
 } from './harness.ts';
 
 /** What the gateway writes to the independent receipt store before it sends. */
@@ -136,7 +138,10 @@ describe('restore from backup', () => {
     await rejectsWith(r1.gateway.call('expire_hold', [c.instruction_id]), 'VR423', /restored from a backup/);
     await rejectsWith(r2.api.call('cancel_order', [e.order_id]), 'VR423', /restored from a backup/);
     await rejectsWith(payout(r2, { amount: '100' }), 'VR423', /paused/);
-    await rejectsWith(prov.call('prov_resume_tenant', [m2.tenant]), 'VR423', /recovery is open/);
+    // A resume may be proposed, but no second person can approve it while the inventory is open.
+    const [f1, f2] = [await financeFor(m1.tenant, backup), await financeFor(m2.tenant, backup)];
+    const resumeM2 = await proposeResume(r2);
+    await rejectsWith(approveResume(f2.checkerB, resumeM2), 'VR423', /recovery is open/);
     // The provider's status for A arrives before A's receipt: recorded, not yet recognised.
     const obsA = await observe(r1, {
       assertion: 'EXECUTED', amount: '1500', providerExecutionId: a.provider_execution_id, movementRef: execA,
@@ -180,7 +185,7 @@ describe('restore from backup', () => {
     // --- The inventory completes only with every listed receipt presented ------------------------
     await rejectsWith(prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 3]), 'VR412',
       /listed 3 receipts for the gap and 2 were presented/);
-    await rejectsWith(prov.call('prov_resume_tenant', [m2.tenant]), 'VR423', /recovery is open/);
+    await rejectsWith(approveResume(f2.checkerB, resumeM2), 'VR423', /recovery is open/);
     const done = await prov.call<{ outcomes: Record<string, number> }>('prov_complete_recovery_inventory',
       [recovery.recovery_id, 2]);
     assert.deepEqual(done.outcomes, { RECONSTRUCTED: 1, MISSING_IDENTITY: 1 });
@@ -188,15 +193,18 @@ describe('restore from backup', () => {
     // A hold without a receipt was never sent: now it may be released.
     assert.equal((await r1.gateway.call<{ state: string }>('expire_hold', [c.instruction_id])).state,
       'CANCELLED_BEFORE_DISPATCH');
-    // Per-account resume. m2 works again, but its restored instruction stays fenced by the epoch.
-    await prov.call('prov_resume_tenant', [m2.tenant]);
+    // Per-account resume, by two people. The proposal made during the inventory still describes m2,
+    // so it applies now. m2 works again, but its restored instruction stays fenced by the epoch.
+    await approveResume(f2.checkerB, resumeM2);
     await rejectsWith(r2.gateway.call('commit_dispatch', [e.instruction_id]), 'VR423', /older|current epoch is/);
     assert.equal((await r2.api.call<{ state: string }>('cancel_order', [e.order_id])).state, 'CANCELLED');
     const f = await payout(r2, { amount: '250', feeCap: '5' });
     await dispatch(r2, f.instruction_id, 'ACKNOWLEDGED');
-    // m1 resumes too, but its perimeter stays frozen until B gets an approved reconstruction.
-    await prov.call('prov_resume_tenant', [m1.tenant]);
+    // m1 resumes too, but its perimeter stays frozen until B gets an approved reconstruction, which
+    // P0 does not implement: two people cannot unfreeze it.
+    await approveResume(f1.checkerB, await proposeResume(r1));
     await rejectsWith(payout(r1, { amount: '100' }), 'VR423', /frozen/);
+    await rejectsWith(proposeUnfreeze(r1), 'VR423', /RECOVERY_MISSING_IDENTITY.*approved reconstruction/);
 
     // --- The restored books ----------------------------------------------------------------------
     await assertBookIntegrity(m1.book, db);

@@ -71,6 +71,7 @@ const T = {
   corrections: 'tests/postgres/corrections.test.ts',
   destinations: 'tests/postgres/destinations.test.ts',
   identities: 'tests/postgres/identities.test.ts',
+  resume: 'tests/postgres/resume.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -81,6 +82,15 @@ const CORRECTION_EVIDENCE = { file: T.corrections, test: 'a correction rests on 
 const APPROVE_DESTINATION = 'vr_api.approve_settlement_destination(uuid,text)';
 const DESTINATION_CHANGE = { file: T.destinations, test: 'a change of destination needs its own approval' };
 const NO_IDENTITY_READ = { file: T.identities, test: 'nothing a merchant login can read names a login or a person' };
+const APPROVE_RESUME = 'vr_api.approve_resume(uuid,text)';
+const APPROVE_UNFREEZE = 'vr_api.approve_unfreeze(uuid,text)';
+const UNFREEZABLE = 'vr.require_unfreezable(vr.book)';
+const RESUME = { file: T.resume, test: 'a paused tenant resumes only when operations proposes' };
+const RESUME_COVERS = { file: T.resume, test: 'an approval covers the tenant as proposed' };
+const UNFREEZE = { file: T.resume, test: 'a frozen perimeter is unfrozen by two people over its exposure' };
+const CONTROLS_IN_RECOVERY = { file: T.resume, test: 'while a recovery is open nothing resumes and no perimeter is unfrozen' };
+const STALE_APPROVAL = 'Approval envelope: "Changing any sensitive target invalidates approval"';
+const CONTROL_RACE = { file: T.resume, test: 'a recovery declared at the same time cannot miss each other' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -299,7 +309,7 @@ export const VARIANTS: UnsafeVariant[] = [
     property: 'No tenant resumes before the inventory is complete; resume is per account afterwards',
     foundation: 'RB05: "If receipt completeness or provider history is unavailable, remain paused"',
     edits: [{
-      kind: 'function', fn: 'vr_api.prov_resume_tenant(uuid)',
+      kind: 'function', fn: APPROVE_RESUME,
       find: '  IF EXISTS (SELECT 1 FROM vr.recovery WHERE completed_at IS NULL) THEN',
       replace: '  IF false THEN -- UNSAFE: resume ignores the open recovery',
     }],
@@ -492,6 +502,140 @@ export const VARIANTS: UnsafeVariant[] = [
     foundation: 'Threat model, privilege escalation: "Least privilege, scoped RBAC, grants review"',
     edits: [{ kind: 'grant', table: 'vr.journal', role: 'vr_rt_api' }],
     probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U31',
+    title: 'The proposer approves their own resume',
+    property: "A paused tenant resumes only on a second person's approval",
+    edits: [{
+      kind: 'function', fn: APPROVE_RESUME,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the proposer may approve their own resume',
+    }],
+    probes: [RESUME],
+    expect: 'killed',
+  },
+  {
+    id: 'U32',
+    title: 'A pause while paused leaves an earlier resume proposal valid',
+    property: 'A resume covers the control state it was proposed for; a later pause invalidates it',
+    edits: [{
+      kind: 'function', fn: 'vr_api.pause_tenant(text)',
+      find: '   WHERE tenant_id = t.tenant_id RETURNING * INTO t;',
+      replace: '   WHERE tenant_id = t.tenant_id AND v_changed RETURNING * INTO t; -- UNSAFE: a pause while paused changes nothing',
+    }],
+    probes: [RESUME_COVERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U33',
+    title: "A resume is approved after the tenant's exposure changed",
+    property: 'A resume covers the exposure it was proposed for',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_RESUME,
+      find: '  IF vr.tenant_exposure(c.tenant_id) IS DISTINCT FROM p.exposure THEN',
+      replace: '  IF false THEN -- UNSAFE: the tenant may have changed since the proposal',
+    }],
+    probes: [RESUME_COVERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U34',
+    title: 'An approval trusts the stored digest of an edited resume proposal',
+    property: 'A resume covers exactly what its proposal described',
+    edits: [{
+      kind: 'function', fn: APPROVE_RESUME,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest OR vr.control_approval_digest(p) <> p.payload_digest THEN',
+      replace: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN -- UNSAFE: the stored proposal is not digested again',
+    }],
+    probes: [RESUME_COVERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U35',
+    title: 'The proposer approves their own unfreeze',
+    property: "A frozen perimeter opens only on a second person's approval",
+    edits: [{
+      kind: 'function', fn: APPROVE_UNFREEZE,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the proposer may approve their own unfreeze',
+    }],
+    probes: [UNFREEZE],
+    expect: 'killed',
+  },
+  {
+    id: 'U36',
+    title: 'Two people unfreeze a perimeter with a deficit',
+    property: 'A deficit keeps the perimeter frozen until a loss allocation',
+    edits: [{
+      kind: 'function', fn: UNFREEZABLE,
+      find: '  IF v_deficit > 0 THEN',
+      replace: '  IF false THEN -- UNSAFE: an approval lifts a freeze over a deficit',
+    }],
+    probes: [UNFREEZE],
+    expect: 'killed',
+  },
+  {
+    id: 'U37',
+    title: 'Two people unfreeze a perimeter with a gap that a recovery found',
+    property: 'A recovery gap keeps the perimeter frozen until an approved reconstruction',
+    edits: [{
+      kind: 'function', fn: UNFREEZABLE,
+      find: '  IF v_gap IS NOT NULL THEN',
+      replace: '  IF false THEN -- UNSAFE: an approval lifts a freeze over a recovery gap',
+    }],
+    probes: [RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U38',
+    title: "An unfreeze is approved after the perimeter's exposure changed",
+    property: 'An unfreeze covers the exposure it was proposed for',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_UNFREEZE,
+      find: '  IF vr.book_exposure(v_book.book_id) IS DISTINCT FROM p.exposure THEN',
+      replace: '  IF false THEN -- UNSAFE: the perimeter may have changed since the proposal',
+    }],
+    probes: [UNFREEZE],
+    expect: 'killed',
+  },
+  {
+    id: 'U39',
+    title: 'A perimeter is unfrozen while the receipt inventory is open',
+    property: 'No perimeter is unfrozen before the inventory is complete',
+    edits: [{
+      kind: 'function', fn: APPROVE_UNFREEZE,
+      find: '  IF EXISTS (SELECT 1 FROM vr.recovery WHERE completed_at IS NULL) THEN',
+      replace: '  IF false THEN -- UNSAFE: a perimeter is unfrozen while the receipt inventory is open',
+    }],
+    probes: [CONTROLS_IN_RECOVERY],
+    expect: 'killed',
+  },
+  {
+    id: 'U40',
+    title: 'A resume reads the authority epoch without locking it',
+    property: 'A resume and a recovery declared at the same time cannot miss each other',
+    edits: [{
+      kind: 'function', fn: APPROVE_RESUME,
+      find: '  v_epoch := vr.lock_epoch();',
+      replace: '  v_epoch := (SELECT e.current_epoch FROM vr.authority_epoch e); -- UNSAFE: the epoch is read, not locked',
+    }],
+    probes: [CONTROL_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U41',
+    title: 'An unfreeze reads the authority epoch without locking it',
+    property: 'An unfreeze and a recovery declared at the same time cannot miss each other',
+    edits: [{
+      kind: 'function', fn: APPROVE_UNFREEZE,
+      find: '  v_epoch := vr.lock_epoch();',
+      replace: '  v_epoch := (SELECT e.current_epoch FROM vr.authority_epoch e); -- UNSAFE: the epoch is read, not locked',
+    }],
+    probes: [CONTROL_RACE],
     expect: 'killed',
   },
 ];

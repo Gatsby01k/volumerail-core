@@ -23,15 +23,16 @@ export const COMMANDS = [
   'recognize_execution', 'recognize_no_execution', 'recognize_fee', 'register_bank_receipt', 'allocate_receipt',
   'reconstruct_dispatch',
   // operations
-  'pause_tenant', 'commit_settlement', 'apply_freeze', 'revoke_settlement_destination',
+  'pause_tenant', 'commit_settlement', 'apply_freeze', 'revoke_settlement_destination', 'propose_resume',
+  'propose_unfreeze',
   // finance
   'record_founder_funding', 'issue_service_invoice', 'record_invoice_payment', 'propose_invoice_reversal',
   'approve_invoice_reversal', 'propose_prefund_correction', 'approve_prefund_correction',
-  'propose_settlement_destination', 'approve_settlement_destination',
+  'propose_settlement_destination', 'approve_settlement_destination', 'approve_resume', 'approve_unfreeze',
   // provisioning
   'prov_create_legal_entity', 'prov_create_party', 'prov_create_person', 'prov_create_tenant', 'prov_bind_login',
   'prov_create_perimeter', 'prov_create_servicing_book', 'prov_create_corporate_book', 'prov_advance_epoch',
-  'prov_resume_tenant', 'prov_begin_recovery', 'prov_complete_recovery_inventory',
+  'prov_begin_recovery', 'prov_complete_recovery_inventory',
   'prov_grant_party_role', 'prov_revoke_party_role',
 ] as const;
 export type Command = (typeof COMMANDS)[number];

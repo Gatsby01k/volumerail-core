@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 23 killed, 1 held, 24 in total.**
+**Result: every variant behaved as expected — 27 killed, 1 held, 28 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -39,6 +39,10 @@ These variants show that these particular defects are detected. They do not show
 | U22 | The maker approves their own correction | A servicing correction needs a second person, not a second login | KILLED | **KILLED** |
 | U23 | Unverified evidence corrects a prefund | A correction takes its amount from verified evidence, never from an operator | KILLED | **KILLED** |
 | U24 | A statement line about another movement corrects a prefund | A correction rests on evidence about the same external movement | KILLED | **KILLED** |
+| U25 | The maker approves their own settlement destination | A new settlement destination needs a second person, not a second login | KILLED | **KILLED** |
+| U26 | A stale approval replaces a newer settlement destination | An approval covers the change it was proposed for; a change since then invalidates it | KILLED | **KILLED** |
+| U27 | A settlement goes to a superseded destination | A settlement goes only to the destination version in force | KILLED | **KILLED** |
+| U28 | An approval trusts the stored digest of a mutated destination proposal | An approval covers exactly the destination its proposal named | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -425,4 +429,61 @@ Probe `tests/postgres/corrections.test.ts` › a correction rests on a verified 
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR422 /another movement/, but the command succeeded: {"amount":"1000","expires_at":"<time>","proposal_id":"<uuid>","payload_digest":"<hex>","corrected_amount":"800"}
+```
+
+## U25 — The maker approves their own settlement destination
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: … new settlement destination".
+
+Edits:
+
+- `vr_api.approve_settlement_destination: IF false THEN -- UNSAFE: the maker may approve their own destination`
+
+Probe `tests/postgres/destinations.test.ts` › a new settlement destination is allowlisted by a finance maker and a different person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"book_id":"<uuid>","version":1,"destination_id":"<uuid>"}
+```
+
+## U26 — A stale approval replaces a newer settlement destination
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_settlement_destination: IF false THEN -- UNSAFE: the approval does not check what it replaces`
+- `vr_api.approve_settlement_destination: VALUES (c.tenant_id, v_book.book_id, coalesce(v_latest.version, 0) + 1, 'APPROVED', v_book.merchant_party_id, v_book.asset_id, -- UNSAFE: applied as the next version, whatever it replaces`
+
+Probe `tests/postgres/destinations.test.ts` › a change of destination needs its own approval: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /changed after the proposal/, but the command succeeded: {"book_id":"<uuid>","version":3,"destination_id":"<uuid>"}
+```
+
+## U27 — A settlement goes to a superseded destination
+
+Mirrors the foundation's control: Threat model, settlement instruction tampering: "Allowlisted verified bank; batch digest; distinct reviewer".
+
+Edits:
+
+- `vr_api.commit_settlement: IF false THEN -- UNSAFE: any approved version of the book will do`
+
+Probe `tests/postgres/destinations.test.ts` › a change of destination needs its own approval: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /version 1 was superseded by version 2/, but the command succeeded: {"state":"OPEN","replayed":false,"journal_id":"<uuid>","obligation_id":"<uuid>","destination_id":"<uuid>","destination_version":1}
+```
+
+## U28 — An approval trusts the stored digest of a mutated destination proposal
+
+Mirrors the foundation's control: RT-D02: "Approval survives destination mutation".
+
+Edits:
+
+- `vr_api.approve_settlement_destination: IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN -- UNSAFE: the stored proposal is not digested again`
+
+Probe `tests/postgres/destinations.test.ts` › an approval covers the exact destination: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest/, but the command succeeded: {"book_id":"<uuid>","version":1,"destination_id":"<uuid>"}
 ```

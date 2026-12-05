@@ -9,7 +9,7 @@
     "VR410": "approval expired",
     "VR412": "precondition or state does not allow the command",
     "VR422": "malformed input",
-    "VR423": "execution paused, perimeter frozen, merchant or fund-holder role not in force, stale authority epoch (including a hold restored from a backup while the recovery receipt inventory is open), or open contradiction",
+    "VR423": "execution paused, perimeter frozen, merchant or fund-holder role not in force, no approved settlement destination in force, stale authority epoch (including a hold restored from a backup while the recovery receipt inventory is open), or open contradiction",
     "VR428": "maker and checker are the same person",
     "VR500": "kernel invariant violated (append-only, immutability, balance)"
   }

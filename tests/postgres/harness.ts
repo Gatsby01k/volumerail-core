@@ -329,6 +329,47 @@ export async function correctedPrefund(w: MerchantWorld, amount: string, stateme
   return { ...c, ...r, proposalId: prop.proposal_id };
 }
 
+/** A settlement destination proposal and its approval (0011). */
+export interface DestinationProposal {
+  proposal_id: string; payload_digest: string; expires_at: string; destination_version: number; replaces_version: number | null;
+}
+export interface Destination { destination_id: string; version: number; book_id: string; digest: string; country: string }
+
+export const proposeDestination = (k: Kernel, book: string, digest = sha(`bank-account-${uid()}`), country = 'GH',
+                                   ttlSeconds = 600): Promise<DestinationProposal> =>
+  k.call<DestinationProposal>('propose_settlement_destination',
+    [book, digest, country, `bank-ownership-letter-${uid()}`, 'the merchant\'s settlement account', ttlSeconds]);
+
+/** A bank destination for the book's settlements, proposed by finance person A and approved by person B. */
+export async function approveDestination(w: MerchantWorld, f?: FinancePair, digest = sha(`bank-account-${uid()}`),
+                                         country = 'GH'): Promise<Destination> {
+  const fin = f ?? await financeFor(w.tenant);
+  const prop = await proposeDestination(fin.makerA, w.book, digest, country);
+  const r = await fin.checkerB.call<Omit<Destination, 'digest' | 'country'>>('approve_settlement_destination',
+    [prop.proposal_id, prop.payload_digest]);
+  return { ...r, digest, country };
+}
+
+const destinations = new WeakMap<MerchantWorld, Promise<Destination>>();
+
+/** The world's settlement destination, approved once per world. */
+export function settlementDestination(w: MerchantWorld): Promise<Destination> {
+  let d = destinations.get(w);
+  if (!d) destinations.set(w, (d = approveDestination(w)));
+  return d;
+}
+
+export interface Settlement {
+  obligation_id: string; journal_id: string; state: string; destination_id: string; destination_version: number;
+  replayed: boolean;
+}
+
+/** J13 to the world's settlement destination. */
+export async function commitSettlement(w: MerchantWorld, amount: string, key = `settle-${uid()}`): Promise<Settlement> {
+  const d = await settlementDestination(w);
+  return w.ops.call<Settlement>('commit_settlement', [key, w.book, amount, d.destination_id]);
+}
+
 export async function collect(w: MerchantWorld, amount: string, release = true):
   Promise<{ collectionId: string; movementRef: string; payerRef: string }> {
   const movementRef = `collection-${uid()}`;

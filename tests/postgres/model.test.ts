@@ -8,7 +8,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  assertBookIntegrity, beneficiary, executed, fee, merchantWorld, nonZero, notExecuted, observe, prefund, sha, uid,
+  assertBookIntegrity, beneficiary, commitSettlement, executed, fee, merchantWorld, nonZero, notExecuted, observe, prefund,
+  uid,
   type MerchantWorld,
 } from './harness.ts';
 
@@ -192,7 +193,7 @@ async function run(seed: number): Promise<{ steps: string[] }> {
       name: 'settle', weight: 1, ready: () => m.get('P100') > 0n,
       run: async () => {
         const x = BigInt(int(1, Math.min(2000, Number(m.get('P100')))));
-        const r = await w.ops.call<{ obligation_id: string }>('commit_settlement', [`s-${uid()}`, w.book, x.toString(), sha('dest')]);
+        const r = await commitSettlement(w, x.toString());
         m.obligations.push({ id: r.obligation_id, remaining: x });
         m.post([['D', 'P140', x], ['D', 'M200', x], ['C', 'P100', x], ['C', 'M240', x]]);
       },

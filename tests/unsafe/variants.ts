@@ -60,6 +60,7 @@ const T = {
   recovery: 'tests/postgres/recovery.test.ts',
   registry: 'tests/postgres/registry.test.ts',
   corrections: 'tests/postgres/corrections.test.ts',
+  destinations: 'tests/postgres/destinations.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -67,6 +68,8 @@ const RESTORE: Probe = { file: T.recovery, test: 'receipts rebuild surviving ord
 const RECONSTRUCT = 'vr_api.reconstruct_dispatch(text,uuid,uuid,uuid,uuid,text,text,bigint)';
 const GATE = 'vr.require_execution_open(vr.tenant,vr.book)';
 const CORRECTION_EVIDENCE = { file: T.corrections, test: 'a correction rests on a verified statement line about the same movement' };
+const APPROVE_DESTINATION = 'vr_api.approve_settlement_destination(uuid,text)';
+const DESTINATION_CHANGE = { file: T.destinations, test: 'a change of destination needs its own approval' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -400,6 +403,63 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: the evidence may be about another movement',
     }],
     probes: [CORRECTION_EVIDENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U25',
+    title: 'The maker approves their own settlement destination',
+    property: 'A new settlement destination needs a second person, not a second login',
+    foundation: 'Approval envelope: "Mandatory independent approval: … new settlement destination"',
+    edits: [{
+      kind: 'function', fn: APPROVE_DESTINATION,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker may approve their own destination',
+    }],
+    probes: [{ file: T.destinations, test: 'a new settlement destination is allowlisted by a finance maker and a different person' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U26',
+    title: 'A stale approval replaces a newer settlement destination',
+    property: 'An approval covers the change it was proposed for; a change since then invalidates it',
+    foundation: 'Approval envelope: "Changing any sensitive target invalidates approval"',
+    edits: [{
+      kind: 'function', fn: APPROVE_DESTINATION,
+      find: '  IF coalesce(v_latest.version, 0) <> p.destination_version - 1 THEN',
+      replace: '  IF false THEN -- UNSAFE: the approval does not check what it replaces',
+    }, {
+      kind: 'function', fn: APPROVE_DESTINATION,
+      find: "  VALUES (c.tenant_id, v_book.book_id, p.destination_version, 'APPROVED', v_book.merchant_party_id, v_book.asset_id,",
+      replace: "  VALUES (c.tenant_id, v_book.book_id, coalesce(v_latest.version, 0) + 1, 'APPROVED', v_book.merchant_party_id, "
+        + 'v_book.asset_id, -- UNSAFE: applied as the next version, whatever it replaces',
+    }],
+    probes: [DESTINATION_CHANGE],
+    expect: 'killed',
+  },
+  {
+    id: 'U27',
+    title: 'A settlement goes to a superseded destination',
+    property: 'A settlement goes only to the destination version in force',
+    foundation: 'Threat model, settlement instruction tampering: "Allowlisted verified bank; batch digest; distinct reviewer"',
+    edits: [{
+      kind: 'function', fn: 'vr_api.commit_settlement(text,uuid,text,uuid)',
+      find: '  IF d.version <> v_latest.version THEN',
+      replace: '  IF false THEN -- UNSAFE: any approved version of the book will do',
+    }],
+    probes: [DESTINATION_CHANGE],
+    expect: 'killed',
+  },
+  {
+    id: 'U28',
+    title: 'An approval trusts the stored digest of a mutated destination proposal',
+    property: 'An approval covers exactly the destination its proposal named',
+    foundation: 'RT-D02: "Approval survives destination mutation"',
+    edits: [{
+      kind: 'function', fn: APPROVE_DESTINATION,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest OR vr.destination_approval_digest(p) <> p.payload_digest THEN',
+      replace: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN -- UNSAFE: the stored proposal is not digested again',
+    }],
+    probes: [{ file: T.destinations, test: 'an approval covers the exact destination' }],
     expect: 'killed',
   },
 ];

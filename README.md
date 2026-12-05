@@ -4,7 +4,7 @@ The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Fo
 
 It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client and native acceptance tests.
 
-> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0010, all 81 PostgreSQL acceptance tests and 24 deliberately unsafe kernel variants (23 killed by the tests, 1 held by a second control, each as expected). It ran with local binaries on macOS. The previous increment (0001–0009, 75 tests, 21 variants) also passed with the Docker container in CI on Linux, and CI runs every pull request. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-05 the full verification passed on PostgreSQL 18.7: typecheck, 14 unit tests, migrations 0001–0011, all 87 PostgreSQL acceptance tests and 28 deliberately unsafe kernel variants (27 killed by the tests, 1 held by a second control, each as expected). It ran with local binaries on macOS. The previous increment (0001–0010, 81 tests, 24 variants) also passed with the Docker container in CI on Linux, and CI runs every pull request. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
 > P0 acceptance per the foundation is still **not passed**: it also requires an independent review of the journal and ownership fixtures and traceability to INV01–INV30. The kernel cannot move real money: there is no provider adapter, no network client, no secret and no live endpoint.
 
@@ -22,6 +22,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0008_recovery.sql` | Restore from backup: recovery epoch, dispatch-receipt reconstruction under original identities, a fence on restored holds, and a counted receipt inventory before resume. |
 | `db/migrations/0009_registry.sql` | Party/account registry (ADR11): MERCHANT and FUND_HOLDER roles per party and asset as append-only versions with contract, jurisdiction and validity. Execution needs both roles in force, instructions record the versions, and a merchant API login sees only its own accounts. |
 | `db/migrations/0010_corrections.sql` | Servicing corrections: a prefund contradicted by the processor's statement is corrected by two people, as a linked reversal (R01) plus a corrected journal at the original event time. The approval envelope of 0005 is shared. |
+| `db/migrations/0011_settlement_destinations.sql` | Settlement destinations: each servicing book's bank destinations as append-only versions, approved by two people under the shared approval envelope and revocable at once by one operations person. A settlement names the version in force and its obligation records it. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
@@ -146,7 +147,7 @@ npm run db:down
 8. party rows FOR SHARE in ascending id (the execution gate, 0009)
 9. balance rows in ascending id
 
-Commands run in READ COMMITTED with explicit locks. A role change takes its party FOR NO KEY UPDATE and holds no other lock.
+Commands run in READ COMMITTED with explicit locks. A role change takes its party FOR NO KEY UPDATE and holds no other lock. An approval takes its book before its proposal row. A change of a book's settlement destination takes the book FOR UPDATE, so it waits for the settlements in flight (0011).
 
 **Payments (one attempt per order in P0).**
 - `accept_payout` / `accept_refund` reserve principal plus fee cap (J05) and persist an immutable instruction with its provider execution id and payload digest.
@@ -179,7 +180,7 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - A contradictory result flags the original and blocks further refunds.
 
 **Settlement.**
-- J13 opens an obligation.
+- J13 opens an obligation to the book's settlement destination in force (0011). The caller names the destination version: without an approved destination in force nothing settles (VR423), and a superseded version is refused (VR412). The obligation records the version and its digest, and a foreign key keeps them those of an approved version of the same book.
 - A bank receipt is one allocation budget across obligations, enforced by a CHECK and the lock.
 - J14 discharges only the evidenced amount; a partial discharge keeps the residual.
 
@@ -193,7 +194,15 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - Afterwards the statement replays the corrected journal, and the superseded observation conflicts (VR409).
 - Invoice reversals (0005) use the same envelope.
 
-**Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role not in force, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
+**Settlement destinations (0011).** The bank destination a merchant is settled to is allowlisted by two people.
+- `vr.settlement_destination` holds each servicing book's allowlist as append-only versions. An APPROVED version holds the digest of the encrypted bank destination, its country and the ownership evidence; a REVOKED version holds a reason. The latest version is in force. Raw destinations never reach the kernel, and the book fixes the merchant and the currency.
+- A finance maker proposes a destination as the book's next version. The digest covers the book, the currency, the destination digest, the country, the ownership evidence, the reason, the version it creates, the maker and the expiry.
+- A different person approves the exact digest before expiry, once (VR428, VR410, VR409). The stored proposal is digested again, so a proposal edited behind the kernel's back is refused.
+- An approval applies only while the version it replaces is still the latest. Another approval or a revocation since the proposal refuses it (VR412), and the destination must be proposed again.
+- One operations person revokes the destination in force, also while the tenant is paused. Settlement stops until two people approve a new version.
+- Every change of the allowlist takes the book lock: it waits for the settlements in flight and takes effect after them. Obligations already committed keep their destination.
+
+**Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role or settlement destination not in force, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
 
 ## Not in P0
 
@@ -203,6 +212,7 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - Unfreezing a perimeter and production resume. Resume exists only as a provisioning fixture.
 - Read models and a merchant read API. Row-level visibility exists: a merchant API login sees only its own accounts (0009).
 - Correction types other than a prefund amount: paid-invoice credit notes, loss allocations, external payment reversals, and corrections of other servicing recognitions. A correction larger than the available entitlement needs loss allocation.
+- For settlement destinations: a cooling period before a new destination takes effect, the merchant's own confirmation of a change, delivery of the change alerts (the outbox records them) and settlement batches with a batch digest.
 - Party roles other than MERCHANT and FUND_HOLDER. Group headquarters, operating entity and player-payment country are not separate attributes; a role records one jurisdiction.
 - Approved reconstruction of an order or configuration missing from a backup; lost receipt history; key loss; infrastructure backup and restore. The restore exercise copies a database inside one server, and its receipts are test inputs, not an independent store.
 - Production key management.

@@ -79,6 +79,7 @@ const T = {
   limits: 'tests/postgres/limits.test.ts',
   notifications: 'tests/postgres/notifications.test.ts',
   beneficiaryCaps: 'tests/postgres/beneficiary-caps.test.ts',
+  scopes: 'tests/postgres/scopes.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -136,6 +137,14 @@ const WHAT_RAISES = { file: T.limits, test: 'what raises a limit' };
 const INVALIDATES = { file: T.limits, test: 'a change invalidates every proposal made before it' };
 const RECORDED = { file: T.limits, test: 'the book\'s limits change only as its next recorded change' };
 const EMIT = 'vr.emit(uuid,text,text,uuid,jsonb)';
+const SCOPES = 'Threat model, payout API key compromise: "Separate read/collection/payout scopes"';
+const SCOPE_DEFAULT = 'Major workflows, API keys: "payout scope disabled by default"';
+const REVOKE = 'Threat model, payout API key compromise: "Pause and revoke, reconcile"';
+const DEFAULT_READ = { file: T.scopes, test: 'payout scope disabled by default' };
+const NARROW_KEY = { file: T.scopes, test: 'payout API key compromise with a narrow key' };
+const NO_READ = { file: T.scopes, test: 'without the read scope a login reads none of its tenant' };
+const ONLY_NARROWED = { file: T.scopes, test: 'scopes are named at binding and only narrowed afterwards' };
+const IN_FLIGHT = { file: T.scopes, test: 'a narrowing waits for the login\'s commands in flight' };
 const CLAIM = 'vr_api.claim_notifications(integer,integer)';
 const REPORT = 'vr_api.report_notification(uuid,uuid,boolean,integer,text)';
 const ENDPOINT_CHECK = 'vr.notification_endpoint_problem(text)';
@@ -1316,6 +1325,145 @@ export const VARIANTS: UnsafeVariant[] = [
              + '/* UNSAFE: the cap\'s direction is reversed */',
     }],
     probes: [WHAT_RAISES],
+    expect: 'killed',
+  },
+  {
+    id: 'U89',
+    title: 'A login bound without naming scopes pays out',
+    property: 'An api login holds the payout scope only if provisioning named it when it bound the login',
+    foundation: SCOPE_DEFAULT,
+    edits: [{
+      kind: 'function', fn: 'vr.bind_login_checked(name,uuid,text,uuid,text[])',
+      find: "v_scopes := vr.api_scopes(coalesce(p_scopes, ARRAY['read']));",
+      replace: "v_scopes := vr.api_scopes(coalesce(p_scopes, ARRAY['collection', 'payout', 'read'])); "
+             + '-- UNSAFE: every scope unless named',
+    }],
+    probes: [DEFAULT_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U90',
+    title: 'A key without the payout scope accepts payouts',
+    property: 'accept_payout needs the payout scope',
+    foundation: SCOPES,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: "vr.require_api_scope('payout')",
+      replace: "vr.require_api_scope('read') /* UNSAFE: a reading key pays out */",
+    }],
+    probes: [DEFAULT_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U91',
+    title: 'A key without the payout scope registers beneficiaries',
+    property: 'register_beneficiary needs the payout scope',
+    foundation: SCOPES,
+    edits: [{
+      kind: 'function', fn: 'vr_api.register_beneficiary(text,text)',
+      find: "vr.require_api_scope('payout')",
+      replace: "vr.require_api_scope('read') /* UNSAFE: a reading key adds payout destinations */",
+    }],
+    probes: [DEFAULT_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U92',
+    title: 'A person\'s key without the payout scope approves payouts',
+    property: 'approve_payout needs the payout scope, besides a person other than the maker',
+    foundation: SCOPES,
+    edits: [{
+      kind: 'function', fn: 'vr_api.approve_payout(uuid,text)',
+      find: "vr.require_api_scope('payout')",
+      replace: "vr.require_api_scope('read') /* UNSAFE: a reading person checks payouts */",
+    }],
+    probes: [DEFAULT_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U93',
+    title: 'A collection key cancels the merchant\'s payouts',
+    property: 'A login cancels only orders of the kind it may accept: a payout needs the payout scope',
+    foundation: SCOPES,
+    edits: [{
+      kind: 'function', fn: 'vr_api.cancel_order(uuid)',
+      find: "c := vr.require_api_scope(CASE v_direction WHEN 'PAYOUT' THEN 'payout' ELSE 'collection' END);",
+      replace: "c := vr.require_api_scope('collection'); -- UNSAFE: the order's kind is ignored",
+    }],
+    probes: [NARROW_KEY],
+    expect: 'killed',
+  },
+  {
+    id: 'U94',
+    title: 'A key without the collection scope refunds',
+    property: 'accept_refund needs the collection scope',
+    foundation: SCOPES,
+    edits: [{
+      kind: 'function', fn: 'vr_api.accept_refund(text,text,uuid,text,text,integer)',
+      find: "vr.require_api_scope('collection')",
+      replace: "vr.require_api_scope('read') /* UNSAFE: a reading key refunds */",
+    }],
+    probes: [DEFAULT_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U95',
+    title: 'A key without the read scope reads its tenant\'s rows',
+    property: 'An api login without the read scope reads none of its tenant\'s rows directly',
+    foundation: SCOPES,
+    edits: [{
+      kind: 'function', fn: 'vr.rls_api_may_read(name)',
+      find: "AND NOT ('read' = ANY (b.scopes))",
+      replace: 'AND false /* UNSAFE: the read scope is ignored */',
+    }],
+    probes: [NO_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U96',
+    title: 'A key without the read scope reads the ledger\'s lines',
+    property: 'An api login without the read scope reads none of its tenant\'s rows directly',
+    foundation: SCOPES,
+    edits: [{ kind: 'policy', table: 'vr.entry', policy: 'api_read_scope', using: 'true' }],
+    probes: [NO_READ],
+    expect: 'held',
+    heldBy: 'the account visibility on vr.entry (0009) shows an api login a line only through its account, read as the '
+          + 'login itself, and the read scope on vr.account still hides every account from a key without read (U99 '
+          + 'removes that one)',
+  },
+  {
+    id: 'U97',
+    title: 'A narrowing widens a login\'s scopes',
+    property: 'A login\'s scopes are only narrowed, whoever writes the binding; a wider key is a new login',
+    foundation: REVOKE,
+    edits: [{
+      kind: 'function', fn: 'vr.check_scopes_narrowed()',
+      find: 'AND NOT coalesce(NEW.scopes <@ OLD.scopes, false)',
+      replace: 'AND false /* UNSAFE: scopes may widen */',
+    }],
+    probes: [ONLY_NARROWED],
+    expect: 'killed',
+  },
+  {
+    id: 'U98',
+    title: 'A narrowing does not wait for the login\'s commands in flight',
+    property: 'When a narrowing returns, no command of the login passes with a scope it removed',
+    foundation: REVOKE,
+    edits: [{
+      kind: 'function', fn: 'vr.require_api_scope(text)',
+      find: 'WHERE login_name = session_user FOR SHARE;',
+      replace: 'WHERE login_name = session_user; -- UNSAFE: no lock against a narrowing',
+    }],
+    probes: [IN_FLIGHT],
+    expect: 'killed',
+  },
+  {
+    id: 'U99',
+    title: 'A key without the read scope reads its tenant\'s accounts',
+    property: 'An api login without the read scope reads none of its tenant\'s rows directly',
+    foundation: SCOPES,
+    edits: [{ kind: 'policy', table: 'vr.account', policy: 'api_read_scope', using: 'true' }],
+    probes: [NO_READ],
     expect: 'killed',
   },
 ];

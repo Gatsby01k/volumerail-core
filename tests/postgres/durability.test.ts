@@ -6,8 +6,8 @@ import { after, before, describe, test } from 'node:test';
 import { Kernel, KernelError, OutcomeUnknownError } from '../../modules/finance/kernel.ts';
 import { CommitLossProxy, isCommitMessage } from './commit-loss-proxy.ts';
 import {
-  admin, assertBookIntegrity, beneficiary, conn, createLogin, journals, kernelFor, merchantWorld, nonZero, outboxTypes,
-  payout, prefund, provisioner, rejectsWith, scalar, sleep, uid, type Login, type MerchantWorld,
+  admin, ALL_SCOPES, assertBookIntegrity, beneficiary, conn, createLogin, journals, kernelFor, merchantWorld, nonZero,
+  outboxTypes, payout, prefund, provisioner, rejectsWith, scalar, sleep, uid, type Login, type MerchantWorld,
 } from './harness.ts';
 
 const proxy = new CommitLossProxy({ host: conn.host, port: conn.port });
@@ -17,7 +17,7 @@ after(async () => { await proxy.stop(); });
 async function apiLogin(w: MerchantWorld): Promise<Login> {
   const prov = await provisioner();
   const l = await createLogin('api');
-  await prov.call('prov_bind_login', [l.name, w.tenant, 'api', null]);
+  await prov.call('prov_bind_login', [l.name, w.tenant, 'api', null, ALL_SCOPES]);
   return l;
 }
 

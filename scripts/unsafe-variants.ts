@@ -67,6 +67,8 @@ export function normalise(text: string): string {
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>')
     // A uuid cut short where an assertion message truncates its result.
     .replace(/\b[0-9a-f]{8}-[0-9a-f-]{1,27}(?![0-9a-f-])/g, '<uuid>')
+    // ... also before its first dash, as the value that ends the message.
+    .replace(/(":")[0-9a-f]{1,8}-?$/gm, '$1<uuid>')
     .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::\d{2})?)?/g, '<time>')
     .replace(/\b[0-9a-f]{24,}\b/g, '<hex>')
     .replace(/\b(t_[a-z]+_)[0-9a-f]{12}\b/g, '$1<id>')

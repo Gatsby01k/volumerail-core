@@ -166,6 +166,9 @@ export async function dropDatabase(name: string): Promise<void> {
   scratch.delete(name);
 }
 
+/** A review threshold above every amount the tests pay: 10^37 minor units. */
+const NO_REVIEW = `1${'0'.repeat(37)}`;
+
 export interface MerchantWorld {
   tenant: string;
   merchantParty: string;
@@ -185,6 +188,10 @@ export async function merchantWorld(opts: {
   asset?: string; poolMax?: number; options?: KernelOptions; database?: string;
   /** The book's cooling period for a settlement destination change (0015); the kernel's default is 24 hours. */
   destinationCooling?: number;
+  /** The book's payout review policy (0016): a payout of at least `from` needs a checker, and one of at least
+   *  `newBeneficiaryFrom` to a beneficiary no checker has approved. 'default' keeps the kernel's, which reviews
+   *  every payout. Unless a test names one, its world's payouts stay below both thresholds, as before 0016. */
+  payoutReview?: { from: string; newBeneficiaryFrom: string } | 'default';
 } = {}): Promise<MerchantWorld> {
   const database = opts.database ?? state.database;
   const prov = await provisioner(database);
@@ -203,8 +210,12 @@ export async function merchantWorld(opts: {
   // backing P0 accepts; the evidence stands for the processor's answer on funds (RFI02).
   const perimeter = await prov.call<string>('prov_create_perimeter',
     [tenant, processorParty, `wallet-${s}`, asset, 'ENFORCEABLE_CLAIM', `funds-answer-${s}`]);
-  const book = await prov.call<string>('prov_create_servicing_book', opts.destinationCooling === undefined
-    ? [tenant, recordingEntity, perimeter] : [tenant, recordingEntity, perimeter, opts.destinationCooling]);
+  const review = opts.payoutReview ?? { from: NO_REVIEW, newBeneficiaryFrom: NO_REVIEW };
+  const book = await prov.call<string>('prov_create_servicing_book', {
+    p_tenant_id: tenant, p_recording_entity_id: recordingEntity, p_perimeter_id: perimeter,
+    ...(opts.destinationCooling === undefined ? {} : { p_destination_cooling_seconds: opts.destinationCooling }),
+    ...(review === 'default' ? {} : { p_payout_review_from: review.from, p_new_beneficiary_review_from: review.newBeneficiaryFrom }),
+  });
   return { tenant, merchantParty, processorParty, recordingEntity, perimeter, book, asset,
            ...(await worldLogins(tenant, database, opts.options, opts.poolMax)) };
 }
@@ -458,6 +469,8 @@ export interface Accepted {
   state: string;
   replayed: boolean;
   reserve_journal_id: string;
+  /** Why the payout needs a checker before dispatch (0016), or null if it needs none. */
+  review: { high_value: boolean; new_beneficiary: boolean } | null;
 }
 
 export interface PayoutInput {

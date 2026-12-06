@@ -27,6 +27,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0013_two_person_resume.sql` | Two-person resume and unfreeze: an operations person proposes to resume a paused tenant or to unfreeze a frozen perimeter, and a different person in finance approves the exact proposal while its control version and exposure still hold and no recovery is open. A deficit, or a gap that a recovery found, keeps a perimeter frozen. Each lift is recorded, and the provisioning resume fixture is gone. |
 | `db/migrations/0014_count_cash_once.sql` | Count cash once: a funding perimeter says what its processor account reference identifies, and only the merchant's direct enforceable claim at the processor is accepted; shared-pool and custody backing stay disabled. One external account is one perimeter per fund holder and asset, however its reference is written. |
 | `db/migrations/0015_destination_cooling.sql` | Destination cooling: a settlement destination that replaces another takes effect only after the book's cooling period, counted from its approval, and nothing settles while it cools. The approval announces the change with the time it takes effect, and the merchant reads each version's cooling period. |
+| `db/migrations/0016_payout_review.sql` | Payout review: a payout of a high value, or to a beneficiary no checker has approved, is dispatched only after a person of the merchant other than its maker approves its exact instruction digest. The book's thresholds are fixed when it is created; unless provisioning names them, every payout is reviewed. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
@@ -125,13 +126,13 @@ npm run db:down
 - A runtime login is an ordinary PostgreSQL role: not superuser, not BYPASSRLS, not the owner.
 - It is a member of exactly one purpose group (`vr_rt_api`, `…_gateway`, `…_evidence`, `…_reconciliation`, `…_operations`, `…_finance`, `…_provisioning`).
 - It is bound to one tenant through `vr.login_binding`, and commands resolve the caller from `session_user`. No GUC or header can change the tenant, so a pooled connection cannot carry another tenant's context.
-- Finance and operations logins carry a person, so two logins of one person are one approver.
+- Finance and operations logins carry a person, so two logins of one person are one approver. A merchant API login may carry one too: a person of the merchant, who can check payouts (0016). An API login without a person is a service login.
 
 **Privileges.**
 - `vr_owner` (NOLOGIN) owns everything. `vr_migrator` can `SET ROLE vr_owner` but inherits nothing.
 - Runtime groups have no INSERT/UPDATE/DELETE/TRUNCATE on any table. They `EXECUTE` only their own `vr_api` commands, all SECURITY DEFINER with `search_path = pg_catalog, pg_temp`.
 - They `SELECT` under forced RLS, which applies even inside the definer functions.
-- A merchant-facing login (`vr_rt_api`) reads no login and no person (0012). On the eight tables that record one, it holds SELECT on every other column instead of the whole table, so `SELECT *` there fails with 42501. An identity column is a column of type `name` or a reference to `vr.person`. A check in the migration and a catalog test keep every such column from the merchant-facing group. Staff and service groups read whole rows, so a checker sees who proposed.
+- A merchant-facing login (`vr_rt_api`) reads no login and no person (0012). On the nine tables that record one, it holds SELECT on every other column instead of the whole table, so `SELECT *` there fails with 42501. An identity column is a column of type `name` or a reference to `vr.person`. A check in the migration and a catalog test keep every such column from the merchant-facing group. Staff and service groups read whole rows, so a checker sees who proposed.
 
 **Ledger.**
 - Amounts are `numeric(38,0)` minor units and cross every boundary as canonical strings.
@@ -152,11 +153,11 @@ npm run db:down
 8. party rows FOR SHARE in ascending id (the execution gate, 0009)
 9. balance rows in ascending id
 
-Commands run in READ COMMITTED with explicit locks. A role change takes its party FOR NO KEY UPDATE and holds no other lock. An approval takes its book before its proposal row. A change of a book's settlement destination takes the book FOR UPDATE, so it waits for the settlements in flight (0011). A resume or unfreeze approval takes the epoch FOR SHARE first, then the tenant FOR UPDATE or the book, then its proposal row (0013). The foundation puts funding pools between the tenant and the books; a P0 perimeter has one book, so the book lock serializes it.
+Commands run in READ COMMITTED with explicit locks. A role change takes its party FOR NO KEY UPDATE and holds no other lock. An approval takes its book before its proposal row. A change of a book's settlement destination takes the book FOR UPDATE, so it waits for the settlements in flight (0011). A resume or unfreeze approval takes the epoch FOR SHARE first, then the tenant FOR UPDATE or the book, then its proposal row (0013). A payout approval takes the same locks as the dispatch, from the epoch to the instruction, then its review row (0016). The foundation puts funding pools between the tenant and the books; a P0 perimeter has one book, so the book lock serializes it.
 
 **Payments (one attempt per order in P0).**
 - `accept_payout` / `accept_refund` reserve principal plus fee cap (J05) and persist an immutable instruction with its provider execution id and payload digest.
-- `commit_dispatch` (J06) is the point after which nothing can promise cancellation.
+- `commit_dispatch` (J06) is the point after which nothing can promise cancellation. A payout under review needs its checker's approval of the exact instruction digest first (VR412, 0016).
 - `authorize_send` re-checks the pause state and epoch and returns the persisted payload.
 - Transport outcomes have no financial effect.
 - Only a pre-dispatch hold can expire; committed or unknown authority waits for evidence.
@@ -214,6 +215,14 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - The approval's outbox event (`settlement_destination.approved`) carries the version it replaces, the cooling period and the time the new version takes effect. The merchant's API logins read each version's cooling period. Delivering the alert is outside P0.
 - A table constraint refuses an approved replacement that waits no cooling. It checks every version approved from 0015 on; earlier versions keep the cooling they had (none).
 
+**Payout review (0016).** A payout of a high value, or to a beneficiary no checker has approved, waits for a person of the merchant other than its maker, so a stolen API key or session cannot pay the prefund out alone.
+- Each servicing book has two thresholds, fixed when provisioning creates it: a payout of at least `payout_review_from` needs a checker, and one of at least `new_beneficiary_review_from` (at most the first) needs one if it pays a new beneficiary. Unless provisioning names them, both are 1: every payout is reviewed. The book's guard keeps them immutable.
+- A beneficiary is new to a tenant until a checker has approved a payout of that tenant to it, under any beneficiary version with the same method and destination digest. Payouts that needed no checker never make it known, however many executed, and neither does a review that nobody approved.
+- `accept_payout` decides under the book lock whether the payout needs a checker, and why (`review`: high value, new beneficiary or both). It records that in `vr.payout_review` with the login and person that accepted it, and announces it (`payout.review_required`).
+- `approve_payout`: a merchant login bound to a person, never a service login (VR401), approves the instruction digest it names. It must be the payout's own (VR409), the payout must still be prepared (VR412) with its hold running (VR410), and the tenant and perimeter must allow new work at the current epoch (VR423). The checker is a person other than the maker, whichever logins either uses (VR428). A repeat returns the same approval.
+- `commit_dispatch` refuses a payout under review unless the approved digest is the instruction's (VR412). It rechecks the pause, the freeze, the epoch, the hold and the payload at that moment, and the approval is consumed with the instruction's one dispatch.
+- The approval is written once into the review row. Table constraints refuse a self-approval or one without a person, whoever writes them, and the command reports them as the refusals they back. The merchant's logins read the review without the people in it.
+
 **Resume and unfreeze (0013).** One operations person pauses a tenant at once; lifting a pause or a freeze takes two people.
 - An operations person proposes to resume the caller's paused tenant (`propose_resume`) or to unfreeze one of its frozen servicing books (`propose_unfreeze`), with a reason, an evidence reference and a lifetime.
 - The proposal records the exposure that the lift lets execution meet again: the authority epoch; for a resume the pause reason and control version; for each book its restriction, incidents, disputed debit (X900), deficit (X901), unresolved committed instructions, held principal and earlier unfreezes. The digest covers the proposal, the exposure and the maker.
@@ -229,7 +238,7 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - A reservation (J05) debits the merchant's available entitlement (M200) and credits the available processor claim (P100), both with a floor, so it is limited by the entitlement and by the accessible backing together. A debit nobody can attribute lowers P100 and leaves M200: the merchant is still owed that amount, but it cannot be reserved.
 - `tests/unit/pool-model.test.ts` models a pool shared by several merchants, with the foundation's example of two claims of 70 on a pool of 140 with 40 restricted. Per-merchant checks against a copied backing break it.
 
-**Errors.** `VR401` binding/purpose, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role or settlement destination not in force (none approved, or the latest still cooling), a resume or unfreeze during a recovery, or a deficit or recovery gap, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
+**Errors.** `VR401` binding/purpose, or a service login approving a payout, `VR402` funds or budget, `VR403` scope, `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role or settlement destination not in force (none approved, or the latest still cooling), a resume or unfreeze during a recovery, or a deficit or recovery gap, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
 
 ## Not in P0
 
@@ -241,6 +250,7 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - Read models and a merchant read API. Visibility exists in the database: a merchant API login sees only its own accounts (0009) and no login or person recorded in its rows (0012).
 - Correction types other than a prefund amount: paid-invoice credit notes, loss allocations, external payment reversals, and corrections of other servicing recognitions. A correction larger than the available entitlement needs loss allocation.
 - For settlement destinations: the merchant's own confirmation of, or objection to, a change; delivery of the change alerts (the outbox records them); limits on the first settlements to a new destination; and settlement batches with a batch digest. Choosing the production cooling period is a policy decision; the kernel enforces the period a book was created with.
+- For payouts: the step-up challenge that shows the checker the amount and the beneficiary, which belongs to the identity provider (the kernel binds the approval to the instruction digest); velocity caps over many payouts below the review thresholds; and the delivery of the alerts (the outbox records them). Choosing production thresholds is a policy decision; the kernel enforces the thresholds a book was created with.
 - Party roles other than MERCHANT and FUND_HOLDER. Group headquarters, operating entity and player-payment country are not separate attributes; a role records one jurisdiction.
 - Approved reconstruction of an order or configuration missing from a backup; lost receipt history; key loss; infrastructure backup and restore. The restore exercise copies a database inside one server, and its receipts are test inputs, not an independent store.
 - Production key management.

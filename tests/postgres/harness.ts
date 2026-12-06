@@ -472,15 +472,66 @@ export async function resume(w: MerchantWorld, f?: FinancePair): Promise<Resumed
   return approveResume(fin.checkerB, await proposeResume(w));
 }
 
+/** A settlement batch (0024): proposed by a finance maker, approved by a different person, committed by
+ *  operations exactly as approved. */
+export interface BatchProposal {
+  proposal_id: string; payload_digest: string; expires_at: string; total: string; lines: string[];
+  destination_id: string; destination_version: number; due_at: string;
+}
+export interface ApprovedBatch {
+  batch_id: string; state: string; total: string; due_at: string; expires_at: string; destination_version: number;
+}
+export interface BatchLine { line: number; obligation_id: string; journal_id: string; amount: string; state: string }
+export interface CommittedBatch {
+  batch_id: string; state: string; total: string; destination_id: string; destination_version: number;
+  lines: BatchLine[]; replayed: boolean;
+}
+/** One line of a batch, as a settlement used to be before 0024. */
 export interface Settlement {
   obligation_id: string; journal_id: string; state: string; destination_id: string; destination_version: number;
-  replayed: boolean;
+  replayed: boolean; batch_id: string;
 }
 
-/** J13 to the world's settlement destination. */
-export async function commitSettlement(w: MerchantWorld, amount: string, key = `settle-${uid()}`): Promise<Settlement> {
-  const d = await settlementDestination(w);
-  return w.ops.call<Settlement>('commit_settlement', [key, w.book, amount, d.destination_id]);
+export const proposeBatch = (k: Kernel, book: string, destination: string, amounts: string[],
+                             o: { dueAt?: Date; ttlSeconds?: number; reason?: string; evidence?: string } = {}) =>
+  k.call<BatchProposal>('propose_settlement_batch', [book, destination, amounts,
+    (o.dueAt ?? new Date(Date.now() + 86_400_000)).toISOString(), o.reason ?? 'weekly settlement of released collections',
+    o.evidence ?? `settlement-statement-${uid()}`, o.ttlSeconds ?? 600]);
+export const approveBatch = (k: Kernel, p: BatchProposal) =>
+  k.call<ApprovedBatch>('approve_settlement_batch', [p.proposal_id, p.payload_digest]);
+export const commitBatch = (k: Kernel, batch: string, digest: string, key = `settle-${uid()}`) =>
+  k.call<CommittedBatch>('commit_settlement', [key, batch, digest]);
+
+const settlers = new WeakMap<MerchantWorld, Promise<FinancePair>>();
+/** The finance people who propose and approve the world's settlement batches, made once per world. */
+export function settlementFinance(w: MerchantWorld): Promise<FinancePair> {
+  let f = settlers.get(w);
+  if (!f) settlers.set(w, (f = financeFor(w.tenant)));
+  return f;
+}
+
+/** A batch to a destination: finance person A proposes, person B approves, operations commits. */
+export async function settleBatch(w: MerchantWorld, destination: string, amounts: string[],
+                                  o: { f?: FinancePair; ops?: Kernel; key?: string } = {}): Promise<CommittedBatch> {
+  const fin = o.f ?? await settlementFinance(w);
+  const p = await proposeBatch(fin.makerA, w.book, destination, amounts);
+  await approveBatch(fin.checkerB, p);
+  return commitBatch(o.ops ?? w.ops, p.proposal_id, p.payload_digest, o.key);
+}
+
+/** A one-line batch, as one settlement. */
+export async function settleTo(w: MerchantWorld, destination: string, amount = '100',
+                               o: { f?: FinancePair; ops?: Kernel } = {}): Promise<Settlement> {
+  const b = await settleBatch(w, destination, [amount], o);
+  const line = b.lines[0]!;
+  return { obligation_id: line.obligation_id, journal_id: line.journal_id, state: line.state,
+           destination_id: b.destination_id, destination_version: b.destination_version, replayed: b.replayed,
+           batch_id: b.batch_id };
+}
+
+/** J13 to the world's settlement destination, as a one-line batch. */
+export async function commitSettlement(w: MerchantWorld, amount: string): Promise<Settlement> {
+  return settleTo(w, (await settlementDestination(w)).destination_id, amount);
 }
 
 export async function collect(w: MerchantWorld, amount: string, release = true):
@@ -575,7 +626,11 @@ export async function rejectsWith(p: Promise<unknown>, code: string, message?: R
   }
   let shown: string;
   try {
-    shown = JSON.stringify(result) ?? String(result);
+    // A query's result: what ran and what it returned, not the driver's internals.
+    const q = result as { command?: unknown; rowCount?: unknown; rows?: unknown } | null;
+    const brief = q !== null && typeof q === 'object' && 'command' in q && 'rowCount' in q
+      ? { command: q.command, rowCount: q.rowCount, rows: q.rows } : result;
+    shown = JSON.stringify(brief) ?? String(result);
   } catch {
     shown = String(result);
   }

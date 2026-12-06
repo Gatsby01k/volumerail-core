@@ -10,14 +10,12 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, approveDestination, assertBookIntegrity, cooled, financeFor, merchantWorld, prefund, proposeDestination,
-  provisioner, rejectsWith, row, scalar, sha, sleep, uid,
-  type Destination, type DestinationProposal, type MerchantWorld, type Settlement,
+  provisioner, rejectsWith, row, scalar, settleTo, sha, sleep, uid,
+  type Destination, type DestinationProposal,
 } from './harness.ts';
 
 const approve = (k: Kernel, p: DestinationProposal) =>
   k.call<Omit<Destination, 'digest' | 'country'>>('approve_settlement_destination', [p.proposal_id, p.payload_digest]);
-const settleTo = (w: MerchantWorld, destination: string, amount = '100') =>
-  w.ops.call<Settlement>('commit_settlement', [`settle-${uid()}`, w.book, amount, destination]);
 /** How many seconds after its approval a version takes effect. */
 const waits = (d: { destination_id: string }) => scalar<number>(
   `SELECT extract(epoch FROM vr.destination_usable_from(d) - d.effective_at)::int FROM vr.settlement_destination d

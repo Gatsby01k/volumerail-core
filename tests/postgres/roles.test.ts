@@ -4,8 +4,9 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  admin, bound, collect, createLogin, kernelFor, merchantWorld, observe, payout, person, prefund, provisioner,
-  rejectsWith, row, settlementDestination, uid, uuid,
+  admin, approveBatch, bound, collect, commitBatch, createLogin, kernelFor, merchantWorld, observe, payout,
+  person, prefund, proposeBatch, provisioner, rejectsWith, row, settlementDestination, settlementFinance, uid,
+  uuid,
 } from './harness.ts';
 
 describe('roles and tenant isolation', () => {
@@ -101,8 +102,10 @@ describe('roles and tenant isolation', () => {
     await rejectsWith(observe(a, { assertion: 'PREFUND_RECEIPT', amount: '5', movementRef: `m-${uid()}`, perimeter: b.perimeter }), 'VR403');
     const obsB = await observe(b, { assertion: 'PREFUND_RECEIPT', amount: '5', movementRef: `m-${uid()}` });
     await rejectsWith(a.recon.call('recognize_prefund', [obsB]), 'VR403');
-    await rejectsWith(a.ops.call('commit_settlement', [`s-${uid()}`, b.book, '1', (await settlementDestination(b)).destination_id]),
-      'VR403');
+    const fb = await settlementFinance(b);
+    const batchB = await proposeBatch(fb.makerA, b.book, (await settlementDestination(b)).destination_id, ['1']);
+    await approveBatch(fb.checkerB, batchB);
+    await rejectsWith(commitBatch(a.ops, batchB.proposal_id, batchB.payload_digest), 'VR403');
   });
 
   test('pooled connections keep their login identity: settings and role switches cannot change the tenant', async () => {

@@ -81,6 +81,7 @@ const T = {
   beneficiaryCaps: 'tests/postgres/beneficiary-caps.test.ts',
   scopes: 'tests/postgres/scopes.test.ts',
   checker: 'tests/postgres/checker.test.ts',
+  batches: 'tests/postgres/batches.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -108,6 +109,13 @@ const COUNT_ONCE = { file: T.backing, test: 'one external account is counted onc
 const BACKING_CAP = { file: T.backing, test: 'a reservation is limited by the accessible backing' };
 const COOLING_POLICY = 'Threat model, merchant account takeover: "allowlist/cooling policy and limits; change alerts"';
 const SESSION_THEFT = { file: T.cooling, test: 'session theft + changed destination' };
+const PROPOSE_BATCH = 'vr_api.propose_settlement_batch(uuid,uuid,text[],timestamp with time zone,text,text,integer)';
+const APPROVE_BATCH = 'vr_api.approve_settlement_batch(uuid,text)';
+const COMMIT_SETTLEMENT = 'vr_api.commit_settlement(text,uuid,text)';
+const TAMPERING = 'Threat model, settlement instruction tampering: "Allowlisted verified bank; batch digest; distinct reviewer"';
+const ALTERED = { file: T.batches, test: 'altered batch after approval' };
+const BATCH_ONCE = { file: T.batches, test: 'operations commits it once' };
+const PARTIAL_RECEIPT = { file: T.batches, test: 'no batch-wide success on one receipt' };
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -535,13 +543,13 @@ export const VARIANTS: UnsafeVariant[] = [
     id: 'U27',
     title: 'A settlement goes to a superseded destination',
     property: 'A settlement goes only to the destination version in force',
-    foundation: 'Threat model, settlement instruction tampering: "Allowlisted verified bank; batch digest; distinct reviewer"',
+    foundation: TAMPERING,
     edits: [{
-      kind: 'function', fn: 'vr_api.commit_settlement(text,uuid,text,uuid)',
+      kind: 'function', fn: COMMIT_SETTLEMENT,
       find: '  IF d.version <> v_latest.version THEN',
-      replace: '  IF false THEN -- UNSAFE: any approved version of the book will do',
+      replace: '  IF false THEN -- UNSAFE: an approved batch commits to the version it named, superseded or not',
     }],
-    probes: [DESTINATION_CHANGE],
+    probes: [ALTERED],
     expect: 'killed',
   },
   {
@@ -760,7 +768,11 @@ export const VARIANTS: UnsafeVariant[] = [
     property: 'A changed destination takes effect only after the cooling period; nothing settles before then',
     foundation: COOLING_POLICY,
     edits: [{
-      kind: 'function', fn: 'vr_api.commit_settlement(text,uuid,text,uuid)',
+      kind: 'function', fn: PROPOSE_BATCH,
+      find: '  IF now() < vr.destination_usable_from(v_latest) THEN',
+      replace: '  IF false THEN -- UNSAFE: a batch names a new destination from its approval',
+    }, {
+      kind: 'function', fn: COMMIT_SETTLEMENT,
       find: '  IF now() < vr.destination_usable_from(v_latest) THEN',
       replace: '  IF false THEN -- UNSAFE: a new destination is in force from its approval',
     }],
@@ -1511,5 +1523,106 @@ export const VARIANTS: UnsafeVariant[] = [
     expect: 'held',
     heldBy: 'the table constraint login_binding_checker_person still refuses the binding, and the command reports it as '
           + 'the same refusal (VR422)',
+  },
+  {
+    id: 'U103',
+    title: 'Operations commits a settlement batch under any digest',
+    property: 'Operations commits exactly the approved batch: the digest it names must be the approved one',
+    foundation: TAMPERING,
+    edits: [{
+      kind: 'function', fn: COMMIT_SETTLEMENT,
+      find: '  IF p_payload_digest IS DISTINCT FROM b.payload_digest OR vr.settlement_batch_digest(p) <> b.payload_digest THEN',
+      replace: "  IF vr.settlement_batch_digest(p) <> b.payload_digest THEN -- UNSAFE: the caller's digest is not compared",
+    }],
+    probes: [ALTERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U104',
+    title: 'A commit trusts the stored digest of an edited settlement batch',
+    property: 'A batch edited after its approval no longer matches it and commits nothing',
+    foundation: 'Threat model, settlement instruction tampering: "altered batch after approval test"',
+    edits: [{
+      kind: 'function', fn: COMMIT_SETTLEMENT,
+      find: '  IF p_payload_digest IS DISTINCT FROM b.payload_digest OR vr.settlement_batch_digest(p) <> b.payload_digest THEN',
+      replace: '  IF p_payload_digest IS DISTINCT FROM b.payload_digest THEN -- UNSAFE: the stored batch is not digested again',
+    }],
+    probes: [ALTERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U105',
+    title: 'The maker approves their own settlement batch',
+    property: 'A settlement batch needs a second person, not a second login',
+    foundation: INDEPENDENT,
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker approves their own batch',
+    }],
+    probes: [BATCH_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U106',
+    title: 'An approval of a settlement batch ignores a destination change since its proposal',
+    property: 'A batch is approved only while the destination it names is still the one in force',
+    foundation: 'Merchant settlement workflow: "New bank/country/currency invalidates previous approval"',
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH,
+      find: '  IF v_latest.status IS DISTINCT FROM \'APPROVED\' OR v_latest.destination_id <> p.settlement_destination_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the allowlist is judged as it was at the proposal',
+    }],
+    probes: [ALTERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U107',
+    title: 'An approved settlement batch commits twice',
+    property: 'An approved batch commits once',
+    foundation: 'Approval envelope: "single-use consume event"',
+    edits: [{
+      kind: 'function', fn: COMMIT_SETTLEMENT,
+      find: "  IF b.state <> 'APPROVED' THEN",
+      replace: '  IF false THEN -- UNSAFE: a committed batch commits again',
+    }],
+    probes: [BATCH_ONCE, ALTERED],
+    expect: 'held',
+    heldBy: 'the table constraint obligation_batch_line, one obligation per line of a batch, refuses the second commit, and '
+          + 'the command reports it as the same refusal (VR409)',
+  },
+  {
+    id: 'U108',
+    title: 'A settlement batch is received on its first receipt',
+    property: 'A batch is received only when every line is discharged in full; one receipt does not complete it',
+    foundation: 'Merchant settlement workflow: "Partial receipt shows remaining amount; no batch-wide success on one receipt"',
+    edits: [{
+      kind: 'function', fn: 'vr.follow_batch_discharge()',
+      find: '     SET discharged_total = discharged_total + (NEW.discharged_total - OLD.discharged_total),',
+      replace: '     SET discharged_total = total, /* UNSAFE: one receipt completes the batch */',
+    }, {
+      kind: 'function', fn: 'vr.follow_batch_discharge()',
+      find: "THEN 'RECEIVED' ELSE 'PARTIAL' END,",
+      replace: "THEN 'RECEIVED' ELSE 'RECEIVED' END, /* UNSAFE: received on any receipt */",
+    }, {
+      kind: 'function', fn: 'vr.check_settlement_batch()',
+      find: '     OR v_discharged <> b.discharged_total THEN',
+      replace: '     OR false THEN -- UNSAFE: what was received is not recomputed',
+    }],
+    probes: [PARTIAL_RECEIPT],
+    expect: 'killed',
+  },
+  {
+    id: 'U109',
+    title: 'What a settlement batch received is not recomputed from its lines',
+    property: 'A batch\'s received total is the sum of what its lines received, recomputed at the end of every transaction',
+    foundation: 'Settlement: "Batch totals are independently recomputed; one partial line cannot mark the whole batch complete."',
+    edits: [{
+      kind: 'function', fn: 'vr.check_settlement_batch()',
+      find: '     OR v_discharged <> b.discharged_total THEN',
+      replace: '     OR false THEN -- UNSAFE: what was received is not recomputed',
+    }],
+    probes: [PARTIAL_RECEIPT],
+    expect: 'killed',
   },
 ];

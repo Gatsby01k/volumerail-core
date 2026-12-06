@@ -7,9 +7,10 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, approveDestination, bound, cooled, financeFor, merchantWorld, outboxTypes, person, platformWorld, prefund,
-  proposeDestination, rejectsWith, resume, row, scalar, settle, sha, sleep, uid, uuid,
-  type Destination, type DestinationProposal, type MerchantWorld, type Settlement,
+  admin, approveBatch, approveDestination, bound, commitBatch, cooled, financeFor, merchantWorld, outboxTypes, person,
+  platformWorld, prefund, proposeBatch, proposeDestination, rejectsWith, resume, row, scalar, settle, settlementFinance,
+  settleTo, sha, sleep, uid, uuid,
+  type CommittedBatch, type Destination, type DestinationProposal, type MerchantWorld,
 } from './harness.ts';
 
 type Approved = Omit<Destination, 'digest' | 'country'>;
@@ -19,8 +20,6 @@ const approve = (k: Kernel, p: DestinationProposal) =>
   k.call<Approved>('approve_settlement_destination', [p.proposal_id, p.payload_digest]);
 const revoke = (w: MerchantWorld, reason = 'suspected destination tampering') =>
   w.ops.call<Revoked>('revoke_settlement_destination', [w.book, reason]);
-const settleTo = (w: MerchantWorld, destination: string, amount = '100', key = `settle-${uid()}`) =>
-  w.ops.call<Settlement>('commit_settlement', [key, w.book, amount, destination]);
 const latestVersion = (book: string) =>
   scalar<string>('SELECT max(version)::text FROM vr.settlement_destination WHERE book_id = $1', [book]);
 const versionRow = (id: string) => row<Record<string, unknown>>(
@@ -64,7 +63,8 @@ describe('settlement destinations', () => {
     await rejectsWith(admin.query('UPDATE vr.obligation SET bank_destination_ref = $2 WHERE obligation_id = $1',
       [s.obligation_id, sha('elsewhere')]), 'VR500', /immutable/);
     const events = (await outboxTypes(w.tenant)).filter((t) => /^(approval|settlement)/.test(t));
-    assert.deepEqual(events, ['approval.proposed', 'settlement_destination.approved', 'settlement.committed']);
+    assert.deepEqual(events, ['approval.proposed', 'settlement_destination.approved', 'approval.proposed',
+                              'settlement_batch.approved', 'settlement.committed', 'settlement_batch.committed']);
   });
 
   test('an approval covers the exact destination: a mutated proposal, an expired one and malformed input are refused', async () => {
@@ -126,12 +126,20 @@ describe('settlement destinations', () => {
     await rejectsWith(settleTo(w, v2.destination_id), 'VR423', /version 2 is cooling until/);
     await cooled(v2);
     await rejectsWith(settleTo(w, v1.destination_id), 'VR412', /version 1 was superseded by version 2/);
+    // A commit replays by its key; the same key for another batch is refused (0024).
+    const fs = await settlementFinance(w);
+    const batch = async () => {
+      const p = await proposeBatch(fs.makerA, w.book, v2.destination_id, ['700']);
+      await approveBatch(fs.checkerB, p);
+      return p;
+    };
+    const [b1, b2] = [await batch(), await batch()];
     const key = `settle-${uid()}`;
-    const s = await settleTo(w, v2.destination_id, '700', key);
+    const s = await commitBatch(w.ops, b1.proposal_id, b1.payload_digest, key);
     assert.equal(s.destination_version, 2);
-    const again = await settleTo(w, v2.destination_id, '700', key);
-    assert.deepEqual([again.obligation_id, again.replayed], [s.obligation_id, true]);
-    await rejectsWith(settleTo(w, v1.destination_id, '700', key), 'VR409');
+    const again = await commitBatch(w.ops, b1.proposal_id, b1.payload_digest, key);
+    assert.deepEqual([again.lines[0]!.obligation_id, again.replayed], [s.lines[0]!.obligation_id, true]);
+    await rejectsWith(commitBatch(w.ops, b2.proposal_id, b2.payload_digest, key), 'VR409');
   });
 
   test('one operations person revokes the destination at once, also while paused; only two people restore settlement', async () => {
@@ -161,7 +169,8 @@ describe('settlement destinations', () => {
     assert.equal((await settleTo(w, v3.destination_id)).destination_version, 3);
     const events = (await outboxTypes(w.tenant)).filter((t) => t.startsWith('settlement'));
     assert.deepEqual(events, ['settlement_destination.approved', 'settlement_destination.revoked',
-                              'settlement_destination.approved', 'settlement.committed']);
+                              'settlement_destination.approved', 'settlement_batch.approved', 'settlement.committed',
+                              'settlement_batch.committed']);
   });
 
   test('destinations are tenant-scoped: another tenant can neither see, propose, approve, revoke nor settle to them', async () => {
@@ -179,6 +188,12 @@ describe('settlement destinations', () => {
     await rejectsWith(b.ops.call('revoke_settlement_destination', [a.book, 'not our book']), 'VR403');
     // Another tenant's destination, approved and in force there, is no destination of this book.
     await rejectsWith(settleTo(a, db.destination_id), 'VR403', /not an approved settlement destination of this book/);
+    // Nor can it approve or commit another tenant's settlement batch (0024).
+    const fsa = await settlementFinance(a);
+    const ba = await proposeBatch(fsa.makerA, a.book, da.destination_id, ['100']);
+    await rejectsWith(approveBatch(fb.checkerB, ba), 'VR403');
+    await approveBatch(fsa.checkerB, ba);
+    await rejectsWith(commitBatch(b.ops, ba.proposal_id, ba.payload_digest), 'VR403', /settlement batch is not in the caller's scope/);
     // A corporate book has no settlement destinations.
     const pw = await platformWorld();
     await rejectsWith(proposeDestination(pw.makerA, pw.book), 'VR403', /not a servicing book/);
@@ -223,19 +238,22 @@ describe('settlement destinations', () => {
     const gate = new Promise<void>((r) => { release = r; });
     const slow = await bound('operations', w.tenant, await person('ops'),
       { beforeCommit: async () => { reached(); await gate; } });
+    const fs = await settlementFinance(w);
+    const b = await proposeBatch(fs.makerA, w.book, current.destination_id, ['100']);
+    await approveBatch(fs.checkerB, b);
     try {
-      const settling = slow.call<Settlement>('commit_settlement', [`settle-${uid()}`, w.book, '100', current.destination_id]);
+      const settling = commitBatch(slow, b.proposal_id, b.payload_digest);
       await atCommit; // the settlement has passed every check and has not committed yet
       let done = false;
       const revoking = revoke(w).finally(() => { done = true; });
       await sleep(400);
       assert.equal(done, false, 'the revocation waits for the settlement in flight');
       release();
-      const s = await settling;
+      const s: CommittedBatch = await settling;
       const r = await revoking;
       assert.equal(await scalar<string>(
         `SELECT (o.created_at < d.effective_at)::text FROM vr.obligation o, vr.settlement_destination d
-          WHERE o.obligation_id = $1 AND d.destination_id = $2`, [s.obligation_id, r.destination_id]), 'true',
+          WHERE o.obligation_id = $1 AND d.destination_id = $2`, [s.lines[0]!.obligation_id, r.destination_id]), 'true',
         'the settlement happened before the revocation took effect');
       await rejectsWith(settleTo(w, current.destination_id), 'VR423', /no approved settlement destination in force/);
     } finally {

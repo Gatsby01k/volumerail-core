@@ -82,6 +82,7 @@ const T = {
   scopes: 'tests/postgres/scopes.test.ts',
   checker: 'tests/postgres/checker.test.ts',
   batches: 'tests/postgres/batches.test.ts',
+  rejection: 'tests/postgres/rejection.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -116,6 +117,11 @@ const TAMPERING = 'Threat model, settlement instruction tampering: "Allowlisted 
 const ALTERED = { file: T.batches, test: 'altered batch after approval' };
 const BATCH_ONCE = { file: T.batches, test: 'operations commits it once' };
 const PARTIAL_RECEIPT = { file: T.batches, test: 'no batch-wide success on one receipt' };
+const REJECT_PAYOUT = 'vr_api.reject_payout(uuid,text,text)';
+const REJECT_BATCH = 'vr_api.reject_settlement_batch(uuid,text,text)';
+const SELF_CHECK = 'Adjustment workflow: "Cannot self-check"';
+const PAYOUT_REJECTED = { file: T.rejection, test: 'a checker rejects a payout under review with a reason' };
+const BATCH_REJECTED = { file: T.rejection, test: 'a finance checker rejects a settlement batch proposal' };
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -1623,6 +1629,90 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '     OR false THEN -- UNSAFE: what was received is not recomputed',
     }],
     probes: [PARTIAL_RECEIPT],
+    expect: 'killed',
+  },
+  {
+    id: 'U110',
+    title: 'A rejected payout keeps its hold',
+    property: 'A rejected payout is released at once: principal and fee cap return to available, and its instruction is '
+            + 'cancelled before dispatch, for good',
+    foundation: 'Common states: "partial/error distinguishes \'request rejected internally\' from \'external result unknown\'"',
+    edits: [{
+      kind: 'function', fn: REJECT_PAYOUT,
+      find: "  v_journal := vr.release_precommit(c.tenant_id, v_book.book_id, p_instruction_id, 'payout.rejected');",
+      replace: '  v_journal := NULL; -- UNSAFE: the rejection is recorded and the hold stays reserved',
+    }],
+    probes: [PAYOUT_REJECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U111',
+    title: 'A reading key rejects payouts',
+    property: 'Rejecting a payout needs the checker scope: a key that only reads cannot cancel the payouts under review',
+    foundation: MAKER_CHECKER,
+    edits: [{
+      kind: 'function', fn: REJECT_PAYOUT,
+      find: "vr.require_api_scope('checker')",
+      replace: "vr.require_api_scope('read') /* UNSAFE: a reading key rejects payouts */",
+    }],
+    probes: [PAYOUT_REJECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U112',
+    title: 'The maker of a payout rejects it',
+    property: 'The checker of a payout, approving or rejecting, is a person other than its maker, whichever logins either uses',
+    foundation: SELF_CHECK,
+    edits: [{
+      kind: 'function', fn: REJECT_PAYOUT,
+      find: '  IF c.person_id = r.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker rejects their own payout',
+    }],
+    probes: [PAYOUT_REJECTED],
+    expect: 'held',
+    heldBy: 'the table constraint payout_review_independent still refuses the rejection, and the command reports it as '
+          + 'the same refusal (VR428)',
+  },
+  {
+    id: 'U113',
+    title: 'A finance maker rejects their own settlement batch',
+    property: 'The checker of a batch proposal, approving or rejecting, is a person other than its maker',
+    foundation: SELF_CHECK,
+    edits: [{
+      kind: 'function', fn: REJECT_BATCH,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker rejects their own batch',
+    }],
+    probes: [BATCH_REJECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U114',
+    title: 'A settlement batch proposal is decided twice',
+    property: 'A proposal is decided once: an approved batch is not rejected afterwards, nor a rejected proposal again',
+    foundation: 'Approval envelope: "single-use consume event"',
+    edits: [{
+      kind: 'function', fn: REJECT_BATCH,
+      find: '  IF EXISTS (SELECT 1 FROM vr.approval_consumption x WHERE x.proposal_id = p_proposal_id) THEN',
+      replace: '  IF false THEN -- UNSAFE: a decided proposal is decided again',
+    }],
+    probes: [BATCH_REJECTED],
+    expect: 'held',
+    heldBy: 'the primary key of approval_consumption, one decision per proposal, refuses the second decision, and the '
+          + 'command reports it as the same refusal (VR409)',
+  },
+  {
+    id: 'U115',
+    title: 'A rejection of a settlement batch names any digest',
+    property: 'A checker decides on the exact digest of the proposal it was shown',
+    foundation: 'Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague \'approve '
+              + 'action\' screen"',
+    edits: [{
+      kind: 'function', fn: REJECT_BATCH,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: a rejection names any digest',
+    }],
+    probes: [BATCH_REJECTED],
     expect: 'killed',
   },
 ];

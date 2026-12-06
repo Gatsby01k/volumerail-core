@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 52 killed, 4 held, 56 in total.**
+**Result: every variant behaved as expected — 57 killed, 4 held, 61 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -71,6 +71,11 @@ These variants show that these particular defects are detected. They do not show
 | U54 | A review that nobody approved makes its beneficiary known | A beneficiary is known to a tenant only once a checker has approved a payout to it | KILLED | **KILLED** |
 | U55 | A payout of exactly the high-value threshold needs no checker | A payout of at least the book's high-value threshold needs a checker | KILLED | **KILLED** |
 | U56 | A payout to a new beneficiary needs no checker | A payout of at least the book's new-beneficiary threshold to a beneficiary no checker has approved needs a checker | KILLED | **KILLED** |
+| U57 | Payouts past the amount cap need no checker | Payouts that need no checker take at most the book's amount cap within its window | KILLED | **KILLED** |
+| U58 | A payout counts against the caps only once it is dispatched | A payout that needed no checker counts against the caps from its acceptance until it is cancelled | KILLED | **KILLED** |
+| U59 | Payouts past the count cap need no checker | At most the book's count cap of payouts within its window need no checker | KILLED | **KILLED** |
+| U60 | The caps leave out the payout being accepted | A payout needs no checker only if what it takes, added to what the window already took, stays within the caps | KILLED | **KILLED** |
+| U61 | Payouts of one book do not wait for each other | Payouts accepted at the same time cannot pass the caps together | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -892,7 +897,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + null
 - {
 -   high_value: false,
--   new_beneficiary: true
+-   new_beneficiary: true,
+-   over_velocity: false
 - }
 ```
 
@@ -913,7 +919,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + null
 - {
 -   high_value: true,
--   new_beneficiary: false
+-   new_beneficiary: false,
+-   over_velocity: false
 - }
 ```
 
@@ -934,6 +941,117 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + null
 - {
 -   high_value: false,
--   new_beneficiary: true
+-   new_beneficiary: true,
+-   over_velocity: false
+- }
+```
+
+## U57 — Payouts past the amount cap need no checker
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "velocity caps and merchant customer validation".
+
+Edits:
+
+- `vr_api.accept_payout: v_over := false AND v_used_amount + v_amount > v_book.payout_velocity_amount -- UNSAFE: the amount cap is ignored`
+
+Probe `tests/postgres/velocity.test.ts` › payout API key compromise: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ null
+- {
+-   high_value: false,
+-   new_beneficiary: false,
+-   over_velocity: true
+- }
+```
+
+## U58 — A payout counts against the caps only once it is dispatched
+
+Mirrors the foundation's control: Threat model: "Payout API key compromise; attacker submits valid-looking withdrawals".
+
+Edits:
+
+- `vr.payout_velocity_used: AND o.state NOT IN ('CANCELLED', 'RESERVED') -- UNSAFE: payouts not yet dispatched take nothing`
+
+Probe `tests/postgres/velocity.test.ts` › payout API key compromise: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ null
+- {
+-   high_value: false,
+-   new_beneficiary: false,
+-   over_velocity: true
+- }
+```
+
+## U59 — Payouts past the count cap need no checker
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "velocity caps and merchant customer validation".
+
+Edits:
+
+- `vr_api.accept_payout: ; -- UNSAFE: the count cap is ignored`
+
+Probe `tests/postgres/velocity.test.ts` › the window: what payouts took leaves the caps: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ null
+- {
+-   high_value: false,
+-   new_beneficiary: false,
+-   over_velocity: true
+- }
+```
+
+## U60 — The caps leave out the payout being accepted
+
+Mirrors the foundation's control: Approval envelope: "Ordinary small payouts can use policy-approved merchant API authority within caps after onboarding".
+
+Edits:
+
+- `vr_api.accept_payout: v_over := v_used_amount > v_book.payout_velocity_amount -- UNSAFE: the payout itself is not counted`
+
+Probe `tests/postgres/velocity.test.ts` › what counts: every payout accepted in the window: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ null
+- {
+-   high_value: false,
+-   new_beneficiary: false,
+-   over_velocity: true
+- }
+```
+
+## U61 — Payouts of one book do not wait for each other
+
+Mirrors the foundation's control: Capacity: "Reserve transaction locks account limits and funding rows".
+
+Edits:
+
+- `vr_api.accept_payout: SELECT * INTO v_book FROM vr.book WHERE book_id = p_book_id AND tenant_id = c.tenant_id; -- UNSAFE: payouts of a book read the caps side by side`
+
+Probe `tests/postgres/velocity.test.ts` › payouts accepted at the same time cannot pass the caps together: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ null
+- {
+-   high_value: false,
+-   new_beneficiary: false,
+-   over_velocity: true
 - }
 ```

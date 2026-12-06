@@ -52,6 +52,14 @@ async function attemptsOf(deliveryId: string): Promise<AttemptRow[]> {
 }
 
 const claim = (k: Kernel, leaseSeconds = 60, limit = 10) => k.call<Claimed[]>('claim_notifications', [limit, leaseSeconds]);
+/** What a claim returned, as "channel name, attempt", sorted: an assertion on it prints the same in every run. */
+async function claimed(k: Kernel, leaseSeconds = 60, limit = 10): Promise<string[]> {
+  const got = await claim(k, leaseSeconds, limit);
+  const names = new Map((await admin.query<{ channel_id: string; name: string }>(
+    'SELECT channel_id::text, name FROM vr.notification_channel WHERE channel_id = ANY ($1::uuid[])',
+    [got.map((c) => c.channel_id)])).rows.map((r) => [r.channel_id, r.name]));
+  return got.map((c) => `${names.get(c.channel_id)}, attempt ${c.attempt}`).sort();
+}
 const opsPerson = (w: MerchantWorld) =>
   scalar<string>('SELECT person_id::text FROM vr.login_binding WHERE login_name = $1', [w.ops.login]);
 
@@ -147,7 +155,7 @@ describe('notification delivery', () => {
       { ok: false, reason: 'mismatch' });
 
     // Nothing is left to claim. Each delivery records one attempt, delivered, by the worker's login.
-    assert.deepEqual(await claim(w.recon), []);
+    assert.deepEqual(await claimed(w.recon), []);
     for (const s of sent) {
       assert.deepEqual(await attemptsOf(s.delivery_id),
         [{ attempt: 1, outcome: 'DELIVERED', status_code: 200, error: null, login: w.recon.login }]);
@@ -195,7 +203,7 @@ describe('notification delivery', () => {
     const [first] = await deliverOnce(w.recon, receiver, KEYS);
     assert.deepEqual([first!.attempt, first!.outcome, first!.state], [1, 'FAILED', 'PENDING']);
     assert.equal(await backoff(first!.delivery_id), 1);
-    assert.deepEqual(await claim(w.recon), [], 'not due before its backoff');
+    assert.deepEqual(await claimed(w.recon), [], 'not due before its backoff');
     await sleep(1100);
     const [second] = await deliverOnce(w.recon, receiver, KEYS);
     assert.deepEqual([second!.attempt, second!.outcome, second!.state], [2, 'FAILED', 'PENDING']);
@@ -204,7 +212,7 @@ describe('notification delivery', () => {
     receiver.answer = 'none';
     const [third] = await deliverOnce(w.recon, receiver, KEYS);
     assert.deepEqual([third!.attempt, third!.outcome, third!.state], [3, 'FAILED', 'DEAD']);
-    assert.deepEqual(await claim(w.recon), []);
+    assert.deepEqual(await claimed(w.recon), []);
 
     // Every attempt sent the same body about the same event; the record keeps each outcome.
     assert.equal(new Set(receiver.requests.map((r) => r.body)).size, 1);
@@ -236,7 +244,7 @@ describe('notification delivery', () => {
     // The first worker claims for a second and dies before it reports.
     const [a] = await claim(w.recon, 1);
     assert.equal(a!.attempt, 1);
-    assert.deepEqual(await claim(second, 60), [], 'a held delivery is not claimed again');
+    assert.deepEqual(await claimed(second, 60), [], 'a held delivery is not claimed again');
     await sleep(1100);
     const [b] = await claim(second, 1);
     assert.deepEqual([b!.delivery_id, b!.attempt, b!.event_id, b!.body], [a!.delivery_id, 2, a!.event_id, a!.body]);
@@ -260,14 +268,14 @@ describe('notification delivery', () => {
     assert.equal(after.state, 'DELIVERED');
     assert.deepEqual((await attemptsOf(a!.delivery_id)).map((x) => [x.attempt, x.outcome, x.status_code, x.login]),
       [[1, 'FAILED', 503, w.recon.login], [2, 'DELIVERED', 200, second.login], [3, 'DELIVERED', 204, w.recon.login]]);
-    assert.deepEqual(await claim(w.recon), []);
+    assert.deepEqual(await claimed(w.recon), []);
 
     // A delivery whose last allowed attempt lost its lease gives up at the next claim: it does not go out again.
     const once = await channel(w, 'once', ['order.reserved'], { maxAttempts: 1 });
     await payout(w, { amount: '100' });
-    assert.deepEqual((await claim(w.recon, 1)).map((x) => x.channel_id).sort(), [hooks.channel_id, once.channel_id].sort());
+    assert.deepEqual(await claimed(w.recon, 1), ['hooks, attempt 1', 'once, attempt 1']);
     await sleep(1100);
-    assert.deepEqual((await claim(w.recon, 60)).map((x) => [x.channel_id, x.attempt]), [[hooks.channel_id, 2]]);
+    assert.deepEqual(await claimed(w.recon, 60), ['hooks, attempt 2']);
     assert.deepEqual(await row(
       'SELECT state, attempts, dead_at IS NOT NULL AS ended FROM vr.notification_delivery WHERE channel_id = $1',
       [once.channel_id]), { state: 'DEAD', attempts: 1, ended: true });
@@ -324,7 +332,7 @@ describe('notification delivery', () => {
     }
     const pending = await scalar<string>('SELECT delivery_id::text FROM vr.notification_delivery WHERE channel_id = $1',
       [hooks.channel_id]);
-    assert.deepEqual(await claim(other.recon), []);
+    assert.deepEqual(await claimed(other.recon), []);
     await rejectsWith(other.recon.call('report_notification', [pending, uuid(), true, 200, null]), 'VR403');
     await rejectsWith(other.ops.call('disable_notification_channel', [hooks.channel_id, 'not their channel']), 'VR403');
 
@@ -358,7 +366,7 @@ describe('notification delivery', () => {
      + 'commands changes a channel, a delivery or an attempt', async () => {
     const w = await merchantWorld();
     const j = (...parts: string[]): string => parts.join('');
-    for (const [endpoint, message] of [
+    for (const [i, [endpoint, message]] of ([
       ['http://hooks.merchant.example/vr', /https URL/],
       ['https://127.0.0.1/vr', /private, loopback/],
       ['https://10.20.30.40/vr', /private, loopback/],
@@ -379,12 +387,12 @@ describe('notification delivery', () => {
       ['https://hooks.merchant.example/vr#top', /fragment/],
       ['https://hooks.merchant.example:0/vr', /port/],
       ['https://hooks.merchant.example/v r', /spaces/],
-    ] as [string, RegExp][]) {
-      await rejectsWith(channel(w, `c-${uid()}`, ['order.reserved'], { endpoint }), 'VR422', message);
+    ] as [string, RegExp][]).entries()) {
+      await rejectsWith(channel(w, `refused-${i}`, ['order.reserved'], { endpoint }), 'VR422', message);
     }
-    for (const endpoint of ['https://hooks.merchant.example/vr?topic=payouts', 'https://203.0.114.7:8443/vr',
-                            'https://[2a00:1450:4001::1]/vr', 'https://HOOKS.Merchant.Example./vr']) {
-      assert.equal((await channel(w, `c-${uid()}`, ['order.reserved'], { endpoint })).state, 'ACTIVE', endpoint);
+    for (const [i, endpoint] of ['https://hooks.merchant.example/vr?topic=payouts', 'https://203.0.114.7:8443/vr',
+                                 'https://[2a00:1450:4001::1]/vr', 'https://HOOKS.Merchant.Example./vr'].entries()) {
+      assert.equal((await channel(w, `accepted-${i}`, ['order.reserved'], { endpoint })).state, 'ACTIVE', endpoint);
     }
 
     await rejectsWith(channel(w, 'unknown-types', ['order.reserved', 'order.teleported', 'payout.stolen']), 'VR422',

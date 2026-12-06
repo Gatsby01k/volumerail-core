@@ -91,9 +91,15 @@ describe('migrations', () => {
          AND (has_table_privilege(g.oid, c.oid, 'INSERT') OR has_table_privilege(g.oid, c.oid, 'UPDATE')
               OR has_table_privilege(g.oid, c.oid, 'DELETE') OR has_table_privilege(g.oid, c.oid, 'TRUNCATE'))`), [],
       'no runtime group can write a table');
-    assert.deepEqual(await q(`SELECT i.table, i.column FROM (${IDENTITY_COLUMNS_SQL}) i
-                               WHERE has_column_privilege('vr_rt_api', i.relid, i.attnum, 'SELECT')`),
-      [], 'no merchant-facing login reads a login or a person');
+    assert.deepEqual(await q(`SELECT g.rolname AS group, i.table, i.column FROM (${IDENTITY_COLUMNS_SQL}) i
+                                CROSS JOIN (VALUES ('vr_rt_api'), ('vr_rt_gateway'), ('vr_rt_evidence'),
+                                                   ('vr_rt_reconciliation')) AS g (rolname)
+                               WHERE has_column_privilege(g.rolname, i.relid, i.attnum, 'SELECT')`),
+      [], 'no merchant-facing or service login reads a login or a person');
+    // Staff read whole rows: there is something to hide, and the check above sees it.
+    assert.ok((await q(`SELECT 1 FROM (${IDENTITY_COLUMNS_SQL}) i
+                         WHERE has_column_privilege('vr_rt_finance', i.relid, i.attnum, 'SELECT')`)).length > 0,
+      'finance reads the identity columns');
     const commands = await q(`
       SELECT p.proname::text AS proname, array_agg(g.rolname::text ORDER BY g.rolname) AS groups
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace CROSS JOIN pg_roles g

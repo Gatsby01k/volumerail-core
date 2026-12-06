@@ -87,7 +87,9 @@ const GATE = 'vr.require_execution_open(vr.tenant,vr.book)';
 const CORRECTION_EVIDENCE = { file: T.corrections, test: 'a correction rests on a verified statement line about the same movement' };
 const APPROVE_DESTINATION = 'vr_api.approve_settlement_destination(uuid,text)';
 const DESTINATION_CHANGE = { file: T.destinations, test: 'a change of destination needs its own approval' };
-const NO_IDENTITY_READ = { file: T.identities, test: 'nothing a merchant login can read names a login or a person' };
+const NO_IDENTITY_READ = { file: T.identities, test: 'nothing a merchant or service login can read names a login or a person' };
+const SERVICE_PRINCIPALS = 'Roles: "Service principals are distinct from human sessions."; corrections: "Identity mapping is '
+                         + 'private."';
 const APPROVE_RESUME = 'vr_api.approve_resume(uuid,text)';
 const APPROVE_UNFREEZE = 'vr_api.approve_unfreeze(uuid,text)';
 const UNFREEZABLE = 'vr.require_unfreezable(vr.book)';
@@ -1212,6 +1214,33 @@ export const VARIANTS: UnsafeVariant[] = [
     property: 'The mapping of logins to persons stays private to staff',
     foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
     edits: [{ kind: 'grant', table: 'vr.notification_attempt', role: 'vr_rt_api' }],
+    probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U81',
+    title: 'The gateway reads who proposed each approval',
+    property: 'Service logins read no login and no person; only staff map logins to persons',
+    foundation: SERVICE_PRINCIPALS,
+    edits: [{ kind: 'grant', table: 'vr.approval_proposal', role: 'vr_rt_gateway' }],
+    probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U82',
+    title: 'The evidence service reads which merchant person checked a payout',
+    property: 'Service logins read no login and no person; only staff map logins to persons',
+    foundation: SERVICE_PRINCIPALS,
+    edits: [{ kind: 'grant', table: 'vr.payout_review', role: 'vr_rt_evidence' }],
+    probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U83',
+    title: 'The notifications worker reads who disabled a channel',
+    property: 'Service logins read no login and no person; only staff map logins to persons',
+    foundation: SERVICE_PRINCIPALS,
+    edits: [{ kind: 'grant', table: 'vr.notification_channel', role: 'vr_rt_reconciliation' }],
     probes: [NO_IDENTITY_READ],
     expect: 'killed',
   },

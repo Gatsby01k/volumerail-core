@@ -1,6 +1,6 @@
-// Staff identities (0012): merchant-facing logins read their tenant's rows without the logins and
-// persons recorded in them. The mapping of logins to persons, which approval rows hold, is private
-// ("Identity mapping is private"). Staff and service logins keep whole rows.
+// Staff identities (0012, 0020): merchant-facing and service logins read their tenant's rows without the
+// logins and persons recorded in them. The mapping of logins to persons, which approval rows hold, is
+// private ("Identity mapping is private"). Staff logins, operations and finance, keep whole rows.
 
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -28,6 +28,8 @@ interface Identity { table: string; column: string }
 const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'notification_channel',
                   'observation', 'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
                   'settlement_destination'];
+/** Service logins read delivery attempts too, which the merchant-facing group does not read at all. */
+const SERVICE_NARROWED = [...NARROWED, 'notification_attempt'].sort();
 
 /** Everything a login can read in the kernel schema, as JSON text per table. */
 async function everythingReadable(k: Kernel): Promise<Map<string, string>> {
@@ -107,46 +109,58 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
 }
 
 describe('staff identities', () => {
-  test('merchant logins read their rows without the logins and persons recorded in them; staff read whole rows', async () => {
+  test('merchant and service logins read their rows without the logins and persons recorded in them; staff read whole '
+     + 'rows', async () => {
     const w = await merchantWorld();
     const fin = await financeFor(w.tenant);
     const d = await approveDestination(w, fin);
     const proposal = await scalar<string>('SELECT proposal_id::text FROM vr.settlement_destination WHERE destination_id = $1',
                                           [d.destination_id]);
+    const narrowed: [Kernel, string[]][] = [[w.api, NARROWED], [w.gateway, SERVICE_NARROWED], [w.evidence, SERVICE_NARROWED],
+                                            [w.recon, SERVICE_NARROWED]];
 
-    // Every identity column of the kernel is refused to a merchant login.
+    // Every identity column of the kernel is refused to a merchant login and to a service login.
     const identity = (await admin.query<Identity>(IDENTITY_COLUMNS_SQL)).rows;
     const names = identity.map((i) => `${i.table}.${i.column}`);
     for (const c of ['approval_proposal.maker_login', 'approval_proposal.maker_person_id', 'approval_consumption.checker_login',
                      'approval_consumption.checker_person_id', 'settlement_destination.recorded_by_person_id', 'journal.recorded_by',
-                     'login_binding.person_id', 'person.reference']) {
+                     'notification_attempt.claimed_by_login', 'login_binding.person_id', 'person.reference']) {
       assert.ok(names.includes(c), `${c} is an identity column`);
     }
-    for (const { table, column } of identity) {
-      await rejectsWith(w.api.pool.query(`SELECT ${ident(column)} FROM vr.${ident(table)} LIMIT 1`), '42501');
+    for (const [k] of narrowed) {
+      for (const { table, column } of identity) {
+        await rejectsWith(k.pool.query(`SELECT ${ident(column)} FROM vr.${ident(table)} LIMIT 1`), '42501');
+      }
+      await rejectsWith(k.pool.query('SELECT * FROM vr.approval_proposal'), '42501');
     }
-    await rejectsWith(w.api.pool.query('SELECT * FROM vr.approval_proposal'), '42501');
 
-    // Of each table it reads, it reads every other column; it still reads the narrowed tables.
+    // Of each table it reads, each reads every other column; they still read the narrowed tables.
     const all = new Map((await admin.query<Readable>(READABLE_COLUMNS_SQL)).rows.map((r) => [r.table, r.columns]));
     const hidden = (table: string) => identity.filter((i) => i.table === table).map((i) => i.column);
-    const visible = (await w.api.pool.query<Readable>(READABLE_COLUMNS_SQL)).rows;
-    for (const { table, columns } of visible) {
-      assert.deepEqual(columns, all.get(table)!.filter((c) => !hidden(table).includes(c)), `vr.${table}`);
-    }
-    assert.deepEqual(visible.filter((v) => hidden(v.table).length > 0).map((v) => v.table), NARROWED);
-
-    // Those columns hold exactly what the superuser sees, for the merchant's own rows.
-    for (const [table, key, id] of [['approval_proposal', 'proposal_id', proposal],
-                                    ['settlement_destination', 'destination_id', d.destination_id]] as const) {
-      const cols = visible.find((v) => v.table === table)!.columns.map(ident).join(', ');
-      const sql = `SELECT ${cols} FROM vr.${table} WHERE ${key} = $1`;
-      const mine = (await w.api.pool.query(sql, [id])).rows;
-      assert.equal(mine.length, 1, table);
-      assert.deepEqual(mine, (await admin.query(sql, [id])).rows, table);
+    const visibleTo = async (k: Kernel) => (await k.pool.query<Readable>(READABLE_COLUMNS_SQL)).rows;
+    for (const [k, tables] of narrowed) {
+      const visible = await visibleTo(k);
+      for (const { table, columns } of visible) {
+        assert.deepEqual(columns, all.get(table)!.filter((c) => !hidden(table).includes(c)), `vr.${table}`);
+      }
+      assert.deepEqual(visible.filter((v) => hidden(v.table).length > 0).map((v) => v.table), tables);
+      for (const table of tables) await rejectsWith(k.pool.query(`SELECT * FROM vr.${table} LIMIT 1`), '42501');
     }
 
-    // Staff and service logins read whole rows: the checker sees who proposed, operations who approved.
+    // Those columns hold exactly what the superuser sees, for the tenant's own rows.
+    for (const k of [w.api, w.gateway]) {
+      const visible = await visibleTo(k);
+      for (const [table, key, id] of [['approval_proposal', 'proposal_id', proposal],
+                                      ['settlement_destination', 'destination_id', d.destination_id]] as const) {
+        const cols = visible.find((v) => v.table === table)!.columns.map(ident).join(', ');
+        const sql = `SELECT ${cols} FROM vr.${table} WHERE ${key} = $1`;
+        const mine = (await k.pool.query(sql, [id])).rows;
+        assert.equal(mine.length, 1, table);
+        assert.deepEqual(mine, (await admin.query(sql, [id])).rows, table);
+      }
+    }
+
+    // Staff read whole rows: the checker sees who proposed, operations who approved.
     const maker = 'SELECT maker_login::text AS login, maker_person_id::text AS person FROM vr.approval_proposal WHERE proposal_id = $1';
     for (const k of [fin.checkerB, w.ops]) {
       assert.deepEqual((await k.pool.query(maker, [proposal])).rows, [{ login: fin.makerA.login, person: fin.personA }]);
@@ -154,13 +168,13 @@ describe('staff identities', () => {
     const recorder = `SELECT recorded_by_login::text AS login, recorded_by_person_id::text AS person
                         FROM vr.settlement_destination WHERE destination_id = $1`;
     assert.deepEqual((await w.ops.pool.query(recorder, [d.destination_id])).rows, [{ login: fin.checkerB.login, person: fin.personB }]);
-    for (const k of [w.gateway, w.evidence, w.recon, w.ops, fin.makerA]) {
-      for (const table of NARROWED) await k.pool.query(`SELECT * FROM vr.${table} LIMIT 1`);
+    for (const k of [w.ops, fin.makerA]) {
+      for (const table of SERVICE_NARROWED) await k.pool.query(`SELECT * FROM vr.${table} LIMIT 1`);
     }
   });
 
-  test('after approvals, a correction, a payout, a settlement, a resume and notifications, nothing a merchant login can '
-     + 'read names a login or a person', async () => {
+  test('after approvals, a correction, a payout, a settlement, a resume and notifications, nothing a merchant or service '
+     + 'login can read names a login or a person', async () => {
     const { w, fin, checker } = await busyTenant();
     const { all, recorded } = await identitiesOf(w.tenant);
 
@@ -172,7 +186,10 @@ describe('staff identities', () => {
     // A finance login, which reads whole rows, finds every one of them: the search works.
     const seen = new Set((await found(fin.checkerB, recorded)).map((h) => h.slice(h.indexOf(': ') + 2)));
     assert.deepEqual([...recorded].filter((id) => !seen.has(id)), [], 'identities a finance login cannot find');
-    // The merchant login finds none, anywhere in the kernel schema.
+    // The merchant login finds none, anywhere in the kernel schema, and neither do the service logins.
     assert.deepEqual(await found(w.api, all), [], 'identities a merchant login can read');
+    for (const [purpose, k] of [['gateway', w.gateway], ['evidence', w.evidence], ['reconciliation', w.recon]] as const) {
+      assert.deepEqual(await found(k, all), [], `identities a ${purpose} login can read`);
+    }
   });
 });

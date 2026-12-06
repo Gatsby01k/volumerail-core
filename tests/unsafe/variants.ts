@@ -74,6 +74,7 @@ const T = {
   resume: 'tests/postgres/resume.test.ts',
   backing: 'tests/postgres/backing.test.ts',
   cooling: 'tests/postgres/cooling.test.ts',
+  review: 'tests/postgres/review.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -101,6 +102,14 @@ const COOLING_POLICY = 'Threat model, merchant account takeover: "allowlist/cool
 const SESSION_THEFT = { file: T.cooling, test: 'session theft + changed destination' };
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
+const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
+const INDEPENDENT = 'Roles: "cannot approve their own high-impact proposal"; "two logins belonging to the same person do not '
+                  + 'constitute independent approval"';
+const APPROVE_PAYOUT = 'vr_api.approve_payout(uuid,text)';
+const ACCEPT_PAYOUT = 'vr_api.accept_payout(text,text,uuid,text,text,uuid,integer)';
+const PAYOUT_THEFT = { file: T.review, test: 'session theft + new beneficiary' };
+const EXACT_DIGEST = { file: T.review, test: 'the checker approves the exact instruction digest' };
+const STAYS_NEW = { file: T.review, test: 'a beneficiary stays new until a checker approves a payout to it' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -727,6 +736,128 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: 'session_user, c.person_id, v_cooling, p.created_at) -- UNSAFE: the cooling counts from the proposal',
     }],
     probes: [COOLS_FROM_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U48',
+    title: 'A payout under review is dispatched without its approval',
+    property: 'A payout under review goes out only with a checker\'s approval of its exact instruction digest',
+    foundation: REVIEW_POLICY,
+    edits: [{
+      kind: 'function', fn: 'vr_api.commit_dispatch(uuid)',
+      find: 'IF EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.instruction_id = v_ins.instruction_id',
+      replace: 'IF false AND EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.instruction_id = v_ins.instruction_id '
+             + '-- UNSAFE: the gateway dispatches a payout nobody approved',
+    }],
+    probes: [PAYOUT_THEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U49',
+    title: 'The maker of a payout approves it',
+    property: 'The checker of a payout is a person other than its maker, whichever logins either uses',
+    foundation: INDEPENDENT,
+    edits: [{
+      kind: 'function', fn: APPROVE_PAYOUT,
+      find: '  IF c.person_id = r.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker approves their own payout',
+    }],
+    probes: [PAYOUT_THEFT],
+    expect: 'held',
+    heldBy: 'the table constraint payout_review_independent still refuses the approval, and the command reports it as '
+          + 'the same refusal (VR428)',
+  },
+  {
+    id: 'U50',
+    title: 'A service login approves a payout',
+    property: 'A payout checker is a human session: a login bound to a person, never a service login',
+    foundation: 'Roles: "Service principals are distinct from human sessions"',
+    edits: [{
+      kind: 'function', fn: APPROVE_PAYOUT,
+      find: '  IF c.person_id IS NULL THEN',
+      replace: '  IF false THEN -- UNSAFE: a service login approves payouts',
+    }],
+    probes: [PAYOUT_THEFT],
+    expect: 'held',
+    heldBy: 'the table constraint payout_review_approval still refuses an approval without a person, and the command '
+          + 'reports it as the same refusal (VR401)',
+  },
+  {
+    id: 'U51',
+    title: 'An approval names any digest, not the instruction\'s',
+    property: 'A checker approves the payout\'s exact instruction digest',
+    foundation: REVIEW_POLICY,
+    edits: [{
+      kind: 'function', fn: APPROVE_PAYOUT,
+      find: '  IF p_payload_digest IS DISTINCT FROM v_ins.payload_digest OR vr.digest(v_ins.payload) <> v_ins.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: an approval of any digest is recorded',
+    }],
+    probes: [EXACT_DIGEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U52',
+    title: 'A payout is approved after its hold has run out',
+    property: 'A payout is approved only while it can still be dispatched',
+    foundation: 'Approval envelope: "effective/expiry time and single-use consume event"',
+    edits: [{
+      kind: 'function', fn: APPROVE_PAYOUT,
+      find: '  IF now() >= v_res.expires_at THEN',
+      replace: '  IF false THEN -- UNSAFE: an expired payout is approved',
+    }],
+    probes: [EXACT_DIGEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U53',
+    title: 'A payout is approved while its tenant is paused',
+    property: 'An approval gives new authority, so it is refused while the tenant is paused or the perimeter frozen',
+    foundation: 'Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created"',
+    edits: [{
+      kind: 'function', fn: APPROVE_PAYOUT,
+      find: '  PERFORM vr.require_execution_open(v_tenant, v_book);',
+      replace: '  -- UNSAFE: the approval ignores a pause or a freeze',
+    }],
+    probes: [EXACT_DIGEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U54',
+    title: 'A review that nobody approved makes its beneficiary known',
+    property: 'A beneficiary is known to a tenant only once a checker has approved a payout to it',
+    foundation: REVIEW_POLICY,
+    edits: [{
+      kind: 'function', fn: 'vr.beneficiary_known(uuid,text,text)',
+      find: 'AND r.approved_at IS NOT NULL)',
+      replace: ') -- UNSAFE: a pending review makes the beneficiary known',
+    }],
+    probes: [STAYS_NEW],
+    expect: 'killed',
+  },
+  {
+    id: 'U55',
+    title: 'A payout of exactly the high-value threshold needs no checker',
+    property: 'A payout of at least the book\'s high-value threshold needs a checker',
+    foundation: REVIEW_POLICY,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'v_high := v_amount >= v_book.payout_review_from;',
+      replace: 'v_high := v_amount > v_book.payout_review_from; -- UNSAFE: the threshold itself needs no checker',
+    }],
+    probes: [STAYS_NEW],
+    expect: 'killed',
+  },
+  {
+    id: 'U56',
+    title: 'A payout to a new beneficiary needs no checker',
+    property: 'A payout of at least the book\'s new-beneficiary threshold to a beneficiary no checker has approved needs a checker',
+    foundation: 'Threat model: "Merchant account takeover; stolen session changes payout recipient"',
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'v_new := v_amount >= v_book.new_beneficiary_review_from',
+      replace: 'v_new := false AND v_amount >= v_book.new_beneficiary_review_from -- UNSAFE: new beneficiaries are paid unchecked',
+    }],
+    probes: [PAYOUT_THEFT],
     expect: 'killed',
   },
 ];

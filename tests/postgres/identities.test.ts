@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, approveDestination, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL, merchantWorld,
-  payout, rejectsWith, resume, scalar, uid, type MerchantWorld, type Settlement,
+  admin, approveDestination, bound, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL, merchantWorld,
+  payout, person, rejectsWith, resume, scalar, uid, type MerchantWorld, type Settlement,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -24,7 +24,7 @@ interface Readable { table: string; columns: string[] }
 interface Identity { table: string; column: string }
 
 const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'observation',
-                  'recovery_receipt', 'send_authorization', 'settlement_destination'];
+                  'payout_review', 'recovery_receipt', 'send_authorization', 'settlement_destination'];
 
 /** Everything a login can read in the kernel schema, as JSON text per table. */
 async function everythingReadable(k: Kernel): Promise<Map<string, string>> {
@@ -67,14 +67,20 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
   return { all, recorded };
 }
 
-/** A merchant tenant after two people allowlist a destination and correct a prefund, a payout goes
- *  out through the gateway, operations settles and then revokes the destination, and the tenant is
- *  paused and resumed by two people. */
-async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>> }> {
-  const w = await merchantWorld();
+/** A merchant tenant after two people allowlist a destination and correct a prefund, a payout that a
+ *  merchant's checker approved goes out through the gateway, operations settles and then revokes the
+ *  destination, and the tenant is paused and resumed by two people. */
+async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>>;
+                                       checker: { login: string; person: string } }> {
+  const w = await merchantWorld({ payoutReview: 'default' });
   const fin = await financeFor(w.tenant);
+  const checkerPerson = await person('merchant-checker');
+  const checker = await bound('api', w.tenant, checkerPerson);
   await correctedPrefund(w, '5000', '4000', fin);
   const p = await payout(w, { amount: '100' });
+  const digest = await scalar<string>('SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1',
+                                      [p.instruction_id]);
+  await checker.call('approve_payout', [p.instruction_id, digest]);
   await dispatch(w, p.instruction_id);
   await executed(w, p.provider_execution_id, '100');
   const d = await approveDestination(w, fin);
@@ -82,7 +88,7 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   await w.ops.call('revoke_settlement_destination', [w.book, 'the merchant reported a compromised account']);
   await w.ops.call('pause_tenant', ['the merchant reported a compromised account']);
   await resume(w, fin);
-  return { w, fin };
+  return { w, fin, checker: { login: checker.login, person: checkerPerson } };
 }
 
 describe('staff identities', () => {
@@ -140,12 +146,12 @@ describe('staff identities', () => {
 
   test('after approvals, a correction, a payout, a settlement and a resume, nothing a merchant login can read names a login '
      + 'or a person', async () => {
-    const { w, fin } = await busyTenant();
+    const { w, fin, checker } = await busyTenant();
     const { all, recorded } = await identitiesOf(w.tenant);
 
     // The tenant's rows did record staff, service and merchant logins and persons.
     for (const id of [fin.makerA.login, fin.personA, fin.checkerB.login, fin.personB, w.ops.login, w.gateway.login,
-                      w.evidence.login, w.recon.login, w.api.login]) {
+                      w.evidence.login, w.recon.login, w.api.login, checker.login, checker.person]) {
       assert.ok(recorded.has(id), `${id} is recorded in the tenant's rows`);
     }
     // A finance login, which reads whole rows, finds every one of them: the search works.

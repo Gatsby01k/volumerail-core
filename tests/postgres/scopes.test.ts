@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, ALL_SCOPES, apiKey, assertBookIntegrity, beneficiary, collect, createLogin, dispatch, executed, merchantWorld,
-  payout, person, prefund, provisioner, rejectsWith, row, scalar, sha, sleep, uid, type MerchantWorld,
+  admin, apiKey, assertBookIntegrity, beneficiary, collect, createLogin, dispatch, executed, merchantWorld,
+  payout, person, prefund, provisioner, rejectsWith, row, scalar, SERVICE_SCOPES, sha, sleep, uid, type MerchantWorld,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -65,7 +65,7 @@ describe('api key scopes', () => {
     const versions = await scalar<number>('SELECT count(*)::int FROM vr.beneficiary_version WHERE tenant_id = $1', [w.tenant]);
     await rejectsWith(register(reader), 'VR403', /scopes do not include payout/);
     await rejectsWith(payout(w, { amount: '100', beneficiary: ben, kernel: reader }), 'VR403', /scopes do not include payout/);
-    await rejectsWith(reader.call('approve_payout', [p.instruction_id, digest]), 'VR403', /scopes do not include payout/);
+    await rejectsWith(reader.call('approve_payout', [p.instruction_id, digest]), 'VR403', /scopes do not include checker/);
     await rejectsWith(reader.call('cancel_order', [p.order_id]), 'VR403', /scopes do not include payout/);
     await rejectsWith(refund(reader, c.collectionId, '100'), 'VR403', /scopes do not include collection/);
     assert.equal(await scalar<number>('SELECT count(*)::int FROM vr.beneficiary_version WHERE tenant_id = $1', [w.tenant]),
@@ -173,22 +173,22 @@ describe('api key scopes', () => {
     };
 
     // Binding names known scopes, at least one, and only for an api login.
-    await rejectsWith(bind(['read', 'admin']), 'VR422', /read, collection and payout/);
-    await rejectsWith(bind(['read', null]), 'VR422', /read, collection and payout/);
+    await rejectsWith(bind(['read', 'admin']), 'VR422', /read, collection, payout and checker/);
+    await rejectsWith(bind(['read', null]), 'VR422', /read, collection, payout and checker/);
     await rejectsWith(bind([]), 'VR422', /at least one scope/);
     await rejectsWith(bind(['read'], 'gateway'), 'VR422', /only an api login has scopes/);
     const k = await apiKey(w.tenant, ['read', 'payout', 'read', 'collection']);
-    assert.deepEqual(await scopesOf(k), ALL_SCOPES);
+    assert.deepEqual(await scopesOf(k), SERVICE_SCOPES);
 
     // Narrowing takes effect at once; a repeat returns it; widening or swapping is refused.
     assert.deepEqual(await narrow(k.login, ['read', 'collection']),
-                     { login: k.login, scopes: ['collection', 'read'], previous_scopes: ALL_SCOPES, replayed: false });
+                     { login: k.login, scopes: ['collection', 'read'], previous_scopes: SERVICE_SCOPES, replayed: false });
     await rejectsWith(register(k), 'VR403', /scopes do not include payout/);
     assert.deepEqual(await narrow(k.login, ['collection', 'read']),
                      { login: k.login, scopes: ['collection', 'read'], replayed: true });
-    await rejectsWith(narrow(k.login, ALL_SCOPES), 'VR412', /only be narrowed; a wider key is a new login/);
+    await rejectsWith(narrow(k.login, SERVICE_SCOPES), 'VR412', /only be narrowed; a wider key is a new login/);
     await rejectsWith(narrow(k.login, ['payout']), 'VR412', /only be narrowed/);
-    await rejectsWith(narrow(k.login, ['read', 'admin']), 'VR422', /read, collection and payout/);
+    await rejectsWith(narrow(k.login, ['read', 'admin']), 'VR422', /read, collection, payout and checker/);
     await rejectsWith(narrow(`t_missing_${uid()}`, ['read']), 'VR422', /is not bound/);
     await rejectsWith(narrow(w.gateway.login, []), 'VR422', /only an api login has scopes/);
     await rejectsWith(w.api.pool.query('SELECT vr_api.prov_narrow_login_scopes($1, $2)', [k.login, []]), '42501');
@@ -211,7 +211,7 @@ describe('api key scopes', () => {
     // The record: as bound, then each narrowing, by the provisioning login. It cannot change, and no
     // runtime login reads it.
     assert.deepEqual(await recordOf(k), [
-      { change: 'bound', scopes: ALL_SCOPES, changed_by: prov.login },
+      { change: 'bound', scopes: SERVICE_SCOPES, changed_by: prov.login },
       { change: 'narrowed', scopes: ['collection', 'read'], changed_by: prov.login },
       { change: 'narrowed', scopes: [], changed_by: prov.login },
     ]);
@@ -232,7 +232,7 @@ describe('api key scopes', () => {
     const ben = await beneficiary(w);
 
     // A payout of the login is still open when provisioning narrows it: the narrowing waits for the payout.
-    const k = await apiKey(w.tenant, ALL_SCOPES);
+    const k = await apiKey(w.tenant, SERVICE_SCOPES);
     const held = await k.pool.connect();
     let narrowing: ReturnType<typeof narrow> | undefined;
     try {
@@ -254,7 +254,7 @@ describe('api key scopes', () => {
     // Under REPEATABLE READ its first attempt fails with a serialization failure, and the retry reads them.
     for (const [isolation, tries] of [['READ COMMITTED', 1], ['REPEATABLE READ', 2]] as const) {
       let attempts = 0;
-      const k2 = await apiKey(w.tenant, ALL_SCOPES, null, {
+      const k2 = await apiKey(w.tenant, SERVICE_SCOPES, null, {
         isolation, beforeCommand: async (_client, _command, attempt) => { attempts = attempt; },
       });
       const open = await prov.pool.connect();

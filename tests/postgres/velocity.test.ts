@@ -96,8 +96,8 @@ describe('payout velocity caps', () => {
     for (const q of queued) await rejectsWith(w.gateway.call('commit_dispatch', [q.instruction_id]), 'VR412', NEEDS_CHECKER);
     const digest = await scalar<string>('SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1',
       [last.instruction_id]);
-    await rejectsWith(w.api.call('approve_payout', [last.instruction_id, digest]), 'VR401',
-      /service login may not approve a payout/);
+    await rejectsWith(w.api.call('approve_payout', [last.instruction_id, digest]), 'VR403',
+      /scopes do not include checker/);
 
     // The key cannot cross into another tenant: not its book, its beneficiaries, its orders or its headroom.
     await rejectsWith(w.api.call('accept_payout', [`idem-${uid()}`, `ref-${uid()}`, other.book, '100', '0', theirBeneficiary, 900]),

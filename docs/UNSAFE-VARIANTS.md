@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 91 killed, 8 held, 99 in total.**
+**Result: every variant behaved as expected — 93 killed, 9 held, 102 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -106,7 +106,7 @@ These variants show that these particular defects are detected. They do not show
 | U89 | A login bound without naming scopes pays out | An api login holds the payout scope only if provisioning named it when it bound the login | KILLED | **KILLED** |
 | U90 | A key without the payout scope accepts payouts | accept_payout needs the payout scope | KILLED | **KILLED** |
 | U91 | A key without the payout scope registers beneficiaries | register_beneficiary needs the payout scope | KILLED | **KILLED** |
-| U92 | A person's key without the payout scope approves payouts | approve_payout needs the payout scope, besides a person other than the maker | KILLED | **KILLED** |
+| U92 | A person's key without the checker scope approves payouts | approve_payout needs the checker scope, besides a person other than the maker | KILLED | **KILLED** |
 | U93 | A collection key cancels the merchant's payouts | A login cancels only orders of the kind it may accept: a payout needs the payout scope | KILLED | **KILLED** |
 | U94 | A key without the collection scope refunds | accept_refund needs the collection scope | KILLED | **KILLED** |
 | U95 | A key without the read scope reads its tenant's rows | An api login without the read scope reads none of its tenant's rows directly | KILLED | **KILLED** |
@@ -114,6 +114,9 @@ These variants show that these particular defects are detected. They do not show
 | U97 | A narrowing widens a login's scopes | A login's scopes are only narrowed, whoever writes the binding; a wider key is a new login | KILLED | **KILLED** |
 | U98 | A narrowing does not wait for the login's commands in flight | When a narrowing returns, no command of the login passes with a scope it removed | KILLED | **KILLED** |
 | U99 | A key without the read scope reads its tenant's accounts | An api login without the read scope reads none of its tenant's rows directly | KILLED | **KILLED** |
+| U100 | A maker's key approves payouts | Approving a payout needs the checker scope; the payout scope makes payouts and approves none | KILLED | **KILLED** |
+| U101 | A checker's key accepts payouts | Making a payout needs the payout scope; the checker scope approves payouts and makes none | KILLED | **KILLED** |
+| U102 | A service login is bound with the checker scope | Only a person's login holds the checker scope | HELD | **HELD** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -872,7 +875,7 @@ Edits:
 
 - `vr_api.approve_payout: IF false THEN -- UNSAFE: a service login approves payouts`
 
-Held: the table constraint payout_review_approval still refuses an approval without a person, and the command reports it as the same refusal (VR401).
+Held: a service login holds no checker scope, so the scope check refuses its approval first (VR403): binding refuses that scope to a login without a person, and so does the table constraint login_binding_checker_person (0023). The table constraint payout_review_approval stands behind both.
 
 Probe `tests/postgres/review.test.ts` › session theft + new beneficiary: **passed**
 
@@ -1642,9 +1645,9 @@ Probe `tests/postgres/scopes.test.ts` › payout scope disabled by default: **fa
 AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"beneficiary_version_id":"<uuid>"}
 ```
 
-## U92 — A person's key without the payout scope approves payouts
+## U92 — A person's key without the checker scope approves payouts
 
-Mirrors the foundation's control: Threat model, payout API key compromise: "Separate read/collection/payout scopes".
+Mirrors the foundation's control: Roles: "merchant payout maker, merchant payout checker".
 
 Edits:
 
@@ -1653,7 +1656,7 @@ Edits:
 Probe `tests/postgres/scopes.test.ts` › payout scope disabled by default: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"order_id":"<uuid>","replayed":false,"approved_at":"<time>","instruction_id":"<uuid>","approved_digest":"<hex>"}
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include checker/, but the command succeeded: {"order_id":"<uuid>","replayed":false,"approved_at":"<time>","instruction_id":"<uuid>","approved_digest":"<hex>"}
 ```
 
 ## U93 — A collection key cancels the merchant's payouts
@@ -1755,3 +1758,43 @@ AssertionError [ERR_ASSERTION]: a login without read sees no row of account
 
 12 !== 0
 ```
+
+## U100 — A maker's key approves payouts
+
+Mirrors the foundation's control: Roles: "merchant payout maker, merchant payout checker".
+
+Edits:
+
+- `vr_api.approve_payout: vr.require_api_scope('payout') /* UNSAFE: a maker approves payouts */`
+
+Probe `tests/postgres/checker.test.ts` › merchant payout maker and checker are separate rights: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include checker/, but the command succeeded: {"order_id":"<uuid>","replayed":false,"approved_at":"<time>","instruction_id":"<uuid>","approved_digest":"<hex>"}
+```
+
+## U101 — A checker's key accepts payouts
+
+Mirrors the foundation's control: Roles: "merchant payout maker, merchant payout checker".
+
+Edits:
+
+- `vr_api.accept_payout: vr.require_api_scope('checker') /* UNSAFE: a checker makes payouts */`
+
+Probe `tests/postgres/checker.test.ts` › merchant payout maker and checker are separate rights: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"state":"RESERVED","review":{"high_value":true,"over_velocity":false,"new_beneficiary":true,"over_beneficiary_velocity":false},"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>
+```
+
+## U102 — A service login is bound with the checker scope
+
+Mirrors the foundation's control: Roles: "Service principals are distinct from human sessions".
+
+Edits:
+
+- `vr.bind_login_checked: IF false THEN -- UNSAFE: a service login holds the checker scope`
+
+Held: the table constraint login_binding_checker_person still refuses the binding, and the command reports it as the same refusal (VR422).
+
+Probe `tests/postgres/checker.test.ts` › only a person's login holds the checker scope: **passed**

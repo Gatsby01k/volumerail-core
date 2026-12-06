@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 93 killed, 9 held, 102 in total.**
+**Result: every variant behaved as expected — 99 killed, 10 held, 109 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -117,6 +117,13 @@ These variants show that these particular defects are detected. They do not show
 | U100 | A maker's key approves payouts | Approving a payout needs the checker scope; the payout scope makes payouts and approves none | KILLED | **KILLED** |
 | U101 | A checker's key accepts payouts | Making a payout needs the payout scope; the checker scope approves payouts and makes none | KILLED | **KILLED** |
 | U102 | A service login is bound with the checker scope | Only a person's login holds the checker scope | HELD | **HELD** |
+| U103 | Operations commits a settlement batch under any digest | Operations commits exactly the approved batch: the digest it names must be the approved one | KILLED | **KILLED** |
+| U104 | A commit trusts the stored digest of an edited settlement batch | A batch edited after its approval no longer matches it and commits nothing | KILLED | **KILLED** |
+| U105 | The maker approves their own settlement batch | A settlement batch needs a second person, not a second login | KILLED | **KILLED** |
+| U106 | An approval of a settlement batch ignores a destination change since its proposal | A batch is approved only while the destination it names is still the one in force | KILLED | **KILLED** |
+| U107 | An approved settlement batch commits twice | An approved batch commits once | HELD | **HELD** |
+| U108 | A settlement batch is received on its first receipt | A batch is received only when every line is discharged in full; one receipt does not complete it | KILLED | **KILLED** |
+| U109 | What a settlement batch received is not recomputed from its lines | A batch's received total is the sum of what its lines received, recomputed at the end of every transaction | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -226,7 +233,7 @@ Edits:
 Probe `tests/postgres/ledger.test.ts` › posting enforces kind policy, book class, floors and recognition keys: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409, but the command succeeded: {"command":"SELECT","rowCount":1,"oid":null,"rows":[{"id":"<uuid>"}],"fields":[{"name":"id","tableID":0,"columnID":0,"dataTypeID":2950,"dataTypeSize":16,"dataTypeModifier":-1,"format":"text"}],"_parsers":[null],"_types":{"_types":{"arrayParser":{},"builtins":{"BOOL":16,"BYTEA":17,"CHAR":18,"INT8":20,"INT2":21,"INT4":23,"REGPROC":24,"TEXT":25,"OID":26,"TID":27,"XID":28
+AssertionError [ERR_ASSERTION]: expected VR409, but the command succeeded: {"command":"SELECT","rowCount":1,"rows":[{"id":"<uuid>"}]}
 ```
 
 ## U07 — A send is authorized while the tenant is paused
@@ -540,12 +547,12 @@ Mirrors the foundation's control: Threat model, settlement instruction tampering
 
 Edits:
 
-- `vr_api.commit_settlement: IF false THEN -- UNSAFE: any approved version of the book will do`
+- `vr_api.commit_settlement: IF false THEN -- UNSAFE: an approved batch commits to the version it named, superseded or not`
 
-Probe `tests/postgres/destinations.test.ts` › a change of destination needs its own approval: **failed**
+Probe `tests/postgres/batches.test.ts` › altered batch after approval: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /version 1 was superseded by version 2/, but the command succeeded: {"state":"OPEN","replayed":false,"journal_id":"<uuid>","obligation_id":"<uuid>","destination_id":"<uuid>","destination_version":1}
+AssertionError [ERR_ASSERTION]: expected VR412 /version 1 was superseded by version 2/, but the command succeeded: {"lines":[{"line":1,"state":"OPEN","amount":"3000","journal_id":"<uuid>","obligation_id":"<uuid>"},{"line":2,"state":"OPEN","amount":"2000","journal_id":"<uuid>","obligation_id":"<uuid>"}],"state":"COMMITTED","total":"5000","batch_id":"<uuid>","repla
 ```
 
 ## U28 — An approval trusts the stored digest of a mutated destination proposal
@@ -798,12 +805,13 @@ Mirrors the foundation's control: Threat model, merchant account takeover: "allo
 
 Edits:
 
+- `vr_api.propose_settlement_batch: IF false THEN -- UNSAFE: a batch names a new destination from its approval`
 - `vr_api.commit_settlement: IF false THEN -- UNSAFE: a new destination is in force from its approval`
 
 Probe `tests/postgres/cooling.test.ts` › session theft + changed destination: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /version 2 is cooling until/, but the command succeeded: {"state":"OPEN","replayed":false,"journal_id":"<uuid>","obligation_id":"<uuid>","destination_id":"<uuid>","destination_version":2}
+AssertionError [ERR_ASSERTION]: expected VR423 /version 2 is cooling until/, but the command succeeded: {"obligation_id":"<uuid>","journal_id":"<uuid>","state":"OPEN","destination_id":"<uuid>","destination_version":2,"replayed":false,"batch_id":"<uuid>"}
 ```
 
 ## U46 — A replacement settlement destination waits a token second instead of the book's cooling period
@@ -838,7 +846,7 @@ Edits:
 Probe `tests/postgres/cooling.test.ts` › a replacement waits the book's cooling period from its approval: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /version 2 is cooling until/, but the command succeeded: {"state":"OPEN","replayed":false,"journal_id":"<uuid>","obligation_id":"<uuid>","destination_id":"<uuid>","destination_version":2}
+AssertionError [ERR_ASSERTION]: expected VR423 /version 2 is cooling until/, but the command succeeded: {"obligation_id":"<uuid>","journal_id":"<uuid>","state":"OPEN","destination_id":"<uuid>","destination_version":2,"replayed":false,"batch_id":"<uuid>"}
 ```
 
 ## U48 — A payout under review is dispatched without its approval
@@ -1798,3 +1806,116 @@ Edits:
 Held: the table constraint login_binding_checker_person still refuses the binding, and the command reports it as the same refusal (VR422).
 
 Probe `tests/postgres/checker.test.ts` › only a person's login holds the checker scope: **passed**
+
+## U103 — Operations commits a settlement batch under any digest
+
+Mirrors the foundation's control: Threat model, settlement instruction tampering: "Allowlisted verified bank; batch digest; distinct reviewer".
+
+Edits:
+
+- `vr_api.commit_settlement: IF vr.settlement_batch_digest(p) <> b.payload_digest THEN -- UNSAFE: the caller's digest is not compared`
+
+Probe `tests/postgres/batches.test.ts` › altered batch after approval: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /does not match its approval/, but the command succeeded: {"lines":[{"line":1,"state":"OPEN","amount":"3000","journal_id":"<uuid>","obligation_id":"<uuid>"},{"line":2,"state":"OPEN","amount":"2000","journal_id":"<uuid>","obligation_id":"<uuid>"}],"state":"COMMITTED","total":"5000","batch_id":"<uuid>","repla
+```
+
+## U104 — A commit trusts the stored digest of an edited settlement batch
+
+Mirrors the foundation's control: Threat model, settlement instruction tampering: "altered batch after approval test".
+
+Edits:
+
+- `vr_api.commit_settlement: IF p_payload_digest IS DISTINCT FROM b.payload_digest THEN -- UNSAFE: the stored batch is not digested again`
+
+Probe `tests/postgres/batches.test.ts` › altered batch after approval: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /does not match its approval/, but the command succeeded: {"lines":[{"line":1,"state":"OPEN","amount":"4999","journal_id":"<uuid>","obligation_id":"<uuid>"},{"line":2,"state":"OPEN","amount":"1","journal_id":"<uuid>","obligation_id":"<uuid>"}],"state":"COMMITTED","total":"5000","batch_id":"<uuid>","replayed
+```
+
+## U105 — The maker approves their own settlement batch
+
+Mirrors the foundation's control: Roles: "cannot approve their own high-impact proposal"; "two logins belonging to the same person do not constitute independent approval".
+
+Edits:
+
+- `vr_api.approve_settlement_batch: IF false THEN -- UNSAFE: the maker approves their own batch`
+
+Probe `tests/postgres/batches.test.ts` › operations commits it once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"state":"APPROVED","total":"5000","due_at":"<time>","batch_id":"<uuid>","expires_at":"<time>","destination_version":1}
+```
+
+## U106 — An approval of a settlement batch ignores a destination change since its proposal
+
+Mirrors the foundation's control: Merchant settlement workflow: "New bank/country/currency invalidates previous approval".
+
+Edits:
+
+- `vr_api.approve_settlement_batch: IF false THEN -- UNSAFE: the allowlist is judged as it was at the proposal`
+
+Probe `tests/postgres/batches.test.ts` › altered batch after approval: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /changed after the proposal/, but the command succeeded: {"state":"APPROVED","total":"500","due_at":"<time>","batch_id":"<uuid>","expires_at":"<time>","destination_version":1}
+```
+
+## U107 — An approved settlement batch commits twice
+
+Mirrors the foundation's control: Approval envelope: "single-use consume event".
+
+Edits:
+
+- `vr_api.commit_settlement: IF false THEN -- UNSAFE: a committed batch commits again`
+
+Held: the table constraint obligation_batch_line, one obligation per line of a batch, refuses the second commit, and the command reports it as the same refusal (VR409).
+
+Probe `tests/postgres/batches.test.ts` › operations commits it once: **passed**
+
+Probe `tests/postgres/batches.test.ts` › altered batch after approval: **passed**
+
+## U108 — A settlement batch is received on its first receipt
+
+Mirrors the foundation's control: Merchant settlement workflow: "Partial receipt shows remaining amount; no batch-wide success on one receipt".
+
+Edits:
+
+- `vr.follow_batch_discharge: SET discharged_total = total, /* UNSAFE: one receipt completes the batch */`
+- `vr.follow_batch_discharge: THEN 'RECEIVED' ELSE 'RECEIVED' END, /* UNSAFE: received on any receipt */`
+- `vr.check_settlement_batch: OR false THEN -- UNSAFE: what was received is not recomputed`
+
+Probe `tests/postgres/batches.test.ts` › no batch-wide success on one receipt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   overdue: false,
++   received: '5000',
++   remaining: '0',
++   state: 'RECEIVED',
+-   overdue: true,
+-   received: '1000',
+-   remaining: '4000',
+-   state: 'PARTIAL',
+    total: '5000'
+  }
+```
+
+## U109 — What a settlement batch received is not recomputed from its lines
+
+Mirrors the foundation's control: Settlement: "Batch totals are independently recomputed; one partial line cannot mark the whole batch complete.".
+
+Edits:
+
+- `vr.check_settlement_batch: OR false THEN -- UNSAFE: what was received is not recomputed`
+
+Probe `tests/postgres/batches.test.ts` › no batch-wide success on one receipt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /does not match its approved lines/, but the command succeeded: {"command":"UPDATE","rowCount":1,"rows":[]}
+```

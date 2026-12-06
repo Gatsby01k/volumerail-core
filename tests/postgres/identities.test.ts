@@ -9,7 +9,7 @@ import type { Kernel } from '../../modules/finance/kernel.ts';
 import { deliverOnce } from '../../modules/notifications/worker.ts';
 import {
   admin, approveDestination, bound, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL, merchantWorld,
-  notificationChannel, payout, person, rejectsWith, resume, scalar, uid, type MerchantWorld, type Settlement,
+  notificationChannel, payout, person, rejectsWith, resume, scalar, settleBatch, uid, type MerchantWorld,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -73,9 +73,10 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
 }
 
 /** A merchant tenant after two people allowlist a destination and correct a prefund, a payout that a
- *  merchant's checker approved goes out through the gateway, operations settles and then revokes the
- *  destination, the tenant is paused and resumed by two people, two people raise the book's payout
- *  limits, the notifications worker delivers the tenant's events, and operations disables a channel. */
+ *  merchant's checker approved goes out through the gateway, two people approve a settlement batch that
+ *  operations commits and then revokes the destination, the tenant is paused and resumed by two people,
+ *  two people raise the book's payout limits, the notifications worker delivers the tenant's events, and
+ *  operations disables a channel. */
 async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>>;
                                        checker: { login: string; person: string } }> {
   const w = await merchantWorld({ payoutReview: 'default' });
@@ -92,7 +93,7 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   await dispatch(w, p.instruction_id);
   await executed(w, p.provider_execution_id, '100');
   const d = await approveDestination(w, fin);
-  await w.ops.call<Settlement>('commit_settlement', [`settle-${uid()}`, w.book, '1000', d.destination_id]);
+  await settleBatch(w, d.destination_id, ['600', '400'], { f: fin });
   await w.ops.call('revoke_settlement_destination', [w.book, 'the merchant reported a compromised account']);
   await w.ops.call('pause_tenant', ['the merchant reported a compromised account']);
   await resume(w, fin);

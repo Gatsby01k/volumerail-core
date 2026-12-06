@@ -77,6 +77,7 @@ const T = {
   review: 'tests/postgres/review.test.ts',
   velocity: 'tests/postgres/velocity.test.ts',
   limits: 'tests/postgres/limits.test.ts',
+  notifications: 'tests/postgres/notifications.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -127,6 +128,23 @@ const TWO_PEOPLE = { file: T.limits, test: 'a raise needs two people' };
 const WHAT_RAISES = { file: T.limits, test: 'what raises a limit' };
 const INVALIDATES = { file: T.limits, test: 'a change invalidates every proposal made before it' };
 const RECORDED = { file: T.limits, test: 'the book\'s limits change only as its next recorded change' };
+const EMIT = 'vr.emit(uuid,text,text,uuid,jsonb)';
+const CLAIM = 'vr_api.claim_notifications(integer,integer)';
+const REPORT = 'vr_api.report_notification(uuid,uuid,boolean,integer,text)';
+const ENDPOINT_CHECK = 'vr.notification_endpoint_problem(text)';
+const SAME_TRANSACTION = 'Event contracts: "Event publication is in the same SQL transaction as its source fact."';
+const AT_LEAST_ONCE = 'Event contracts: "Sign raw body with scoped HMAC key and key ID, include delivery timestamp, support '
+                    + 'rotation, reject stale/replayed signatures, and treat delivery as at least once."';
+const RETRIES = 'Core entities, Inbox/Outbox/Job: "Durable unique message IDs, payload hashes, consumer/version, next action, '
+              + 'retries; no money inferred from job success"';
+const SSRF = 'Threat model, webhook destination SSRF: "Private/link-local address rejection including redirects/DNS '
+           + 'rebinding; separate egress"';
+const DISABLE_DESTINATION = 'Threat model, webhook destination SSRF: "Disable destination, rotate impacted key"';
+const FAN_OUT = { file: T.notifications, test: 'an event reaches each channel subscribed to its type' };
+const BACKOFF = { file: T.notifications, test: 'a failed attempt waits its backoff' };
+const LEASE = { file: T.notifications, test: 'a worker that dies loses its lease' };
+const CONTAINMENT = { file: T.notifications, test: 'a stolen payout key can neither add, disable' };
+const ENDPOINT = { file: T.notifications, test: 'a channel\'s endpoint is a public https address' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -1035,6 +1053,165 @@ export const VARIANTS: UnsafeVariant[] = [
     property: 'The mapping of logins to persons stays private to staff',
     foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
     edits: [{ kind: 'grant', table: 'vr.payout_limit_change', role: 'vr_rt_api' }],
+    probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U69',
+    title: 'An event is recorded without its deliveries',
+    property: 'Every event reaches each active channel subscribed to its type, in the transaction of its fact',
+    foundation: SAME_TRANSACTION,
+    edits: [{
+      kind: 'function', fn: EMIT,
+      find: "   WHERE ch.tenant_id = p_tenant AND ch.state = 'ACTIVE'",
+      replace: "   WHERE false AND ch.tenant_id = p_tenant AND ch.state = 'ACTIVE' /* UNSAFE: no fan-out */",
+    }],
+    probes: [FAN_OUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U70',
+    title: 'A disabled channel still receives new events',
+    property: 'A disabled channel gets no delivery of a later event',
+    foundation: DISABLE_DESTINATION,
+    edits: [{
+      kind: 'function', fn: EMIT,
+      find: "ch.tenant_id = p_tenant AND ch.state = 'ACTIVE' AND",
+      replace: 'ch.tenant_id = p_tenant /* UNSAFE: disabled channels too */ AND',
+    }],
+    probes: [CONTAINMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U71',
+    title: 'A worker sends the pending deliveries of a disabled channel',
+    property: 'Once a channel is disabled, nothing more is sent to its endpoint',
+    foundation: DISABLE_DESTINATION,
+    edits: [{
+      kind: 'function', fn: CLAIM,
+      find: " AND k.state = 'ACTIVE'",
+      replace: ' /* UNSAFE: disabled channels too */',
+    }],
+    probes: [CONTAINMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U72',
+    title: 'A worker claims a delivery that another worker holds',
+    property: 'A delivery is held by one attempt at a time, until its lease runs out in database time',
+    foundation: 'Core entities: "Use database time for lease/deadline checks."',
+    edits: [{
+      kind: 'function', fn: CLAIM,
+      find: 'AND (x.lease_until IS NULL OR x.lease_until <= now())',
+      replace: '/* UNSAFE: a held lease is ignored */',
+    }],
+    probes: [LEASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U73',
+    title: 'A failed delivery is sent again at once',
+    property: 'A failed attempt is retried only after its backoff, which doubles with each attempt',
+    foundation: RETRIES,
+    edits: [{
+      kind: 'function', fn: CLAIM,
+      find: ' AND x.next_attempt_at <= now()',
+      replace: ' /* UNSAFE: no backoff */',
+    }],
+    probes: [BACKOFF],
+    expect: 'killed',
+  },
+  {
+    id: 'U74',
+    title: 'A late failure takes over a delivery that another worker holds',
+    property: 'Only the attempt that holds the lease reschedules a delivery; a stale failure changes nothing',
+    foundation: AT_LEAST_ONCE,
+    edits: [{
+      kind: 'function', fn: REPORT,
+      find: '    ELSIF d.lease_token = p_lease_token THEN',
+      replace: '    ELSIF true THEN -- UNSAFE: any attempt reschedules',
+    }],
+    probes: [LEASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U75',
+    title: 'The last failed attempt does not end its delivery',
+    property: 'A delivery gives up when its last allowed attempt fails',
+    foundation: RETRIES,
+    edits: [{
+      kind: 'function', fn: REPORT,
+      find: '      IF d.attempts >= ch.max_attempts THEN',
+      replace: '      IF false AND d.attempts >= ch.max_attempts THEN -- UNSAFE: retries never end',
+    }],
+    probes: [BACKOFF],
+    expect: 'killed',
+  },
+  {
+    id: 'U76',
+    title: 'A delivery whose last attempt lost its lease goes out again',
+    property: 'A delivery makes at most its channel\'s attempts, also when a worker dies holding the last one',
+    foundation: RETRIES,
+    edits: [{
+      kind: 'function', fn: CLAIM,
+      find: '    IF d.attempts >= ch.max_attempts THEN',
+      replace: '    IF false AND d.attempts >= ch.max_attempts THEN -- UNSAFE: one more attempt',
+    }],
+    probes: [LEASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U77',
+    title: 'A channel points at a private or loopback address',
+    property: 'An endpoint given as an address is a public one',
+    foundation: SSRF,
+    edits: [{
+      kind: 'function', fn: ENDPOINT_CHECK,
+      find: '    IF NOT vr.public_address(v_ip) THEN',
+      replace: '    IF false AND NOT vr.public_address(v_ip) THEN -- UNSAFE: any address',
+    }],
+    probes: [ENDPOINT],
+    expect: 'killed',
+  },
+  {
+    id: 'U78',
+    title: 'A channel points at an internal host name',
+    property: 'An endpoint given as a name is a public host name, not a local or internal one',
+    foundation: SSRF,
+    edits: [{
+      kind: 'function', fn: ENDPOINT_CHECK,
+      find: "\n     OR v_host ~ '(^|\\.)(localhost|local|localdomain|internal|intranet|lan|home|corp|arpa)$'",
+      replace: ' /* UNSAFE: internal names too */',
+    }],
+    probes: [ENDPOINT],
+    expect: 'killed',
+  },
+  {
+    id: 'U79',
+    title: 'A worker reaches another tenant\'s deliveries',
+    property: 'A notifications worker claims and reports only its own tenant\'s deliveries',
+    foundation: 'Core entities: "each authenticated runtime login is bound privately to one tenant and purpose '
+              + '(API/egress/evidence/reconciliation)"',
+    edits: [{
+      kind: 'function', fn: CLAIM,
+      find: 'WHERE x.tenant_id = c.tenant_id AND ',
+      replace: 'WHERE /* UNSAFE: any tenant */ ',
+    }, {
+      kind: 'function', fn: REPORT,
+      find: ' AND tenant_id = c.tenant_id FOR UPDATE',
+      replace: ' /* UNSAFE: any tenant */ FOR UPDATE',
+    }],
+    probes: [CONTAINMENT],
+    expect: 'held',
+    heldBy: 'row-level security on vr.notification_delivery, forced on the kernel\'s owner, still shows a worker only its '
+          + 'own tenant\'s deliveries: the claim finds none of another tenant\'s, and the report answers VR403',
+  },
+  {
+    id: 'U80',
+    title: 'A merchant login reads which worker attempted a delivery',
+    property: 'The mapping of logins to persons stays private to staff',
+    foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
+    edits: [{ kind: 'grant', table: 'vr.notification_attempt', role: 'vr_rt_api' }],
     probes: [NO_IDENTITY_READ],
     expect: 'killed',
   },

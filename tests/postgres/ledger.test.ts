@@ -100,7 +100,9 @@ describe('ledger', () => {
       [`UPDATE vr.entry SET amount = amount + 1 WHERE journal_id = '${j}'`, 'VR500'],
       [`DELETE FROM vr.entry WHERE journal_id = '${j}'`, 'VR500'],
       ['TRUNCATE vr.entry CASCADE', 'VR500'],
-      ['TRUNCATE vr.outbox', 'VR500'],
+      // Deliveries reference the outbox (0019), so a plain TRUNCATE stops at the foreign key before the trigger runs.
+      ['TRUNCATE vr.outbox', '0A000'],
+      ['TRUNCATE vr.outbox CASCADE', 'VR500'],
       [`UPDATE vr.outbox SET payload = '{}' WHERE tenant_id = '${w.tenant}'`, 'VR500'],
       [`UPDATE vr.execution_instruction SET payload = '{}' WHERE instruction_id = '${p.instruction_id}'`, 'VR500'],
       [`UPDATE vr.execution_instruction SET provider_execution_id = gen_random_uuid() WHERE instruction_id = '${p.instruction_id}'`, 'VR500'],

@@ -21,10 +21,10 @@ export const COMMANDS = [
   // reconciliation
   'recognize_prefund', 'recognize_collection', 'release_collection', 'recognize_collection_fee',
   'recognize_execution', 'recognize_no_execution', 'recognize_fee', 'register_bank_receipt', 'allocate_receipt',
-  'reconstruct_dispatch',
+  'reconstruct_dispatch', 'claim_notifications', 'report_notification',
   // operations
   'pause_tenant', 'commit_settlement', 'apply_freeze', 'revoke_settlement_destination', 'propose_resume',
-  'propose_unfreeze', 'propose_payout_limits', 'lower_payout_limits',
+  'propose_unfreeze', 'propose_payout_limits', 'lower_payout_limits', 'disable_notification_channel',
   // finance
   'record_founder_funding', 'issue_service_invoice', 'record_invoice_payment', 'propose_invoice_reversal',
   'approve_invoice_reversal', 'propose_prefund_correction', 'approve_prefund_correction',
@@ -34,7 +34,7 @@ export const COMMANDS = [
   'prov_create_legal_entity', 'prov_create_party', 'prov_create_person', 'prov_create_tenant', 'prov_bind_login',
   'prov_create_perimeter', 'prov_create_servicing_book', 'prov_create_corporate_book', 'prov_advance_epoch',
   'prov_begin_recovery', 'prov_complete_recovery_inventory',
-  'prov_grant_party_role', 'prov_revoke_party_role',
+  'prov_grant_party_role', 'prov_revoke_party_role', 'prov_create_notification_channel',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 const KNOWN = new Set<string>(COMMANDS);

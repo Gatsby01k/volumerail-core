@@ -1,6 +1,6 @@
 {
   "$comment": "P0 lifecycle transitions. Anything not listed is forbidden and refused by the database (VR412). Source: Master Foundation v1.2.0, system architecture §4-§6 and durable contracts §3-§4. P0 runs one attempt per order (generation = 1).",
-  "version": "p0-2026-12-06",
+  "version": "p0-2026-12-06.2",
   "machines": {
     "order": {
       "initial": "RESERVED",
@@ -58,6 +58,16 @@
       "initial": "OPEN",
       "terminal": [],
       "transitions": [["OPEN", "FROZEN"], ["FROZEN", "OPEN"]]
+    },
+    "notification_channel": {
+      "initial": "ACTIVE",
+      "terminal": ["DISABLED"],
+      "transitions": [["ACTIVE", "DISABLED"]]
+    },
+    "notification_delivery": {
+      "initial": "PENDING",
+      "terminal": ["DELIVERED", "DEAD"],
+      "transitions": [["PENDING", "DELIVERED"], ["PENDING", "DEAD"]]
     },
     "flag": {
       "initial": "false",

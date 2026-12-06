@@ -556,8 +556,8 @@ export async function rejectsWith(p: Promise<unknown>, code: string, message?: R
 
 export const isKernelError = (e: unknown, code?: string): boolean => e instanceof KernelError && (!code || e.code === code);
 
-/** Identity columns, as 0012 defines them: logins (type name) and references to persons. Merchant
- *  logins may read none of them. */
+/** Identity columns, as 0012 defines them: logins (type name) and references to persons. Merchant and
+ *  service logins may read none of them (0012, 0020); operations and finance read them. */
 export const IDENTITY_COLUMNS_SQL = `
   SELECT c.relname::text AS table, a.attname::text AS column, c.oid AS relid, a.attnum
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid

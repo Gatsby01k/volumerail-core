@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 73 killed, 7 held, 80 in total.**
+**Result: every variant behaved as expected — 76 killed, 7 held, 83 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -95,6 +95,9 @@ These variants show that these particular defects are detected. They do not show
 | U78 | A channel points at an internal host name | An endpoint given as a name is a public host name, not a local or internal one | KILLED | **KILLED** |
 | U79 | A worker reaches another tenant's deliveries | A notifications worker claims and reports only its own tenant's deliveries | HELD | **HELD** |
 | U80 | A merchant login reads which worker attempted a delivery | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
+| U81 | The gateway reads who proposed each approval | Service logins read no login and no person; only staff map logins to persons | KILLED | **KILLED** |
+| U82 | The evidence service reads which merchant person checked a payout | Service logins read no login and no person; only staff map logins to persons | KILLED | **KILLED** |
+| U83 | The notifications worker reads who disabled a channel | Service logins read no login and no person; only staff map logins to persons | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -549,7 +552,7 @@ Edits:
 - `GRANT SELECT ON vr.approval_proposal TO vr_rt_api`
 - `GRANT SELECT ON vr.approval_consumption TO vr_rt_api`
 
-Probe `tests/postgres/identities.test.ts` › nothing a merchant login can read names a login or a person: **failed**
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
 
 ```text
 AssertionError [ERR_ASSERTION]: identities a merchant login can read
@@ -574,7 +577,7 @@ Edits:
 
 - `GRANT SELECT ON vr.journal TO vr_rt_api`
 
-Probe `tests/postgres/identities.test.ts` › nothing a merchant login can read names a login or a person: **failed**
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
 
 ```text
 AssertionError [ERR_ASSERTION]: identities a merchant login can read
@@ -1163,7 +1166,7 @@ Edits:
 
 - `GRANT SELECT ON vr.payout_limit_change TO vr_rt_api`
 
-Probe `tests/postgres/identities.test.ts` › nothing a merchant login can read names a login or a person: **failed**
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
 
 ```text
 AssertionError [ERR_ASSERTION]: identities a merchant login can read
@@ -1248,16 +1251,9 @@ AssertionError [ERR_ASSERTION]: a held delivery is not claimed again
 + actual - expected
 
 + [
-+   {
-+     attempt: 2,
-+     body: '{"payload": {"state": "RESERVED", "order_id": "<uuid>", "direction": "PAYOUT"}, "event_id": "<uuid>", "resource": {"id": "<uuid>", "type": "payment_order"}, "sequence": 4, "tenant_id": "<uuid>", "event_type": "order.reserved", "recorded_at": "<time>", "payload_hash": "<hex>", "schema_version": 1}',
-+     channel_id: '<uuid>',
-+     delivery_id: '<uuid>',
-+     endpoint: 'https://hooks.merchant-0a2c93634772.example/volumerail',
-+     event_id: '<uuid>',
-+     lease_token: '<uuid>',
-+     lease_until: '<time>',
-+     signed_at: 1796566048,
++   'hooks, attempt 2'
++ ]
+- []
 ```
 
 ## U73 — A failed delivery is sent again at once
@@ -1275,16 +1271,9 @@ AssertionError [ERR_ASSERTION]: not due before its backoff
 + actual - expected
 
 + [
-+   {
-+     attempt: 2,
-+     body: '{"payload": {"state": "RESERVED", "order_id": "<uuid>", "direction": "PAYOUT"}, "event_id": "<uuid>", "resource": {"id": "<uuid>", "type": "payment_order"}, "sequence": 4, "tenant_id": "<uuid>", "event_type": "order.reserved", "recorded_at": "<time>", "payload_hash": "<hex>", "schema_version": 1}',
-+     channel_id: '<uuid>',
-+     delivery_id: '<uuid>',
-+     endpoint: 'https://hooks.merchant-0e063e481d60.example/volumerail',
-+     event_id: '<uuid>',
-+     lease_token: '<uuid>',
-+     lease_until: '<time>',
-+     signed_at: 1796566048,
++   'flaky, attempt 2'
++ ]
+- []
 ```
 
 ## U74 — A late failure takes over a delivery that another worker holds
@@ -1342,14 +1331,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
   [
-    [
-      '<uuid>',
-      2
-    ],
-+   [
-+     '<uuid>',
-+     2
-+   ]
+    'hooks, attempt 2',
++   'once, attempt 2'
   ]
 ```
 
@@ -1364,7 +1347,7 @@ Edits:
 Probe `tests/postgres/notifications.test.ts` › a channel's endpoint is a public https address: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR422 /private, loopback/, but the command succeeded: {"name":"c-de3d65f98bda","state":"ACTIVE","tenant_id":"<uuid>","channel_id":"<uuid>","event_types":["order.reserved"],"max_attempts":10,"retry_seconds":30,"signing_key_ids":["key-2026-12"],"endpoint":"https://127.0.0.1/vr"}
+AssertionError [ERR_ASSERTION]: expected VR422 /private, loopback/, but the command succeeded: {"name":"refused-1","state":"ACTIVE","tenant_id":"<uuid>","channel_id":"<uuid>","event_types":["order.reserved"],"max_attempts":10,"retry_seconds":30,"signing_key_ids":["key-2026-12"],"endpoint":"https://127.0.0.1/vr"}
 ```
 
 ## U78 — A channel points at an internal host name
@@ -1378,7 +1361,7 @@ Edits:
 Probe `tests/postgres/notifications.test.ts` › a channel's endpoint is a public https address: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR422 /public host name/, but the command succeeded: {"name":"c-a5659659e386","state":"ACTIVE","tenant_id":"<uuid>","channel_id":"<uuid>","event_types":["order.reserved"],"max_attempts":10,"retry_seconds":30,"signing_key_ids":["key-2026-12"],"endpoint":"https://metadata.google.internal/computeMetadata/v1/"}
+AssertionError [ERR_ASSERTION]: expected VR422 /public host name/, but the command succeeded: {"name":"refused-13","state":"ACTIVE","tenant_id":"<uuid>","channel_id":"<uuid>","event_types":["order.reserved"],"max_attempts":10,"retry_seconds":30,"signing_key_ids":["key-2026-12"],"endpoint":"https://metadata.google.internal/computeMetadata/v1/"}
 ```
 
 ## U79 — A worker reaches another tenant's deliveries
@@ -1402,7 +1385,7 @@ Edits:
 
 - `GRANT SELECT ON vr.notification_attempt TO vr_rt_api`
 
-Probe `tests/postgres/identities.test.ts` › nothing a merchant login can read names a login or a person: **failed**
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
 
 ```text
 AssertionError [ERR_ASSERTION]: identities a merchant login can read
@@ -1410,6 +1393,72 @@ AssertionError [ERR_ASSERTION]: identities a merchant login can read
 
 + [
 +   'notification_attempt: t_reconciliation_<id>'
++ ]
+- []
+```
+
+## U81 — The gateway reads who proposed each approval
+
+Mirrors the foundation's control: Roles: "Service principals are distinct from human sessions."; corrections: "Identity mapping is private.".
+
+Edits:
+
+- `GRANT SELECT ON vr.approval_proposal TO vr_rt_gateway`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a gateway login can read
++ actual - expected
+
++ [
++   'approval_proposal: <uuid>',
++   'approval_proposal: <uuid>',
++   'approval_proposal: t_finance_<id>',
++   'approval_proposal: t_operations_<id>'
++ ]
+- []
+```
+
+## U82 — The evidence service reads which merchant person checked a payout
+
+Mirrors the foundation's control: Roles: "Service principals are distinct from human sessions."; corrections: "Identity mapping is private.".
+
+Edits:
+
+- `GRANT SELECT ON vr.payout_review TO vr_rt_evidence`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a evidence login can read
++ actual - expected
+
++ [
++   'payout_review: <uuid>',
++   'payout_review: t_api_<id>',
++   'payout_review: t_api_<id>'
++ ]
+- []
+```
+
+## U83 — The notifications worker reads who disabled a channel
+
+Mirrors the foundation's control: Roles: "Service principals are distinct from human sessions."; corrections: "Identity mapping is private.".
+
+Edits:
+
+- `GRANT SELECT ON vr.notification_channel TO vr_rt_reconciliation`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a reconciliation login can read
++ actual - expected
+
++ [
++   'notification_channel: <uuid>',
++   'notification_channel: t_operations_<id>'
 + ]
 - []
 ```

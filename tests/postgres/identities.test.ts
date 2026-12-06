@@ -3,11 +3,13 @@
 // ("Identity mapping is private"). Staff and service logins keep whole rows.
 
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
+import { deliverOnce } from '../../modules/notifications/worker.ts';
 import {
   admin, approveDestination, bound, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL, merchantWorld,
-  payout, person, rejectsWith, resume, scalar, uid, type MerchantWorld, type Settlement,
+  notificationChannel, payout, person, rejectsWith, resume, scalar, uid, type MerchantWorld, type Settlement,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -23,8 +25,8 @@ const READABLE_COLUMNS_SQL = `
 interface Readable { table: string; columns: string[] }
 interface Identity { table: string; column: string }
 
-const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'observation',
-                  'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
+const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'notification_channel',
+                  'observation', 'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
                   'settlement_destination'];
 
 /** Everything a login can read in the kernel schema, as JSON text per table. */
@@ -70,14 +72,16 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
 
 /** A merchant tenant after two people allowlist a destination and correct a prefund, a payout that a
  *  merchant's checker approved goes out through the gateway, operations settles and then revokes the
- *  destination, the tenant is paused and resumed by two people, and two people raise the book's payout
- *  limits. */
+ *  destination, the tenant is paused and resumed by two people, two people raise the book's payout
+ *  limits, the notifications worker delivers the tenant's events, and operations disables a channel. */
 async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>>;
                                        checker: { login: string; person: string } }> {
   const w = await merchantWorld({ payoutReview: 'default' });
   const fin = await financeFor(w.tenant);
   const checkerPerson = await person('merchant-checker');
   const checker = await bound('api', w.tenant, checkerPerson);
+  await notificationChannel(w.tenant, 'staff-alerts', ['tenant.paused', 'tenant.resumed', 'notification_channel.disabled']);
+  const hooks = await notificationChannel(w.tenant, 'merchant-hooks', ['order.reserved', 'order.executed', 'payout.approved']);
   await correctedPrefund(w, '5000', '4000', fin);
   const p = await payout(w, { amount: '100' });
   const digest = await scalar<string>('SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1',
@@ -96,6 +100,9 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
     w.book, '1000', '1000', limits.payout_velocity_amount, limits.payout_velocity_count, limits.payout_velocity_seconds,
     'onboarding raised the review thresholds', `risk-review-${uid()}`, 600]);
   await fin.checkerB.call('approve_payout_limits', [raise.proposal_id, raise.payload_digest]);
+  const sent = await deliverOnce(w.recon, { send: async () => ({ status: 200 }) }, new Map([['key-2026-12', randomBytes(32)]]));
+  assert.ok(sent.length > 0 && sent.every((s) => s.state === 'DELIVERED'));
+  await w.ops.call('disable_notification_channel', [hooks.channel_id, 'the merchant moved to a new endpoint']);
   return { w, fin, checker: { login: checker.login, person: checkerPerson } };
 }
 
@@ -152,8 +159,8 @@ describe('staff identities', () => {
     }
   });
 
-  test('after approvals, a correction, a payout, a settlement and a resume, nothing a merchant login can read names a login '
-     + 'or a person', async () => {
+  test('after approvals, a correction, a payout, a settlement, a resume and notifications, nothing a merchant login can '
+     + 'read names a login or a person', async () => {
     const { w, fin, checker } = await busyTenant();
     const { all, recorded } = await identitiesOf(w.tenant);
 

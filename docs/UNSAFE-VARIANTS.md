@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 62 killed, 6 held, 68 in total.**
+**Result: every variant behaved as expected — 73 killed, 7 held, 80 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -83,6 +83,18 @@ These variants show that these particular defects are detected. They do not show
 | U66 | A raise is approved while the tenant is paused | A raise takes effect only while the tenant is active and the perimeter open | KILLED | **KILLED** |
 | U67 | A book's limits change without a recorded change | Whoever writes the book, its payout limits are those of its latest recorded change | KILLED | **KILLED** |
 | U68 | A merchant login reads who changed its payout limits | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
+| U69 | An event is recorded without its deliveries | Every event reaches each active channel subscribed to its type, in the transaction of its fact | KILLED | **KILLED** |
+| U70 | A disabled channel still receives new events | A disabled channel gets no delivery of a later event | KILLED | **KILLED** |
+| U71 | A worker sends the pending deliveries of a disabled channel | Once a channel is disabled, nothing more is sent to its endpoint | KILLED | **KILLED** |
+| U72 | A worker claims a delivery that another worker holds | A delivery is held by one attempt at a time, until its lease runs out in database time | KILLED | **KILLED** |
+| U73 | A failed delivery is sent again at once | A failed attempt is retried only after its backoff, which doubles with each attempt | KILLED | **KILLED** |
+| U74 | A late failure takes over a delivery that another worker holds | Only the attempt that holds the lease reschedules a delivery; a stale failure changes nothing | KILLED | **KILLED** |
+| U75 | The last failed attempt does not end its delivery | A delivery gives up when its last allowed attempt fails | KILLED | **KILLED** |
+| U76 | A delivery whose last attempt lost its lease goes out again | A delivery makes at most its channel's attempts, also when a worker dies holding the last one | KILLED | **KILLED** |
+| U77 | A channel points at a private or loopback address | An endpoint given as an address is a public one | KILLED | **KILLED** |
+| U78 | A channel points at an internal host name | An endpoint given as a name is a public host name, not a local or internal one | KILLED | **KILLED** |
+| U79 | A worker reaches another tenant's deliveries | A notifications worker claims and reports only its own tenant's deliveries | HELD | **HELD** |
+| U80 | A merchant login reads which worker attempted a delivery | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -1161,6 +1173,243 @@ AssertionError [ERR_ASSERTION]: identities a merchant login can read
 +   'payout_limit_change: <uuid>',
 +   'payout_limit_change: <uuid>',
 +   'payout_limit_change: t_finance_<id>'
++ ]
+- []
+```
+
+## U69 — An event is recorded without its deliveries
+
+Mirrors the foundation's control: Event contracts: "Event publication is in the same SQL transaction as its source fact.".
+
+Edits:
+
+- `vr.emit: WHERE false AND ch.tenant_id = p_tenant AND ch.state = 'ACTIVE' /* UNSAFE: no fan-out */`
+
+Probe `tests/postgres/notifications.test.ts` › an event reaches each channel subscribed to its type: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'order.reserved'
+- ]
+```
+
+## U70 — A disabled channel still receives new events
+
+Mirrors the foundation's control: Threat model, webhook destination SSRF: "Disable destination, rotate impacted key".
+
+Edits:
+
+- `vr.emit: ch.tenant_id = p_tenant /* UNSAFE: disabled channels too */ AND`
+
+Probe `tests/postgres/notifications.test.ts` › a stolen payout key can neither add, disable: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'order.reserved',
++   'order.reserved'
+  ]
+```
+
+## U71 — A worker sends the pending deliveries of a disabled channel
+
+Mirrors the foundation's control: Threat model, webhook destination SSRF: "Disable destination, rotate impacted key".
+
+Edits:
+
+- `vr_api.claim_notifications: /* UNSAFE: disabled channels too */`
+
+Probe `tests/postgres/notifications.test.ts` › a stolen payout key can neither add, disable: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+5 !== 4
+```
+
+## U72 — A worker claims a delivery that another worker holds
+
+Mirrors the foundation's control: Core entities: "Use database time for lease/deadline checks.".
+
+Edits:
+
+- `vr_api.claim_notifications: /* UNSAFE: a held lease is ignored */`
+
+Probe `tests/postgres/notifications.test.ts` › a worker that dies loses its lease: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a held delivery is not claimed again
++ actual - expected
+
++ [
++   {
++     attempt: 2,
++     body: '{"payload": {"state": "RESERVED", "order_id": "<uuid>", "direction": "PAYOUT"}, "event_id": "<uuid>", "resource": {"id": "<uuid>", "type": "payment_order"}, "sequence": 4, "tenant_id": "<uuid>", "event_type": "order.reserved", "recorded_at": "<time>", "payload_hash": "<hex>", "schema_version": 1}',
++     channel_id: '<uuid>',
++     delivery_id: '<uuid>',
++     endpoint: 'https://hooks.merchant-0a2c93634772.example/volumerail',
++     event_id: '<uuid>',
++     lease_token: '<uuid>',
++     lease_until: '<time>',
++     signed_at: 1796566048,
+```
+
+## U73 — A failed delivery is sent again at once
+
+Mirrors the foundation's control: Core entities, Inbox/Outbox/Job: "Durable unique message IDs, payload hashes, consumer/version, next action, retries; no money inferred from job success".
+
+Edits:
+
+- `vr_api.claim_notifications: /* UNSAFE: no backoff */`
+
+Probe `tests/postgres/notifications.test.ts` › a failed attempt waits its backoff: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: not due before its backoff
++ actual - expected
+
++ [
++   {
++     attempt: 2,
++     body: '{"payload": {"state": "RESERVED", "order_id": "<uuid>", "direction": "PAYOUT"}, "event_id": "<uuid>", "resource": {"id": "<uuid>", "type": "payment_order"}, "sequence": 4, "tenant_id": "<uuid>", "event_type": "order.reserved", "recorded_at": "<time>", "payload_hash": "<hex>", "schema_version": 1}',
++     channel_id: '<uuid>',
++     delivery_id: '<uuid>',
++     endpoint: 'https://hooks.merchant-0e063e481d60.example/volumerail',
++     event_id: '<uuid>',
++     lease_token: '<uuid>',
++     lease_until: '<time>',
++     signed_at: 1796566048,
+```
+
+## U74 — A late failure takes over a delivery that another worker holds
+
+Mirrors the foundation's control: Event contracts: "Sign raw body with scoped HMAC key and key ID, include delivery timestamp, support rotation, reject stale/replayed signatures, and treat delivery as at least once.".
+
+Edits:
+
+- `vr_api.report_notification: ELSIF true THEN -- UNSAFE: any attempt reschedules`
+
+Probe `tests/postgres/notifications.test.ts` › a worker that dies loses its lease: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ null
+- '<uuid>'
+```
+
+## U75 — The last failed attempt does not end its delivery
+
+Mirrors the foundation's control: Core entities, Inbox/Outbox/Job: "Durable unique message IDs, payload hashes, consumer/version, next action, retries; no money inferred from job success".
+
+Edits:
+
+- `vr_api.report_notification: IF false AND d.attempts >= ch.max_attempts THEN -- UNSAFE: retries never end`
+
+Probe `tests/postgres/notifications.test.ts` › a failed attempt waits its backoff: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    3,
+    'FAILED',
++   'PENDING'
+-   'DEAD'
+  ]
+```
+
+## U76 — A delivery whose last attempt lost its lease goes out again
+
+Mirrors the foundation's control: Core entities, Inbox/Outbox/Job: "Durable unique message IDs, payload hashes, consumer/version, next action, retries; no money inferred from job success".
+
+Edits:
+
+- `vr_api.claim_notifications: IF false AND d.attempts >= ch.max_attempts THEN -- UNSAFE: one more attempt`
+
+Probe `tests/postgres/notifications.test.ts` › a worker that dies loses its lease: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      '<uuid>',
+      2
+    ],
++   [
++     '<uuid>',
++     2
++   ]
+  ]
+```
+
+## U77 — A channel points at a private or loopback address
+
+Mirrors the foundation's control: Threat model, webhook destination SSRF: "Private/link-local address rejection including redirects/DNS rebinding; separate egress".
+
+Edits:
+
+- `vr.notification_endpoint_problem: IF false AND NOT vr.public_address(v_ip) THEN -- UNSAFE: any address`
+
+Probe `tests/postgres/notifications.test.ts` › a channel's endpoint is a public https address: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /private, loopback/, but the command succeeded: {"name":"c-de3d65f98bda","state":"ACTIVE","tenant_id":"<uuid>","channel_id":"<uuid>","event_types":["order.reserved"],"max_attempts":10,"retry_seconds":30,"signing_key_ids":["key-2026-12"],"endpoint":"https://127.0.0.1/vr"}
+```
+
+## U78 — A channel points at an internal host name
+
+Mirrors the foundation's control: Threat model, webhook destination SSRF: "Private/link-local address rejection including redirects/DNS rebinding; separate egress".
+
+Edits:
+
+- `vr.notification_endpoint_problem: /* UNSAFE: internal names too */`
+
+Probe `tests/postgres/notifications.test.ts` › a channel's endpoint is a public https address: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /public host name/, but the command succeeded: {"name":"c-a5659659e386","state":"ACTIVE","tenant_id":"<uuid>","channel_id":"<uuid>","event_types":["order.reserved"],"max_attempts":10,"retry_seconds":30,"signing_key_ids":["key-2026-12"],"endpoint":"https://metadata.google.internal/computeMetadata/v1/"}
+```
+
+## U79 — A worker reaches another tenant's deliveries
+
+Mirrors the foundation's control: Core entities: "each authenticated runtime login is bound privately to one tenant and purpose (API/egress/evidence/reconciliation)".
+
+Edits:
+
+- `vr_api.claim_notifications: WHERE /* UNSAFE: any tenant */`
+- `vr_api.report_notification: /* UNSAFE: any tenant */ FOR UPDATE`
+
+Held: row-level security on vr.notification_delivery, forced on the kernel's owner, still shows a worker only its own tenant's deliveries: the claim finds none of another tenant's, and the report answers VR403.
+
+Probe `tests/postgres/notifications.test.ts` › a stolen payout key can neither add, disable: **passed**
+
+## U80 — A merchant login reads which worker attempted a delivery
+
+Mirrors the foundation's control: Corrections: "Person identity is distinct from login … Identity mapping is private".
+
+Edits:
+
+- `GRANT SELECT ON vr.notification_attempt TO vr_rt_api`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a merchant login can read
++ actual - expected
+
++ [
++   'notification_attempt: t_reconciliation_<id>'
 + ]
 - []
 ```

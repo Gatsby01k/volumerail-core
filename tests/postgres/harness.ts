@@ -609,6 +609,25 @@ export async function scalar<T = string>(sql: string, params: unknown[] = [], db
   return Object.values(r.rows[0] ?? {})[0] as T;
 }
 
+/** A tenant's notification channel (0019), as provisioning creates it. */
+export interface NotificationChannel {
+  channel_id: string; tenant_id: string; name: string; endpoint: string; signing_key_ids: string[];
+  event_types: string[]; max_attempts: number; retry_seconds: number; state: string;
+}
+
+export async function notificationChannel(tenant: string, name: string, eventTypes: string[], o: {
+  endpoint?: string; keyIds?: string[]; maxAttempts?: number; retrySeconds?: number;
+} = {}): Promise<NotificationChannel> {
+  const endpoint = o.endpoint ?? `https://hooks.merchant-${uid()}.example/volumerail`;
+  const created = await (await provisioner()).call<Omit<NotificationChannel, 'endpoint'>>('prov_create_notification_channel', {
+    p_tenant_id: tenant, p_name: name, p_endpoint: endpoint, p_signing_key_ids: o.keyIds ?? ['key-2026-12'],
+    p_event_types: eventTypes,
+    ...(o.maxAttempts === undefined ? {} : { p_max_attempts: o.maxAttempts }),
+    ...(o.retrySeconds === undefined ? {} : { p_retry_seconds: o.retrySeconds }),
+  });
+  return { ...created, endpoint };
+}
+
 export async function outboxTypes(tenant: string, aggregateId?: string): Promise<string[]> {
   const r = await admin.query<{ event_type: string }>(
     `SELECT event_type FROM vr.outbox WHERE tenant_id = $1 AND ($2::uuid IS NULL OR aggregate_id = $2) ORDER BY outbox_id`,

@@ -12,6 +12,7 @@ interface Chart { accounts: Record<string, { book_class: string; role: string; n
 interface Journals { kinds: Record<string, { book_class: string; lines: [string, string][] }> }
 interface Machines { machines: Record<string, { transitions: [string, string][] }> }
 interface Errors { codes: Record<string, string> }
+interface Events { events: Record<string, { resource: string; schema_version: number }> }
 
 describe('contracts', () => {
   test('chart of accounts equals contracts/chart-of-accounts.json', async () => {
@@ -42,6 +43,13 @@ describe('contracts', () => {
     for (const r of rows) (db[r.machine] ??= []).push(`${r.from_state}->${r.to_state}`);
     const expected = Object.fromEntries(Object.entries(c.machines).map(([m, v]) => [m, v.transitions.map(([a, b]) => `${a}->${b}`).sort()]));
     assert.deepEqual(Object.fromEntries(Object.entries(db).map(([m, t]) => [m, t.sort()])), expected);
+  });
+
+  test('event types equal contracts/events.json', async () => {
+    const c = readJson<Events>('contracts/events.json');
+    const rows = (await admin.query('SELECT event_type, aggregate_type, schema_version FROM vr.event_type')).rows;
+    const db = Object.fromEntries(rows.map((r) => [r.event_type, { resource: r.aggregate_type, schema_version: r.schema_version }]));
+    assert.deepEqual(db, c.events);
   });
 
   test('every kernel error code is documented in contracts/errors.json', () => {

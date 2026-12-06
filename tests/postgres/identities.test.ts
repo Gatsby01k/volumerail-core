@@ -100,7 +100,8 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
     'SELECT vr.payout_limits(b) FROM vr.book b WHERE book_id = $1', [w.book]);
   const raise = await w.ops.call<{ proposal_id: string; payload_digest: string }>('propose_payout_limits', [
     w.book, '1000', '1000', limits.payout_velocity_amount, limits.payout_velocity_count, limits.payout_velocity_seconds,
-    'onboarding raised the review thresholds', `risk-review-${uid()}`, 600]);
+    limits.beneficiary_velocity_amount, limits.beneficiary_velocity_count, 'onboarding raised the review thresholds',
+    `risk-review-${uid()}`, 600]);
   await fin.checkerB.call('approve_payout_limits', [raise.proposal_id, raise.payload_digest]);
   const sent = await deliverOnce(w.recon, { send: async () => ({ status: 200 }) }, new Map([['key-2026-12', randomBytes(32)]]));
   assert.ok(sent.length > 0 && sent.every((s) => s.state === 'DELIVERED'));

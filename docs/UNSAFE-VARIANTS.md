@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 76 killed, 7 held, 83 in total.**
+**Result: every variant behaved as expected — 81 killed, 7 held, 88 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -98,6 +98,11 @@ These variants show that these particular defects are detected. They do not show
 | U81 | The gateway reads who proposed each approval | Service logins read no login and no person; only staff map logins to persons | KILLED | **KILLED** |
 | U82 | The evidence service reads which merchant person checked a payout | Service logins read no login and no person; only staff map logins to persons | KILLED | **KILLED** |
 | U83 | The notifications worker reads who disabled a channel | Service logins read no login and no person; only staff map logins to persons | KILLED | **KILLED** |
+| U84 | Payouts to one beneficiary past its amount cap need no checker | Payouts that need no checker send one beneficiary at most the book's amount cap per beneficiary within the window | KILLED | **KILLED** |
+| U85 | Payouts to one beneficiary past its count cap need no checker | At most the book's count cap per beneficiary of payouts to one beneficiary within the window need no checker | KILLED | **KILLED** |
+| U86 | Each version of a beneficiary has caps of its own | A beneficiary's caps count the payouts to its method and destination, whichever version names them | KILLED | **KILLED** |
+| U87 | A payout counts against its beneficiary's caps only once it is dispatched | A payout that needed no checker counts against its beneficiary's caps from its acceptance until it is cancelled | KILLED | **KILLED** |
+| U88 | A higher amount cap per beneficiary passes as a lowering | Raising a cap per beneficiary raises the book's payout limits, as raising a cap of the book does | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -920,6 +925,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 - {
 -   high_value: false,
 -   new_beneficiary: true,
+-   over_beneficiary_velocity: false,
 -   over_velocity: false
 - }
 ```
@@ -942,6 +948,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 - {
 -   high_value: true,
 -   new_beneficiary: false,
+-   over_beneficiary_velocity: false,
 -   over_velocity: false
 - }
 ```
@@ -964,6 +971,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 - {
 -   high_value: false,
 -   new_beneficiary: true,
+-   over_beneficiary_velocity: false,
 -   over_velocity: false
 - }
 ```
@@ -986,6 +994,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 - {
 -   high_value: false,
 -   new_beneficiary: false,
+-   over_beneficiary_velocity: false,
 -   over_velocity: true
 - }
 ```
@@ -1008,6 +1017,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 - {
 -   high_value: false,
 -   new_beneficiary: false,
+-   over_beneficiary_velocity: false,
 -   over_velocity: true
 - }
 ```
@@ -1030,6 +1040,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 - {
 -   high_value: false,
 -   new_beneficiary: false,
+-   over_beneficiary_velocity: false,
 -   over_velocity: true
 - }
 ```
@@ -1052,6 +1063,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 - {
 -   high_value: false,
 -   new_beneficiary: false,
+-   over_beneficiary_velocity: false,
 -   over_velocity: true
 - }
 ```
@@ -1074,6 +1086,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 - {
 -   high_value: false,
 -   new_beneficiary: false,
+-   over_beneficiary_velocity: false,
 -   over_velocity: true
 - }
 ```
@@ -1113,7 +1126,7 @@ Edits:
 Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /this change raises payout_velocity_seconds; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","payout_velocity_seconds":3599,"new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>","limits_version":1}
+AssertionError [ERR_ASSERTION]: expected VR412 /this change raises payout_velocity_seconds; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","payout_velocity_seconds":3599,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>","limits_version":1}
 ```
 
 ## U65 — A proposal outlives a change of the limits it was made for
@@ -1127,7 +1140,7 @@ Edits:
 Probe `tests/postgres/limits.test.ts` › a change invalidates every proposal made before it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /changed after the proposal; propose again/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":20,"payout_velocity_amount":"10000","payout_velocity_seconds":3600,"new_beneficiary_review_from":"500000"},"raised":["payout_velocity_count"],"book_id":"<uuid>","change_id":"<uuid>","limits_version":2}
+AssertionError [ERR_ASSERTION]: expected VR412 /changed after the proposal; propose again/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":20,"payout_velocity_amount":"10000","payout_velocity_seconds":3600,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":["payout_velocity_count"],"book_id":"<uuid>","change_id":"<uuid>","limits_version
 ```
 
 ## U66 — A raise is approved while the tenant is paused
@@ -1141,7 +1154,7 @@ Edits:
 Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /tenant execution is paused/, but the command succeeded: {"limits":{"payout_review_from":"900000","payout_velocity_count":3,"payout_velocity_amount":"30000","payout_velocity_seconds":7200,"new_beneficiary_review_from":"400000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>","change_id":"<uuid>","limits_version":2}
+AssertionError [ERR_ASSERTION]: expected VR423 /tenant execution is paused/, but the command succeeded: {"limits":{"payout_review_from":"900000","payout_velocity_count":3,"payout_velocity_amount":"30000","payout_velocity_seconds":7200,"beneficiary_velocity_count":900,"beneficiary_velocity_amount":"900000000","new_beneficiary_review_from":"400000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>","change_id":"<uuid>","limits_version":2
 ```
 
 ## U67 — A book's limits change without a recorded change
@@ -1461,4 +1474,110 @@ AssertionError [ERR_ASSERTION]: identities a reconciliation login can read
 +   'notification_channel: t_operations_<id>'
 + ]
 - []
+```
+
+## U84 — Payouts to one beneficiary past its amount cap need no checker
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "velocity caps and merchant customer validation".
+
+Edits:
+
+- `vr_api.accept_payout: v_over_beneficiary := false AND v_ben_used_amount + v_amount > v_book.beneficiary_velocity_amount -- UNSAFE: the amount cap per beneficiary is ignored`
+
+Probe `tests/postgres/beneficiary-caps.test.ts` › payout API key compromise with a known beneficiary: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ null
+- {
+-   high_value: false,
+-   new_beneficiary: false,
+-   over_beneficiary_velocity: true,
+-   over_velocity: false
+- }
+```
+
+## U85 — Payouts to one beneficiary past its count cap need no checker
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "velocity caps and merchant customer validation".
+
+Edits:
+
+- `vr_api.accept_payout: ; -- UNSAFE: the count cap per beneficiary is ignored`
+
+Probe `tests/postgres/beneficiary-caps.test.ts` › what counts against a beneficiary's caps: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ null
+- {
+-   high_value: false,
+-   new_beneficiary: false,
+-   over_beneficiary_velocity: true,
+-   over_velocity: false
+- }
+```
+
+## U86 — Each version of a beneficiary has caps of its own
+
+Mirrors the foundation's control: Threat model: "Payout API key compromise; attacker submits valid-looking withdrawals".
+
+Edits:
+
+- `vr.beneficiary_velocity_used: AND o.beneficiary_version_id = p_ben.beneficiary_version_id -- UNSAFE: a new version starts new caps`
+
+Probe `tests/postgres/beneficiary-caps.test.ts` › what counts against a beneficiary's caps: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ null
+- {
+-   high_value: false,
+-   new_beneficiary: false,
+-   over_beneficiary_velocity: true,
+-   over_velocity: false
+- }
+```
+
+## U87 — A payout counts against its beneficiary's caps only once it is dispatched
+
+Mirrors the foundation's control: Threat model: "Payout API key compromise; attacker submits valid-looking withdrawals".
+
+Edits:
+
+- `vr.beneficiary_velocity_used: AND o.state NOT IN ('CANCELLED', 'RESERVED') -- UNSAFE: payouts not yet dispatched take nothing`
+
+Probe `tests/postgres/beneficiary-caps.test.ts` › payout API key compromise with a known beneficiary: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ null
+- {
+-   high_value: false,
+-   new_beneficiary: false,
+-   over_beneficiary_velocity: true,
+-   over_velocity: false
+- }
+```
+
+## U88 — A higher amount cap per beneficiary passes as a lowering
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections, new settlement destination, resumed compromised execution, risk-limit increase, release under exceptional evidence and route activation".
+
+Edits:
+
+- `vr.payout_limits_raised: (p_after->>'beneficiary_velocity_amount')::numeric < (p_before->>'beneficiary_velocity_amount')::numeric /* UNSAFE: the cap's direction is reversed */`
+
+Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this change raises beneficiary_velocity_amount; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","payout_velocity_seconds":3600,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000001","new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>","limits_version":1}
 ```

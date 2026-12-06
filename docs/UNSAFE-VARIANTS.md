@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 81 killed, 7 held, 88 in total.**
+**Result: every variant behaved as expected — 91 killed, 8 held, 99 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -103,6 +103,17 @@ These variants show that these particular defects are detected. They do not show
 | U86 | Each version of a beneficiary has caps of its own | A beneficiary's caps count the payouts to its method and destination, whichever version names them | KILLED | **KILLED** |
 | U87 | A payout counts against its beneficiary's caps only once it is dispatched | A payout that needed no checker counts against its beneficiary's caps from its acceptance until it is cancelled | KILLED | **KILLED** |
 | U88 | A higher amount cap per beneficiary passes as a lowering | Raising a cap per beneficiary raises the book's payout limits, as raising a cap of the book does | KILLED | **KILLED** |
+| U89 | A login bound without naming scopes pays out | An api login holds the payout scope only if provisioning named it when it bound the login | KILLED | **KILLED** |
+| U90 | A key without the payout scope accepts payouts | accept_payout needs the payout scope | KILLED | **KILLED** |
+| U91 | A key without the payout scope registers beneficiaries | register_beneficiary needs the payout scope | KILLED | **KILLED** |
+| U92 | A person's key without the payout scope approves payouts | approve_payout needs the payout scope, besides a person other than the maker | KILLED | **KILLED** |
+| U93 | A collection key cancels the merchant's payouts | A login cancels only orders of the kind it may accept: a payout needs the payout scope | KILLED | **KILLED** |
+| U94 | A key without the collection scope refunds | accept_refund needs the collection scope | KILLED | **KILLED** |
+| U95 | A key without the read scope reads its tenant's rows | An api login without the read scope reads none of its tenant's rows directly | KILLED | **KILLED** |
+| U96 | A key without the read scope reads the ledger's lines | An api login without the read scope reads none of its tenant's rows directly | HELD | **HELD** |
+| U97 | A narrowing widens a login's scopes | A login's scopes are only narrowed, whoever writes the binding; a wider key is a new login | KILLED | **KILLED** |
+| U98 | A narrowing does not wait for the login's commands in flight | When a narrowing returns, no command of the login passes with a scope it removed | KILLED | **KILLED** |
+| U99 | A key without the read scope reads its tenant's accounts | An api login without the read scope reads none of its tenant's rows directly | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -1580,4 +1591,167 @@ Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR412 /this change raises beneficiary_velocity_amount; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","payout_velocity_seconds":3600,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000001","new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>","limits_version":1}
+```
+
+## U89 — A login bound without naming scopes pays out
+
+Mirrors the foundation's control: Major workflows, API keys: "payout scope disabled by default".
+
+Edits:
+
+- `vr.bind_login_checked: v_scopes := vr.api_scopes(coalesce(p_scopes, ARRAY['collection', 'payout', 'read'])); -- UNSAFE: every scope unless named`
+
+Probe `tests/postgres/scopes.test.ts` › payout scope disabled by default: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'collection',
++   'payout',
+    'read'
+  ]
+```
+
+## U90 — A key without the payout scope accepts payouts
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "Separate read/collection/payout scopes".
+
+Edits:
+
+- `vr_api.accept_payout: vr.require_api_scope('read') /* UNSAFE: a reading key pays out */`
+
+Probe `tests/postgres/scopes.test.ts` › payout scope disabled by default: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"state":"RESERVED","review":{"high_value":true,"over_velocity":false,"new_beneficiary":true,"over_beneficiary_velocity":false},"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>
+```
+
+## U91 — A key without the payout scope registers beneficiaries
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "Separate read/collection/payout scopes".
+
+Edits:
+
+- `vr_api.register_beneficiary: vr.require_api_scope('read') /* UNSAFE: a reading key adds payout destinations */`
+
+Probe `tests/postgres/scopes.test.ts` › payout scope disabled by default: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"beneficiary_version_id":"<uuid>"}
+```
+
+## U92 — A person's key without the payout scope approves payouts
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "Separate read/collection/payout scopes".
+
+Edits:
+
+- `vr_api.approve_payout: vr.require_api_scope('read') /* UNSAFE: a reading person checks payouts */`
+
+Probe `tests/postgres/scopes.test.ts` › payout scope disabled by default: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"order_id":"<uuid>","replayed":false,"approved_at":"<time>","instruction_id":"<uuid>","approved_digest":"<hex>"}
+```
+
+## U93 — A collection key cancels the merchant's payouts
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "Separate read/collection/payout scopes".
+
+Edits:
+
+- `vr_api.cancel_order: c := vr.require_api_scope('collection'); -- UNSAFE: the order's kind is ignored`
+
+Probe `tests/postgres/scopes.test.ts` › payout API key compromise with a narrow key: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"state":"CANCELLED","order_id":"<uuid>","replayed":false,"journal_id":"<uuid>"}
+```
+
+## U94 — A key without the collection scope refunds
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "Separate read/collection/payout scopes".
+
+Edits:
+
+- `vr_api.accept_refund: vr.require_api_scope('read') /* UNSAFE: a reading key refunds */`
+
+Probe `tests/postgres/scopes.test.ts` › payout scope disabled by default: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include collection/, but the command succeeded: {"state":"RESERVED","order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U95 — A key without the read scope reads its tenant's rows
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "Separate read/collection/payout scopes".
+
+Edits:
+
+- `vr.rls_api_may_read: AND false /* UNSAFE: the read scope is ignored */`
+
+Probe `tests/postgres/scopes.test.ts` › without the read scope a login reads none of its tenant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a login without read sees no row of account
+
+12 !== 0
+```
+
+## U96 — A key without the read scope reads the ledger's lines
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "Separate read/collection/payout scopes".
+
+Edits:
+
+- `policy api_read_scope on vr.entry: USING (true)`
+
+Held: the account visibility on vr.entry (0009) shows an api login a line only through its account, read as the login itself, and the read scope on vr.account still hides every account from a key without read (U99 removes that one).
+
+Probe `tests/postgres/scopes.test.ts` › without the read scope a login reads none of its tenant: **passed**
+
+## U97 — A narrowing widens a login's scopes
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "Pause and revoke, reconcile".
+
+Edits:
+
+- `vr.check_scopes_narrowed: AND false /* UNSAFE: scopes may widen */`
+
+Probe `tests/postgres/scopes.test.ts` › scopes are named at binding and only narrowed afterwards: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /only be narrowed; a wider key is a new login/, but the command succeeded: {"login":"t_api_<id>","scopes":["collection","payout","read"],"replayed":false,"previous_scopes":["collection","read"]}
+```
+
+## U98 — A narrowing does not wait for the login's commands in flight
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "Pause and revoke, reconcile".
+
+Edits:
+
+- `vr.require_api_scope: WHERE login_name = session_user; -- UNSAFE: no lock against a narrowing`
+
+Probe `tests/postgres/scopes.test.ts` › a narrowing waits for the login's commands in flight: **failed**
+
+```text
+Error: t_provisioning_<id> never waited
+```
+
+## U99 — A key without the read scope reads its tenant's accounts
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "Separate read/collection/payout scopes".
+
+Edits:
+
+- `policy api_read_scope on vr.account: USING (true)`
+
+Probe `tests/postgres/scopes.test.ts` › without the read scope a login reads none of its tenant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a login without read sees no row of account
+
+12 !== 0
 ```

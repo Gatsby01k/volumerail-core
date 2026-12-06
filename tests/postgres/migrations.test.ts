@@ -91,6 +91,12 @@ describe('migrations', () => {
          AND (has_table_privilege(g.oid, c.oid, 'INSERT') OR has_table_privilege(g.oid, c.oid, 'UPDATE')
               OR has_table_privilege(g.oid, c.oid, 'DELETE') OR has_table_privilege(g.oid, c.oid, 'TRUNCATE'))`), [],
       'no runtime group can write a table');
+    assert.deepEqual(await q(`
+      SELECT c.relname FROM pg_class c
+       WHERE c.relnamespace = 'vr'::regnamespace AND c.relkind = 'r' AND c.relrowsecurity
+         AND NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'api_read_scope'
+                            AND NOT p.polpermissive AND p.polcmd = 'r')`), [],
+      'an api login reads a table with row-level security only with the read scope (0022)');
     assert.deepEqual(await q(`SELECT g.rolname AS group, i.table, i.column FROM (${IDENTITY_COLUMNS_SQL}) i
                                 CROSS JOIN (VALUES ('vr_rt_api'), ('vr_rt_gateway'), ('vr_rt_evidence'),
                                                    ('vr_rt_reconciliation')) AS g (rolname)

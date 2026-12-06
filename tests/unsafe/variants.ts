@@ -75,6 +75,7 @@ const T = {
   backing: 'tests/postgres/backing.test.ts',
   cooling: 'tests/postgres/cooling.test.ts',
   review: 'tests/postgres/review.test.ts',
+  velocity: 'tests/postgres/velocity.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -110,6 +111,13 @@ const ACCEPT_PAYOUT = 'vr_api.accept_payout(text,text,uuid,text,text,uuid,intege
 const PAYOUT_THEFT = { file: T.review, test: 'session theft + new beneficiary' };
 const EXACT_DIGEST = { file: T.review, test: 'the checker approves the exact instruction digest' };
 const STAYS_NEW = { file: T.review, test: 'a beneficiary stays new until a checker approves a payout to it' };
+const VELOCITY_CAPS = 'Threat model, payout API key compromise: "velocity caps and merchant customer validation"';
+const WITHIN_CAPS = 'Approval envelope: "Ordinary small payouts can use policy-approved merchant API authority within caps '
+                  + 'after onboarding"';
+const KEY_THEFT = { file: T.velocity, test: 'payout API key compromise' };
+const WHAT_COUNTS = { file: T.velocity, test: 'what counts: every payout accepted in the window' };
+const WINDOW = { file: T.velocity, test: 'the window: what payouts took leaves the caps' };
+const TOGETHER = { file: T.velocity, test: 'payouts accepted at the same time cannot pass the caps together' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -858,6 +866,72 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: 'v_new := false AND v_amount >= v_book.new_beneficiary_review_from -- UNSAFE: new beneficiaries are paid unchecked',
     }],
     probes: [PAYOUT_THEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U57',
+    title: 'Payouts past the amount cap need no checker',
+    property: 'Payouts that need no checker take at most the book\'s amount cap within its window',
+    foundation: VELOCITY_CAPS,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'v_over := v_used_amount + v_amount > v_book.payout_velocity_amount',
+      replace: 'v_over := false AND v_used_amount + v_amount > v_book.payout_velocity_amount -- UNSAFE: the amount cap is ignored',
+    }],
+    probes: [KEY_THEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U58',
+    title: 'A payout counts against the caps only once it is dispatched',
+    property: 'A payout that needed no checker counts against the caps from its acceptance until it is cancelled',
+    foundation: 'Threat model: "Payout API key compromise; attacker submits valid-looking withdrawals"',
+    edits: [{
+      kind: 'function', fn: 'vr.payout_velocity_used(uuid,timestamp with time zone)',
+      find: "AND o.state <> 'CANCELLED'",
+      replace: "AND o.state NOT IN ('CANCELLED', 'RESERVED') -- UNSAFE: payouts not yet dispatched take nothing",
+    }],
+    probes: [KEY_THEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U59',
+    title: 'Payouts past the count cap need no checker',
+    property: 'At most the book\'s count cap of payouts within its window need no checker',
+    foundation: VELOCITY_CAPS,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'OR v_used_count + 1 > v_book.payout_velocity_count;',
+      replace: '; -- UNSAFE: the count cap is ignored',
+    }],
+    probes: [WINDOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U60',
+    title: 'The caps leave out the payout being accepted',
+    property: 'A payout needs no checker only if what it takes, added to what the window already took, stays within the caps',
+    foundation: WITHIN_CAPS,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'v_over := v_used_amount + v_amount > v_book.payout_velocity_amount',
+      replace: 'v_over := v_used_amount > v_book.payout_velocity_amount -- UNSAFE: the payout itself is not counted',
+    }],
+    probes: [WHAT_COUNTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U61',
+    title: 'Payouts of one book do not wait for each other',
+    property: 'Payouts accepted at the same time cannot pass the caps together',
+    foundation: 'Capacity: "Reserve transaction locks account limits and funding rows"',
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'SELECT * INTO v_book FROM vr.book WHERE book_id = p_book_id AND tenant_id = c.tenant_id FOR UPDATE;',
+      replace: 'SELECT * INTO v_book FROM vr.book WHERE book_id = p_book_id AND tenant_id = c.tenant_id; '
+             + '-- UNSAFE: payouts of a book read the caps side by side',
+    }],
+    probes: [TOGETHER],
     expect: 'killed',
   },
 ];

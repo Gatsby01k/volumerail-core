@@ -80,6 +80,7 @@ const T = {
   notifications: 'tests/postgres/notifications.test.ts',
   beneficiaryCaps: 'tests/postgres/beneficiary-caps.test.ts',
   scopes: 'tests/postgres/scopes.test.ts',
+  checker: 'tests/postgres/checker.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -145,6 +146,9 @@ const NARROW_KEY = { file: T.scopes, test: 'payout API key compromise with a nar
 const NO_READ = { file: T.scopes, test: 'without the read scope a login reads none of its tenant' };
 const ONLY_NARROWED = { file: T.scopes, test: 'scopes are named at binding and only narrowed afterwards' };
 const IN_FLIGHT = { file: T.scopes, test: 'a narrowing waits for the login\'s commands in flight' };
+const MAKER_CHECKER = 'Roles: "merchant payout maker, merchant payout checker"';
+const SEPARATE_RIGHTS = { file: T.checker, test: 'merchant payout maker and checker are separate rights' };
+const CHECKER_PERSON = { file: T.checker, test: 'only a person\'s login holds the checker scope' };
 const CLAIM = 'vr_api.claim_notifications(integer,integer)';
 const REPORT = 'vr_api.report_notification(uuid,uuid,boolean,integer,text)';
 const ENDPOINT_CHECK = 'vr.notification_endpoint_problem(text)';
@@ -830,8 +834,9 @@ export const VARIANTS: UnsafeVariant[] = [
     }],
     probes: [PAYOUT_THEFT],
     expect: 'held',
-    heldBy: 'the table constraint payout_review_approval still refuses an approval without a person, and the command '
-          + 'reports it as the same refusal (VR401)',
+    heldBy: 'a service login holds no checker scope, so the scope check refuses its approval first (VR403): binding '
+          + 'refuses that scope to a login without a person, and so does the table constraint login_binding_checker_person '
+          + '(0023). The table constraint payout_review_approval stands behind both',
   },
   {
     id: 'U51',
@@ -1369,12 +1374,12 @@ export const VARIANTS: UnsafeVariant[] = [
   },
   {
     id: 'U92',
-    title: 'A person\'s key without the payout scope approves payouts',
-    property: 'approve_payout needs the payout scope, besides a person other than the maker',
-    foundation: SCOPES,
+    title: 'A person\'s key without the checker scope approves payouts',
+    property: 'approve_payout needs the checker scope, besides a person other than the maker',
+    foundation: MAKER_CHECKER,
     edits: [{
       kind: 'function', fn: 'vr_api.approve_payout(uuid,text)',
-      find: "vr.require_api_scope('payout')",
+      find: "vr.require_api_scope('checker')",
       replace: "vr.require_api_scope('read') /* UNSAFE: a reading person checks payouts */",
     }],
     probes: [DEFAULT_READ],
@@ -1465,5 +1470,46 @@ export const VARIANTS: UnsafeVariant[] = [
     edits: [{ kind: 'policy', table: 'vr.account', policy: 'api_read_scope', using: 'true' }],
     probes: [NO_READ],
     expect: 'killed',
+  },
+  {
+    id: 'U100',
+    title: 'A maker\'s key approves payouts',
+    property: 'Approving a payout needs the checker scope; the payout scope makes payouts and approves none',
+    foundation: MAKER_CHECKER,
+    edits: [{
+      kind: 'function', fn: APPROVE_PAYOUT,
+      find: "vr.require_api_scope('checker')",
+      replace: "vr.require_api_scope('payout') /* UNSAFE: a maker approves payouts */",
+    }],
+    probes: [SEPARATE_RIGHTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U101',
+    title: 'A checker\'s key accepts payouts',
+    property: 'Making a payout needs the payout scope; the checker scope approves payouts and makes none',
+    foundation: MAKER_CHECKER,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: "vr.require_api_scope('payout')",
+      replace: "vr.require_api_scope('checker') /* UNSAFE: a checker makes payouts */",
+    }],
+    probes: [SEPARATE_RIGHTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U102',
+    title: 'A service login is bound with the checker scope',
+    property: 'Only a person\'s login holds the checker scope',
+    foundation: 'Roles: "Service principals are distinct from human sessions"',
+    edits: [{
+      kind: 'function', fn: 'vr.bind_login_checked(name,uuid,text,uuid,text[])',
+      find: "    IF 'checker' = ANY (v_scopes) AND p_person IS NULL THEN",
+      replace: '    IF false THEN -- UNSAFE: a service login holds the checker scope',
+    }],
+    probes: [CHECKER_PERSON],
+    expect: 'held',
+    heldBy: 'the table constraint login_binding_checker_person still refuses the binding, and the command reports it as '
+          + 'the same refusal (VR422)',
   },
 ];

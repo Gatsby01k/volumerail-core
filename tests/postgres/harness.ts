@@ -101,15 +101,20 @@ export const provisioner = (database = state.database): Promise<Kernel> => {
 };
 
 /** Every scope an api login can hold (0022). */
-export const ALL_SCOPES = ['collection', 'payout', 'read'];
+/** Every scope of an api login (0022, 0023). Only a person's login holds checker. */
+export const ALL_SCOPES = ['checker', 'collection', 'payout', 'read'];
+/** Every scope of an api login without a person, a service login: all but checker. */
+export const SERVICE_SCOPES = ['collection', 'payout', 'read'];
 
-/** A fresh login bound to one purpose. An api login gets every scope, as every api login had before 0022:
- *  the tests that are not about scopes pay out, refund and read with it. */
+/** A fresh login bound to one purpose. An api login gets every scope it may hold, as every api login could
+ *  do everything before 0022: a person's login all four, a service login all but checker. The tests that
+ *  are not about scopes pay out, refund, approve and read with it. */
 export async function bound(purpose: Purpose, tenant: string | null, person: string | null = null,
                             options: KernelOptions = {}, poolMax = 10, database = state.database): Promise<Kernel> {
   const prov = await provisioner(database);
   const l = await createLogin(purpose);
-  await prov.call('prov_bind_login', [l.name, tenant, purpose, person, ...(purpose === 'api' ? [ALL_SCOPES] : [])]);
+  const scopes = purpose === 'api' ? [person === null ? SERVICE_SCOPES : ALL_SCOPES] : [];
+  await prov.call('prov_bind_login', [l.name, tenant, purpose, person, ...scopes]);
   return kernelFor(l, options, poolMax, state.port, database);
 }
 

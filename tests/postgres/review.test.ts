@@ -73,7 +73,7 @@ describe('payout review', () => {
     await rejectsWith(approve(alice.api, theft, exact), 'VR428', /different people/);
     const aliceAgain = await bound('api', w.tenant, alice.person);
     await rejectsWith(approve(aliceAgain, theft, exact), 'VR428', /different people/);
-    await rejectsWith(approve(w.api, theft, exact), 'VR401', /service login may not approve a payout/);
+    await rejectsWith(approve(w.api, theft, exact), 'VR403', /scopes do not include checker/);
 
     // Bob, the merchant's other checker, sees the exact destination and amount, and does not know them.
     const shown = await seen(bob.api, theft);

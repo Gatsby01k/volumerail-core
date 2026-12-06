@@ -6,7 +6,7 @@ import { after, before, describe, test } from 'node:test';
 import { Kernel, KernelError, OutcomeUnknownError } from '../../modules/finance/kernel.ts';
 import { CommitLossProxy, isCommitMessage } from './commit-loss-proxy.ts';
 import {
-  admin, ALL_SCOPES, assertBookIntegrity, beneficiary, conn, createLogin, journals, kernelFor, merchantWorld, nonZero,
+  admin, assertBookIntegrity, beneficiary, conn, createLogin, journals, kernelFor, merchantWorld, nonZero, SERVICE_SCOPES,
   outboxTypes, payout, prefund, provisioner, rejectsWith, scalar, sleep, uid, type Login, type MerchantWorld,
 } from './harness.ts';
 
@@ -17,7 +17,7 @@ after(async () => { await proxy.stop(); });
 async function apiLogin(w: MerchantWorld): Promise<Login> {
   const prov = await provisioner();
   const l = await createLogin('api');
-  await prov.call('prov_bind_login', [l.name, w.tenant, 'api', null, ALL_SCOPES]);
+  await prov.call('prov_bind_login', [l.name, w.tenant, 'api', null, SERVICE_SCOPES]);
   return l;
 }
 

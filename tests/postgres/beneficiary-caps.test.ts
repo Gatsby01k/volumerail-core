@@ -151,8 +151,8 @@ describe('payout caps per beneficiary', () => {
     }
     const digest = await scalar<string>('SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1',
       [p5.instruction_id]);
-    await rejectsWith(w.api.call('approve_payout', [p5.instruction_id, digest]), 'VR401',
-      /service login may not approve a payout/);
+    await rejectsWith(w.api.call('approve_payout', [p5.instruction_id, digest]), 'VR403',
+      /scopes do not include checker/);
     // A checker approves one and it goes out; a payout a person approved takes nothing from the caps.
     await approvePayout(bob, p3);
     await dispatch(w, p3.instruction_id);

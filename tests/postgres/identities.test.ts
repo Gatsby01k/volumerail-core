@@ -24,7 +24,8 @@ interface Readable { table: string; columns: string[] }
 interface Identity { table: string; column: string }
 
 const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'observation',
-                  'payout_review', 'recovery_receipt', 'send_authorization', 'settlement_destination'];
+                  'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
+                  'settlement_destination'];
 
 /** Everything a login can read in the kernel schema, as JSON text per table. */
 async function everythingReadable(k: Kernel): Promise<Map<string, string>> {
@@ -69,7 +70,8 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
 
 /** A merchant tenant after two people allowlist a destination and correct a prefund, a payout that a
  *  merchant's checker approved goes out through the gateway, operations settles and then revokes the
- *  destination, and the tenant is paused and resumed by two people. */
+ *  destination, the tenant is paused and resumed by two people, and two people raise the book's payout
+ *  limits. */
 async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>>;
                                        checker: { login: string; person: string } }> {
   const w = await merchantWorld({ payoutReview: 'default' });
@@ -88,6 +90,12 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   await w.ops.call('revoke_settlement_destination', [w.book, 'the merchant reported a compromised account']);
   await w.ops.call('pause_tenant', ['the merchant reported a compromised account']);
   await resume(w, fin);
+  const limits = await scalar<Record<string, string | number>>(
+    'SELECT vr.payout_limits(b) FROM vr.book b WHERE book_id = $1', [w.book]);
+  const raise = await w.ops.call<{ proposal_id: string; payload_digest: string }>('propose_payout_limits', [
+    w.book, '1000', '1000', limits.payout_velocity_amount, limits.payout_velocity_count, limits.payout_velocity_seconds,
+    'onboarding raised the review thresholds', `risk-review-${uid()}`, 600]);
+  await fin.checkerB.call('approve_payout_limits', [raise.proposal_id, raise.payload_digest]);
   return { w, fin, checker: { login: checker.login, person: checkerPerson } };
 }
 

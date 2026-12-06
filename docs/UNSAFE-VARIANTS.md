@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 99 killed, 10 held, 109 in total.**
+**Result: every variant behaved as expected — 103 killed, 12 held, 115 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -124,6 +124,12 @@ These variants show that these particular defects are detected. They do not show
 | U107 | An approved settlement batch commits twice | An approved batch commits once | HELD | **HELD** |
 | U108 | A settlement batch is received on its first receipt | A batch is received only when every line is discharged in full; one receipt does not complete it | KILLED | **KILLED** |
 | U109 | What a settlement batch received is not recomputed from its lines | A batch's received total is the sum of what its lines received, recomputed at the end of every transaction | KILLED | **KILLED** |
+| U110 | A rejected payout keeps its hold | A rejected payout is released at once: principal and fee cap return to available, and its instruction is cancelled before dispatch, for good | KILLED | **KILLED** |
+| U111 | A reading key rejects payouts | Rejecting a payout needs the checker scope: a key that only reads cannot cancel the payouts under review | KILLED | **KILLED** |
+| U112 | The maker of a payout rejects it | The checker of a payout, approving or rejecting, is a person other than its maker, whichever logins either uses | HELD | **HELD** |
+| U113 | A finance maker rejects their own settlement batch | The checker of a batch proposal, approving or rejecting, is a person other than its maker | KILLED | **KILLED** |
+| U114 | A settlement batch proposal is decided twice | A proposal is decided once: an approved batch is not rejected afterwards, nor a rejected proposal again | HELD | **HELD** |
+| U115 | A rejection of a settlement batch names any digest | A checker decides on the exact digest of the proposal it was shown | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -610,6 +616,7 @@ AssertionError [ERR_ASSERTION]: identities a merchant login can read
 + actual - expected
 
 + [
++   'journal: t_api_<id>',
 +   'journal: t_api_<id>',
 +   'journal: t_finance_<id>',
 +   'journal: t_gateway_<id>',
@@ -1918,4 +1925,96 @@ Probe `tests/postgres/batches.test.ts` › no batch-wide success on one receipt:
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR500 /does not match its approved lines/, but the command succeeded: {"command":"UPDATE","rowCount":1,"rows":[]}
+```
+
+## U110 — A rejected payout keeps its hold
+
+Mirrors the foundation's control: Common states: "partial/error distinguishes 'request rejected internally' from 'external result unknown'".
+
+Edits:
+
+- `vr_api.reject_payout: v_journal := NULL; -- UNSAFE: the rejection is recorded and the hold stays reserved`
+
+Probe `tests/postgres/rejection.test.ts` › a checker rejects a payout under review with a reason: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   M200: 9170n,
++   M220: 830n,
++   P100: 9170n,
++   P120: 830n
+-   M200: 9900n,
+-   M220: 100n,
+-   P100: 9900n,
+-   P120: 100n
+  }
+```
+
+## U111 — A reading key rejects payouts
+
+Mirrors the foundation's control: Roles: "merchant payout maker, merchant payout checker".
+
+Edits:
+
+- `vr_api.reject_payout: vr.require_api_scope('read') /* UNSAFE: a reading key rejects payouts */`
+
+Probe `tests/postgres/rejection.test.ts` › a checker rejects a payout under review with a reason: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include checker/, but the command succeeded: {"state":"CANCELLED","order_id":"<uuid>","replayed":false,"journal_id":"<uuid>","rejected_at":"<time>","instruction_id":"<uuid>","rejection_reason":"the beneficiary is not a supplier the merchant knows"}
+```
+
+## U112 — The maker of a payout rejects it
+
+Mirrors the foundation's control: Adjustment workflow: "Cannot self-check".
+
+Edits:
+
+- `vr_api.reject_payout: IF false THEN -- UNSAFE: the maker rejects their own payout`
+
+Held: the table constraint payout_review_independent still refuses the rejection, and the command reports it as the same refusal (VR428).
+
+Probe `tests/postgres/rejection.test.ts` › a checker rejects a payout under review with a reason: **passed**
+
+## U113 — A finance maker rejects their own settlement batch
+
+Mirrors the foundation's control: Adjustment workflow: "Cannot self-check".
+
+Edits:
+
+- `vr_api.reject_settlement_batch: IF false THEN -- UNSAFE: the maker rejects their own batch`
+
+Probe `tests/postgres/rejection.test.ts` › a finance checker rejects a settlement batch proposal: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /maker and checker must be different people/, but the command succeeded: {"decision":"REJECTED","proposal_id":"<uuid>","rejected_at":"<time>","rejection_reason":"the lines do not match the payable statement"}
+```
+
+## U114 — A settlement batch proposal is decided twice
+
+Mirrors the foundation's control: Approval envelope: "single-use consume event".
+
+Edits:
+
+- `vr_api.reject_settlement_batch: IF false THEN -- UNSAFE: a decided proposal is decided again`
+
+Held: the primary key of approval_consumption, one decision per proposal, refuses the second decision, and the command reports it as the same refusal (VR409).
+
+Probe `tests/postgres/rejection.test.ts` › a finance checker rejects a settlement batch proposal: **passed**
+
+## U115 — A rejection of a settlement batch names any digest
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr_api.reject_settlement_batch: IF false THEN -- UNSAFE: a rejection names any digest`
+
+Probe `tests/postgres/rejection.test.ts` › a finance checker rejects a settlement batch proposal: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /the rejected digest does not match the proposal/, but the command succeeded: {"decision":"REJECTED","proposal_id":"<uuid>","rejected_at":"<time>","rejection_reason":"the lines do not match the payable statement"}
 ```

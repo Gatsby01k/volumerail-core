@@ -13,7 +13,8 @@ import type { Pool, PoolClient, PoolConfig } from 'pg';
 
 export const COMMANDS = [
   // api
-  'register_beneficiary', 'accept_payout', 'accept_refund', 'cancel_order', 'approve_payout', 'payout_headroom',
+  'register_beneficiary', 'accept_payout', 'accept_refund', 'cancel_order', 'approve_payout', 'reject_payout',
+  'payout_headroom',
   // gateway
   'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold',
   // evidence
@@ -29,7 +30,7 @@ export const COMMANDS = [
   'record_founder_funding', 'issue_service_invoice', 'record_invoice_payment', 'propose_invoice_reversal',
   'approve_invoice_reversal', 'propose_prefund_correction', 'approve_prefund_correction',
   'propose_settlement_destination', 'approve_settlement_destination', 'approve_resume', 'approve_unfreeze',
-  'approve_payout_limits', 'propose_settlement_batch', 'approve_settlement_batch',
+  'approve_payout_limits', 'propose_settlement_batch', 'approve_settlement_batch', 'reject_settlement_batch',
   // provisioning
   'prov_create_legal_entity', 'prov_create_party', 'prov_create_person', 'prov_create_tenant', 'prov_bind_login',
   'prov_narrow_login_scopes',

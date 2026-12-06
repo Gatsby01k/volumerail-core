@@ -9,7 +9,7 @@ import type { Kernel } from '../../modules/finance/kernel.ts';
 import { deliverOnce } from '../../modules/notifications/worker.ts';
 import {
   admin, approveDestination, bound, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL, merchantWorld,
-  notificationChannel, payout, person, rejectsWith, resume, scalar, settleBatch, uid, type MerchantWorld,
+  notificationChannel, payout, person, proposeBatch, rejectsWith, resume, scalar, settleBatch, uid, type MerchantWorld,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -73,10 +73,10 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
 }
 
 /** A merchant tenant after two people allowlist a destination and correct a prefund, a payout that a
- *  merchant's checker approved goes out through the gateway, two people approve a settlement batch that
- *  operations commits and then revokes the destination, the tenant is paused and resumed by two people,
- *  two people raise the book's payout limits, the notifications worker delivers the tenant's events, and
- *  operations disables a channel. */
+ *  merchant's checker approved goes out through the gateway and one the checker rejected is released, two
+ *  people approve a settlement batch that operations commits, a finance checker rejects another, operations
+ *  revokes the destination, the tenant is paused and resumed by two people, two people raise the book's
+ *  payout limits, the notifications worker delivers the tenant's events, and operations disables a channel. */
 async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>>;
                                        checker: { login: string; person: string } }> {
   const w = await merchantWorld({ payoutReview: 'default' });
@@ -84,7 +84,7 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   const checkerPerson = await person('merchant-checker');
   const checker = await bound('api', w.tenant, checkerPerson);
   await notificationChannel(w.tenant, 'staff-alerts', ['tenant.paused', 'tenant.resumed', 'notification_channel.disabled']);
-  const hooks = await notificationChannel(w.tenant, 'merchant-hooks', ['order.reserved', 'order.executed', 'payout.approved']);
+  const hooks = await notificationChannel(w.tenant, 'merchant-hooks', ['order.reserved', 'order.executed', 'payout.approved', 'payout.rejected']);
   await correctedPrefund(w, '5000', '4000', fin);
   const p = await payout(w, { amount: '100' });
   const digest = await scalar<string>('SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1',
@@ -92,8 +92,15 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   await checker.call('approve_payout', [p.instruction_id, digest]);
   await dispatch(w, p.instruction_id);
   await executed(w, p.provider_execution_id, '100');
+  const refused = await payout(w, { amount: '100' });
+  const refusedDigest = await scalar<string>(
+    'SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1', [refused.instruction_id]);
+  await checker.call('reject_payout', [refused.instruction_id, refusedDigest, 'the beneficiary is not a supplier the merchant knows']);
   const d = await approveDestination(w, fin);
   await settleBatch(w, d.destination_id, ['600', '400'], { f: fin });
+  const wrong = await proposeBatch(fin.makerA, w.book, d.destination_id, ['300']);
+  await fin.checkerB.call('reject_settlement_batch', [wrong.proposal_id, wrong.payload_digest,
+                                                      'the lines do not match the payable statement']);
   await w.ops.call('revoke_settlement_destination', [w.book, 'the merchant reported a compromised account']);
   await w.ops.call('pause_tenant', ['the merchant reported a compromised account']);
   await resume(w, fin);
@@ -175,8 +182,8 @@ describe('staff identities', () => {
     }
   });
 
-  test('after approvals, a correction, a payout, a settlement, a resume and notifications, nothing a merchant or service '
-     + 'login can read names a login or a person', async () => {
+  test('after approvals, rejections, a correction, a payout, a settlement, a resume and notifications, nothing a merchant '
+     + 'or service login can read names a login or a person', async () => {
     const { w, fin, checker } = await busyTenant();
     const { all, recorded } = await identitiesOf(w.tenant);
 

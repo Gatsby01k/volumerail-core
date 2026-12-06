@@ -1,8 +1,9 @@
 {
   "$comment": "Every event the kernel records (vr.event_type, migration 0019): the type of resource it is about and the version of its schema. The outbox refuses any other. A notification channel subscribes to these types and receives, for each event, this envelope: event_id, event_type, schema_version, tenant_id, resource {type, id}, sequence (the event's position in the outbox), recorded_at (UTC), payload and payload_hash. The body is signed with HMAC-SHA256 under the channel's key IDs (modules/notifications/signature.ts). Source: Master Foundation v1.2.0, system architecture §9.",
-  "version": "p0-2026-12-06.4",
+  "version": "p0-2026-12-06.5",
   "events": {
     "approval.proposed": { "resource": "approval_proposal", "schema_version": 1 },
+    "approval.rejected": { "resource": "approval_proposal", "schema_version": 1 },
     "bank_receipt.registered": { "resource": "bank_receipt", "schema_version": 1 },
     "beneficiary.version_created": { "resource": "beneficiary_version", "schema_version": 1 },
     "book.payout_limits_changed": { "resource": "book", "schema_version": 1 },
@@ -32,6 +33,7 @@
     "order.send_authorized": { "resource": "payment_order", "schema_version": 1 },
     "order.unknown": { "resource": "payment_order", "schema_version": 1 },
     "payout.approved": { "resource": "payment_order", "schema_version": 1 },
+    "payout.rejected": { "resource": "payment_order", "schema_version": 1 },
     "payout.review_required": { "resource": "payment_order", "schema_version": 1 },
     "prefund.corrected": { "resource": "book", "schema_version": 1 },
     "prefund.recognized": { "resource": "book", "schema_version": 1 },

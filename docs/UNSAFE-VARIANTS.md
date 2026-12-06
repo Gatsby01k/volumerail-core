@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 57 killed, 4 held, 61 in total.**
+**Result: every variant behaved as expected — 62 killed, 6 held, 68 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -76,6 +76,13 @@ These variants show that these particular defects are detected. They do not show
 | U59 | Payouts past the count cap need no checker | At most the book's count cap of payouts within its window need no checker | KILLED | **KILLED** |
 | U60 | The caps leave out the payout being accepted | A payout needs no checker only if what it takes, added to what the window already took, stays within the caps | KILLED | **KILLED** |
 | U61 | Payouts of one book do not wait for each other | Payouts accepted at the same time cannot pass the caps together | KILLED | **KILLED** |
+| U62 | One operations person raises a book's payout limits | A change that raises a payout limit takes effect only with a second person's approval | HELD | **HELD** |
+| U63 | The proposer approves their own raise | The checker of a change of payout limits is a person other than its maker, whichever logins either uses | HELD | **HELD** |
+| U64 | A shorter window passes as a lowering | Shortening the window of the velocity caps raises them, as raising a cap does | KILLED | **KILLED** |
+| U65 | A proposal outlives a change of the limits it was made for | An approval of new payout limits applies only to the limits it was proposed against | KILLED | **KILLED** |
+| U66 | A raise is approved while the tenant is paused | A raise takes effect only while the tenant is active and the perimeter open | KILLED | **KILLED** |
+| U67 | A book's limits change without a recorded change | Whoever writes the book, its payout limits are those of its latest recorded change | KILLED | **KILLED** |
+| U68 | A merchant login reads who changed its payout limits | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -1054,4 +1061,106 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   new_beneficiary: false,
 -   over_velocity: true
 - }
+```
+
+## U62 — One operations person raises a book's payout limits
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections, new settlement destination, resumed compromised execution, risk-limit increase, release under exceptional evidence and route activation".
+
+Edits:
+
+- `vr_api.lower_payout_limits: IF false AND cardinality(v_raised) > 0 THEN -- UNSAFE: the lowering command takes raises too`
+
+Held: vr.payout_limit_change refuses a raise without an approved proposal (payout_limit_change_raise_approved), whoever writes it, and the command reports it as the same VR412.
+
+Probe `tests/postgres/limits.test.ts` › what raises a limit: **passed**
+
+## U63 — The proposer approves their own raise
+
+Mirrors the foundation's control: Roles: "cannot approve their own high-impact proposal"; "two logins belonging to the same person do not constitute independent approval".
+
+Edits:
+
+- `vr_api.approve_payout_limits: IF false AND c.person_id = p.maker_person_id THEN -- UNSAFE: the maker's person may approve`
+
+Held: vr.payout_limit_change refuses a change applied by the person who proposed it (payout_limit_change_independent), whoever writes it, and the command reports it as VR428.
+
+Probe `tests/postgres/limits.test.ts` › a raise needs two people: **passed**
+
+## U64 — A shorter window passes as a lowering
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections, new settlement destination, resumed compromised execution, risk-limit increase, release under exceptional evidence and route activation".
+
+Edits:
+
+- `vr.payout_limits_raised: (p_after->>'payout_velocity_seconds')::integer > (p_before->>'payout_velocity_seconds')::integer /* UNSAFE: the window's direction is reversed */`
+
+Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this change raises payout_velocity_seconds; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","payout_velocity_seconds":3599,"new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>","limits_version":1}
+```
+
+## U65 — A proposal outlives a change of the limits it was made for
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_payout_limits: IF false AND v_book.payout_limits_version <> p.limits_version THEN -- UNSAFE: a stale proposal still applies`
+
+Probe `tests/postgres/limits.test.ts` › a change invalidates every proposal made before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /changed after the proposal; propose again/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":20,"payout_velocity_amount":"10000","payout_velocity_seconds":3600,"new_beneficiary_review_from":"500000"},"raised":["payout_velocity_count"],"book_id":"<uuid>","change_id":"<uuid>","limits_version":2}
+```
+
+## U66 — A raise is approved while the tenant is paused
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_payout_limits: IF false AND cardinality(vr.payout_limits_raised(p.limits_before, p.limits_after)) > 0 THEN -- UNSAFE: restrictions are checked only at the proposal`
+
+Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /tenant execution is paused/, but the command succeeded: {"limits":{"payout_review_from":"900000","payout_velocity_count":3,"payout_velocity_amount":"30000","payout_velocity_seconds":7200,"new_beneficiary_review_from":"400000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>","change_id":"<uuid>","limits_version":2}
+```
+
+## U67 — A book's limits change without a recorded change
+
+Mirrors the foundation's control: Threat model, payout API key compromise: "stolen narrow key cannot cross tenant or raise limit".
+
+Edits:
+
+- `vr.require_recorded_payout_limits: IF false AND (vr.payout_limits(NEW), NEW.payout_limits_version) IS DISTINCT FROM (vr.payout_limits(OLD), OLD.payout_limits_version) -- UNSAFE: the book takes any limits`
+
+Probe `tests/postgres/limits.test.ts` › the book's limits change only as its next recorded change: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /change only as its next recorded change/, but the command succeeded: {"updated":1,"set":"payout_review_from = payout_review_from + 1"}
+```
+
+## U68 — A merchant login reads who changed its payout limits
+
+Mirrors the foundation's control: Corrections: "Person identity is distinct from login … Identity mapping is private".
+
+Edits:
+
+- `GRANT SELECT ON vr.payout_limit_change TO vr_rt_api`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a merchant login can read
++ actual - expected
+
++ [
++   'payout_limit_change: <uuid>',
++   'payout_limit_change: <uuid>',
++   'payout_limit_change: t_finance_<id>'
++ ]
+- []
 ```

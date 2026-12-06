@@ -108,13 +108,14 @@ describe('payout velocity caps', () => {
     await rejectsWith(headroom(other, w.api), 'VR403', /not a servicing book in the caller's scope/);
     assert.equal((await w.api.pool.query('SELECT 1 FROM vr.payment_order WHERE book_id = $1', [other.book])).rowCount, 0);
 
-    // Nor can it raise its caps: it cannot create a book or change one, and nobody changes a book's caps.
+    // Nor can it raise its caps: it cannot create a book or change one, and a book's caps change only as
+    // a recorded change (0018), which no merchant login can make.
     await rejectsWith(w.api.pool.query('SELECT vr_api.prov_create_servicing_book($1, $2, $3)',
       [w.tenant, w.recordingEntity, w.perimeter]), '42501');
     await rejectsWith(w.api.pool.query('UPDATE vr.book SET payout_velocity_amount = 1000000 WHERE book_id = $1', [w.book]),
       '42501');
     await rejectsWith(admin.query('UPDATE vr.book SET payout_velocity_amount = 1000000 WHERE book_id = $1', [w.book]),
-      'VR500', /immutable columns/);
+      'VR500', /change only as its next recorded change/);
     const after = await headroom(w);
     assert.deepEqual([after.amount_cap, after.count_cap, after.window_seconds], ['10000', 10, 3600]);
 
@@ -277,10 +278,10 @@ describe('payout velocity caps', () => {
       `SELECT payout_velocity_amount::text AS amount, payout_velocity_count AS count, payout_velocity_seconds AS seconds
          FROM vr.book WHERE book_id = $1`, [widest]), { amount: '9'.repeat(38), count: 2147483647, seconds: 2592000 });
 
-    // Nothing changes them later: the book's guard refuses even the superuser.
+    // Nothing changes them but a recorded change (0018): the book refuses even the superuser's bare update.
     for (const column of ['payout_velocity_amount', 'payout_velocity_count', 'payout_velocity_seconds']) {
       await rejectsWith(admin.query(`UPDATE vr.book SET ${column} = ${column} + 1 WHERE book_id = $1`, [w.book]),
-        'VR500', /immutable columns/);
+        'VR500', /change only as its next recorded change/);
     }
     // A review keeps its reasons, and the table refuses one without a reason, whoever writes it.
     await rejectsWith(admin.query('UPDATE vr.payout_review SET over_velocity = false WHERE instruction_id = $1',

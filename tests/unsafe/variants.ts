@@ -76,6 +76,7 @@ const T = {
   cooling: 'tests/postgres/cooling.test.ts',
   review: 'tests/postgres/review.test.ts',
   velocity: 'tests/postgres/velocity.test.ts',
+  limits: 'tests/postgres/limits.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -118,6 +119,14 @@ const KEY_THEFT = { file: T.velocity, test: 'payout API key compromise' };
 const WHAT_COUNTS = { file: T.velocity, test: 'what counts: every payout accepted in the window' };
 const WINDOW = { file: T.velocity, test: 'the window: what payouts took leaves the caps' };
 const TOGETHER = { file: T.velocity, test: 'payouts accepted at the same time cannot pass the caps together' };
+const RISK_LIMIT = 'Approval envelope: "Mandatory independent approval: financial corrections, new settlement destination, '
+                 + 'resumed compromised execution, risk-limit increase, release under exceptional evidence and route activation"';
+const LOWER_LIMITS = 'vr_api.lower_payout_limits(uuid,text,text,text,integer,integer,text)';
+const APPROVE_LIMITS = 'vr_api.approve_payout_limits(uuid,text)';
+const TWO_PEOPLE = { file: T.limits, test: 'a raise needs two people' };
+const WHAT_RAISES = { file: T.limits, test: 'what raises a limit' };
+const INVALIDATES = { file: T.limits, test: 'a change invalidates every proposal made before it' };
+const RECORDED = { file: T.limits, test: 'the book\'s limits change only as its next recorded change' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -932,6 +941,101 @@ export const VARIANTS: UnsafeVariant[] = [
              + '-- UNSAFE: payouts of a book read the caps side by side',
     }],
     probes: [TOGETHER],
+    expect: 'killed',
+  },
+  {
+    id: 'U62',
+    title: 'One operations person raises a book\'s payout limits',
+    property: 'A change that raises a payout limit takes effect only with a second person\'s approval',
+    foundation: RISK_LIMIT,
+    edits: [{
+      kind: 'function', fn: LOWER_LIMITS,
+      find: '  IF cardinality(v_raised) > 0 THEN',
+      replace: '  IF false AND cardinality(v_raised) > 0 THEN -- UNSAFE: the lowering command takes raises too',
+    }],
+    probes: [WHAT_RAISES],
+    expect: 'held',
+    heldBy: 'vr.payout_limit_change refuses a raise without an approved proposal (payout_limit_change_raise_approved), '
+          + 'whoever writes it, and the command reports it as the same VR412',
+  },
+  {
+    id: 'U63',
+    title: 'The proposer approves their own raise',
+    property: 'The checker of a change of payout limits is a person other than its maker, whichever logins either uses',
+    foundation: INDEPENDENT,
+    edits: [{
+      kind: 'function', fn: APPROVE_LIMITS,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false AND c.person_id = p.maker_person_id THEN -- UNSAFE: the maker\'s person may approve',
+    }],
+    probes: [TWO_PEOPLE],
+    expect: 'held',
+    heldBy: 'vr.payout_limit_change refuses a change applied by the person who proposed it (payout_limit_change_independent), '
+          + 'whoever writes it, and the command reports it as VR428',
+  },
+  {
+    id: 'U64',
+    title: 'A shorter window passes as a lowering',
+    property: 'Shortening the window of the velocity caps raises them, as raising a cap does',
+    foundation: RISK_LIMIT,
+    edits: [{
+      kind: 'function', fn: 'vr.payout_limits_raised(jsonb,jsonb)',
+      find: "(p_after->>'payout_velocity_seconds')::integer < (p_before->>'payout_velocity_seconds')::integer",
+      replace: "(p_after->>'payout_velocity_seconds')::integer > (p_before->>'payout_velocity_seconds')::integer "
+             + '/* UNSAFE: the window\'s direction is reversed */',
+    }],
+    probes: [WHAT_RAISES],
+    expect: 'killed',
+  },
+  {
+    id: 'U65',
+    title: 'A proposal outlives a change of the limits it was made for',
+    property: 'An approval of new payout limits applies only to the limits it was proposed against',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_LIMITS,
+      find: '  IF v_book.payout_limits_version <> p.limits_version THEN',
+      replace: '  IF false AND v_book.payout_limits_version <> p.limits_version THEN -- UNSAFE: a stale proposal still applies',
+    }],
+    probes: [INVALIDATES],
+    expect: 'killed',
+  },
+  {
+    id: 'U66',
+    title: 'A raise is approved while the tenant is paused',
+    property: 'A raise takes effect only while the tenant is active and the perimeter open',
+    foundation: 'Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created"',
+    edits: [{
+      kind: 'function', fn: APPROVE_LIMITS,
+      find: '  IF cardinality(vr.payout_limits_raised(p.limits_before, p.limits_after)) > 0 THEN',
+      replace: '  IF false AND cardinality(vr.payout_limits_raised(p.limits_before, p.limits_after)) > 0 THEN '
+             + '-- UNSAFE: restrictions are checked only at the proposal',
+    }],
+    probes: [WHAT_RAISES],
+    expect: 'killed',
+  },
+  {
+    id: 'U67',
+    title: 'A book\'s limits change without a recorded change',
+    property: 'Whoever writes the book, its payout limits are those of its latest recorded change',
+    foundation: 'Threat model, payout API key compromise: "stolen narrow key cannot cross tenant or raise limit"',
+    edits: [{
+      kind: 'function', fn: 'vr.require_recorded_payout_limits()',
+      find: '  IF (vr.payout_limits(NEW), NEW.payout_limits_version) IS DISTINCT FROM '
+          + '(vr.payout_limits(OLD), OLD.payout_limits_version)',
+      replace: '  IF false AND (vr.payout_limits(NEW), NEW.payout_limits_version) IS DISTINCT FROM '
+             + '(vr.payout_limits(OLD), OLD.payout_limits_version) -- UNSAFE: the book takes any limits',
+    }],
+    probes: [RECORDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U68',
+    title: 'A merchant login reads who changed its payout limits',
+    property: 'The mapping of logins to persons stays private to staff',
+    foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
+    edits: [{ kind: 'grant', table: 'vr.payout_limit_change', role: 'vr_rt_api' }],
+    probes: [NO_IDENTITY_READ],
     expect: 'killed',
   },
 ];

@@ -206,9 +206,9 @@ describe('payout review', () => {
     await rejectsWith(book('100', '101'), 'VR422', /new beneficiary cannot need a checker only from a higher amount/);
     assert.deepEqual(await policyOf(await book('100', '100')), { from: '100', new_from: '100' });
 
-    // Nothing changes the policy later: the book's guard refuses even the superuser.
+    // Nothing changes the policy but a recorded change (0018): the book refuses even the superuser's bare update.
     await rejectsWith(admin.query('UPDATE vr.book SET payout_review_from = 1000000 WHERE book_id = $1', [w.book]),
-      'VR500', /immutable columns/);
+      'VR500', /change only as its next recorded change/);
     // The review refuses a self-approval and an approval by no person, whoever writes them, and an
     // approval once given never changes.
     const forge = (checker: string | null, digest: string) => admin.query(

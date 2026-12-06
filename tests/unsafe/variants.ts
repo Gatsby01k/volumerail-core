@@ -78,6 +78,7 @@ const T = {
   velocity: 'tests/postgres/velocity.test.ts',
   limits: 'tests/postgres/limits.test.ts',
   notifications: 'tests/postgres/notifications.test.ts',
+  beneficiaryCaps: 'tests/postgres/beneficiary-caps.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -124,7 +125,11 @@ const WINDOW = { file: T.velocity, test: 'the window: what payouts took leaves t
 const TOGETHER = { file: T.velocity, test: 'payouts accepted at the same time cannot pass the caps together' };
 const RISK_LIMIT = 'Approval envelope: "Mandatory independent approval: financial corrections, new settlement destination, '
                  + 'resumed compromised execution, risk-limit increase, release under exceptional evidence and route activation"';
-const LOWER_LIMITS = 'vr_api.lower_payout_limits(uuid,text,text,text,integer,integer,text)';
+const LOWER_LIMITS = 'vr_api.lower_payout_limits(uuid,text,text,text,integer,integer,text,integer,text)';
+const KEY_THEFT_KNOWN = { file: T.beneficiaryCaps, test: 'payout API key compromise with a known beneficiary' };
+const PER_BENEFICIARY = { file: T.beneficiaryCaps, test: 'what counts against a beneficiary\'s caps' };
+const BENEFICIARY_USED = 'vr.beneficiary_velocity_used(uuid,vr.beneficiary_version,timestamp with time zone)';
+const WITHDRAWALS = 'Threat model: "Payout API key compromise; attacker submits valid-looking withdrawals"';
 const APPROVE_LIMITS = 'vr_api.approve_payout_limits(uuid,text)';
 const TWO_PEOPLE = { file: T.limits, test: 'a raise needs two people' };
 const WHAT_RAISES = { file: T.limits, test: 'what raises a limit' };
@@ -914,7 +919,7 @@ export const VARIANTS: UnsafeVariant[] = [
     id: 'U58',
     title: 'A payout counts against the caps only once it is dispatched',
     property: 'A payout that needed no checker counts against the caps from its acceptance until it is cancelled',
-    foundation: 'Threat model: "Payout API key compromise; attacker submits valid-looking withdrawals"',
+    foundation: WITHDRAWALS,
     edits: [{
       kind: 'function', fn: 'vr.payout_velocity_used(uuid,timestamp with time zone)',
       find: "AND o.state <> 'CANCELLED'",
@@ -1242,6 +1247,75 @@ export const VARIANTS: UnsafeVariant[] = [
     foundation: SERVICE_PRINCIPALS,
     edits: [{ kind: 'grant', table: 'vr.notification_channel', role: 'vr_rt_reconciliation' }],
     probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U84',
+    title: 'Payouts to one beneficiary past its amount cap need no checker',
+    property: 'Payouts that need no checker send one beneficiary at most the book\'s amount cap per beneficiary within '
+            + 'the window',
+    foundation: VELOCITY_CAPS,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'v_over_beneficiary := v_ben_used_amount + v_amount > v_book.beneficiary_velocity_amount',
+      replace: 'v_over_beneficiary := false AND v_ben_used_amount + v_amount > v_book.beneficiary_velocity_amount '
+             + '-- UNSAFE: the amount cap per beneficiary is ignored',
+    }],
+    probes: [KEY_THEFT_KNOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U85',
+    title: 'Payouts to one beneficiary past its count cap need no checker',
+    property: 'At most the book\'s count cap per beneficiary of payouts to one beneficiary within the window need no checker',
+    foundation: VELOCITY_CAPS,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'OR v_ben_used_count + 1 > v_book.beneficiary_velocity_count;',
+      replace: '; -- UNSAFE: the count cap per beneficiary is ignored',
+    }],
+    probes: [PER_BENEFICIARY],
+    expect: 'killed',
+  },
+  {
+    id: 'U86',
+    title: 'Each version of a beneficiary has caps of its own',
+    property: 'A beneficiary\'s caps count the payouts to its method and destination, whichever version names them',
+    foundation: WITHDRAWALS,
+    edits: [{
+      kind: 'function', fn: BENEFICIARY_USED,
+      find: 'AND b.method = p_ben.method AND b.destination_digest = p_ben.destination_digest',
+      replace: 'AND o.beneficiary_version_id = p_ben.beneficiary_version_id -- UNSAFE: a new version starts new caps',
+    }],
+    probes: [PER_BENEFICIARY],
+    expect: 'killed',
+  },
+  {
+    id: 'U87',
+    title: 'A payout counts against its beneficiary\'s caps only once it is dispatched',
+    property: 'A payout that needed no checker counts against its beneficiary\'s caps from its acceptance until it is '
+            + 'cancelled',
+    foundation: WITHDRAWALS,
+    edits: [{
+      kind: 'function', fn: BENEFICIARY_USED,
+      find: "AND o.state <> 'CANCELLED'",
+      replace: "AND o.state NOT IN ('CANCELLED', 'RESERVED') -- UNSAFE: payouts not yet dispatched take nothing",
+    }],
+    probes: [KEY_THEFT_KNOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U88',
+    title: 'A higher amount cap per beneficiary passes as a lowering',
+    property: 'Raising a cap per beneficiary raises the book\'s payout limits, as raising a cap of the book does',
+    foundation: RISK_LIMIT,
+    edits: [{
+      kind: 'function', fn: 'vr.payout_limits_raised(jsonb,jsonb)',
+      find: "(p_after->>'beneficiary_velocity_amount')::numeric > (p_before->>'beneficiary_velocity_amount')::numeric",
+      replace: "(p_after->>'beneficiary_velocity_amount')::numeric < (p_before->>'beneficiary_velocity_amount')::numeric "
+             + '/* UNSAFE: the cap\'s direction is reversed */',
+    }],
+    probes: [WHAT_RAISES],
     expect: 'killed',
   },
 ];

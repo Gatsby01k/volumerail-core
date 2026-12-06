@@ -168,7 +168,7 @@ export async function dropDatabase(name: string): Promise<void> {
 
 /** A review threshold above every amount the tests pay: 10^37 minor units. */
 const NO_REVIEW = `1${'0'.repeat(37)}`;
-/** Velocity caps no test reaches: 10^37 minor units and 10^9 payouts. */
+/** Velocity caps, of the book or per beneficiary, that no test reaches: 10^37 minor units and 10^9 payouts. */
 const NO_CAPS: { amount: string; count: number; seconds?: number } = { amount: NO_REVIEW, count: 1_000_000_000 };
 
 export interface MerchantWorld {
@@ -199,6 +199,11 @@ export async function merchantWorld(opts: {
    *  which reviews every payout. Unless a test names them, its world's payouts stay within caps no test
    *  reaches, as before 0017. */
   payoutVelocity?: { amount: string; count: number; seconds?: number } | 'default';
+  /** The book's payout caps per beneficiary (0021): payouts that need no checker send at most `amount` and
+   *  `count` payouts to one beneficiary within the window of the velocity caps. 'default' keeps the kernel's,
+   *  0 and 0, which reviews every payout. Unless a test names them, its world's payouts stay within caps no
+   *  test reaches, as before 0021. */
+  beneficiaryVelocity?: { amount: string; count: number } | 'default';
 } = {}): Promise<MerchantWorld> {
   const database = opts.database ?? state.database;
   const prov = await provisioner(database);
@@ -219,6 +224,7 @@ export async function merchantWorld(opts: {
     [tenant, processorParty, `wallet-${s}`, asset, 'ENFORCEABLE_CLAIM', `funds-answer-${s}`]);
   const review = opts.payoutReview ?? { from: NO_REVIEW, newBeneficiaryFrom: NO_REVIEW };
   const velocity = opts.payoutVelocity ?? NO_CAPS;
+  const perBeneficiary = opts.beneficiaryVelocity ?? NO_CAPS;
   const book = await prov.call<string>('prov_create_servicing_book', {
     p_tenant_id: tenant, p_recording_entity_id: recordingEntity, p_perimeter_id: perimeter,
     ...(opts.destinationCooling === undefined ? {} : { p_destination_cooling_seconds: opts.destinationCooling }),
@@ -226,6 +232,9 @@ export async function merchantWorld(opts: {
     ...(velocity === 'default' ? {} : {
       p_payout_velocity_amount: velocity.amount, p_payout_velocity_count: velocity.count,
       ...(velocity.seconds === undefined ? {} : { p_payout_velocity_seconds: velocity.seconds }),
+    }),
+    ...(perBeneficiary === 'default' ? {} : {
+      p_beneficiary_velocity_amount: perBeneficiary.amount, p_beneficiary_velocity_count: perBeneficiary.count,
     }),
   });
   return { tenant, merchantParty, processorParty, recordingEntity, perimeter, book, asset,
@@ -481,8 +490,8 @@ export interface Accepted {
   state: string;
   replayed: boolean;
   reserve_journal_id: string;
-  /** Why the payout needs a checker before dispatch (0016, 0017), or null if it needs none. */
-  review: { high_value: boolean; new_beneficiary: boolean; over_velocity: boolean } | null;
+  /** Why the payout needs a checker before dispatch (0016, 0017, 0021), or null if it needs none. */
+  review: { high_value: boolean; new_beneficiary: boolean; over_velocity: boolean; over_beneficiary_velocity: boolean } | null;
 }
 
 export interface PayoutInput {

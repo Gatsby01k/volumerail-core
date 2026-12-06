@@ -1,9 +1,9 @@
 // Payout limit changes (0018), after the approval envelope's "Mandatory independent approval" for a
 // "risk-limit increase" and "Changing any sensitive target invalidates approval", and the threat
 // model's verification for a payout API key compromise, "stolen narrow key cannot cross tenant or
-// raise limit". A servicing book's payout limits, the review thresholds (0016) and the velocity caps
-// (0017), rise only when operations proposes the exact new limits and a different person in finance
-// approves them; one operations person lowers them at once. Every change is recorded, and the book's
+// raise limit". A servicing book's payout limits, the review thresholds (0016), the velocity caps
+// (0017) and the caps per beneficiary (0021), rise only when operations proposes the exact new limits
+// and a different person in finance approves them; one operations person lowers them at once. Every change is recorded, and the book's
 // limits are always those of its latest recorded change.
 
 import assert from 'node:assert/strict';
@@ -20,6 +20,8 @@ interface Limits {
   payout_velocity_amount: string;
   payout_velocity_count: number;
   payout_velocity_seconds: number;
+  beneficiary_velocity_amount: string;
+  beneficiary_velocity_count: number;
 }
 interface Proposal {
   proposal_id: string; payload_digest: string; expires_at: string; limits_version: number;
@@ -28,20 +30,24 @@ interface Proposal {
 interface Changed { book_id: string; change_id: string; limits_version: number; limits: Limits; raised: string[] }
 
 const REASON = 'the merchant\'s volume grew; risk review approves larger caps';
-/** The limits of the worlds here: thresholds above every payout, caps of 10000 and 10 payouts an hour. */
+/** The limits of the worlds here: thresholds above every payout, caps of 10000 and 10 payouts an hour, and
+ *  caps per beneficiary (0021) that no payout here reaches. */
 const START: Limits = {
   payout_review_from: '1000000', new_beneficiary_review_from: '500000',
   payout_velocity_amount: '10000', payout_velocity_count: 10, payout_velocity_seconds: 3600,
+  beneficiary_velocity_amount: '1000000000', beneficiary_velocity_count: 1000,
 };
-const OVER = { high_value: false, new_beneficiary: false, over_velocity: true };
+const OVER = { high_value: false, new_beneficiary: false, over_velocity: true, over_beneficiary_velocity: false };
 
 const world = () => merchantWorld({
   payoutReview: { from: START.payout_review_from, newBeneficiaryFrom: START.new_beneficiary_review_from },
   payoutVelocity: { amount: START.payout_velocity_amount, count: START.payout_velocity_count,
                     seconds: START.payout_velocity_seconds },
+  beneficiaryVelocity: { amount: START.beneficiary_velocity_amount, count: START.beneficiary_velocity_count },
 });
 const args = (l: Limits) => [l.payout_review_from, l.new_beneficiary_review_from, l.payout_velocity_amount,
-                             l.payout_velocity_count, l.payout_velocity_seconds];
+                             l.payout_velocity_count, l.payout_velocity_seconds, l.beneficiary_velocity_amount,
+                             l.beneficiary_velocity_count];
 const propose = (w: MerchantWorld, l: Limits, ttlSeconds = 600) =>
   w.ops.call<Proposal>('propose_payout_limits', [w.book, ...args(l), REASON, `risk-review-${uid()}`, ttlSeconds]);
 const approve = (k: Kernel, p: Proposal) => k.call<Changed>('approve_payout_limits', [p.proposal_id, p.payload_digest]);
@@ -71,13 +77,13 @@ describe('payout limit changes', () => {
     const f = await financeFor(w.tenant);
     await prefund(w, '200000');
     const raised: Limits = { ...START, payout_velocity_amount: '50000', payout_velocity_count: 20 };
-    const PROPOSE = 'SELECT vr_api.propose_payout_limits($1, $2, $3, $4, $5, $6, $7, $8, $9)';
+    const PROPOSE = 'SELECT vr_api.propose_payout_limits($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)';
 
     // The merchant's API login, a stolen key among them, can neither propose nor lower; finance cannot propose.
     for (const k of [w.api, f.makerA]) {
       await rejectsWith(k.pool.query(PROPOSE, [w.book, ...args(raised), REASON, 'risk-review-1', 600]), '42501');
     }
-    await rejectsWith(w.api.pool.query('SELECT vr_api.lower_payout_limits($1, $2, $3, $4, $5, $6, $7)',
+    await rejectsWith(w.api.pool.query('SELECT vr_api.lower_payout_limits($1, $2, $3, $4, $5, $6, $7, $8, $9)',
       [w.book, ...args({ ...START, payout_velocity_count: 1 }), REASON]), '42501');
 
     // Operations proposes; the proposal names the limits before and after and what the change raises.
@@ -157,6 +163,8 @@ describe('payout limit changes', () => {
       [{ payout_velocity_amount: '10001' }, 'payout_velocity_amount'],
       [{ payout_velocity_count: 11 }, 'payout_velocity_count'],
       [{ payout_velocity_seconds: 3599 }, 'payout_velocity_seconds'],
+      [{ beneficiary_velocity_amount: '1000000001' }, 'beneficiary_velocity_amount'],
+      [{ beneficiary_velocity_count: 1001 }, 'beneficiary_velocity_count'],
     ];
     for (const [change, name] of raises) {
       await rejectsWith(lower(w, { ...START, ...change }), 'VR412',
@@ -173,6 +181,8 @@ describe('payout limit changes', () => {
       [{ payout_velocity_amount: '01' }, /payout velocity caps must be/],
       [{ payout_velocity_count: -1 }, /payout velocity caps must be/],
       [{ payout_velocity_seconds: 0 }, /window of the payout velocity caps must be 1 second to 30 days/],
+      [{ beneficiary_velocity_amount: '1.5' }, /payout caps per beneficiary must be/],
+      [{ beneficiary_velocity_count: -1 }, /payout caps per beneficiary must be/],
     ] as [Partial<Limits>, RegExp][]) {
       await rejectsWith(lower(w, { ...START, ...change }), 'VR422', message);
     }
@@ -186,6 +196,7 @@ describe('payout limit changes', () => {
     const lowered: Limits = {
       payout_review_from: '900000', new_beneficiary_review_from: '400000',
       payout_velocity_amount: '6000', payout_velocity_count: 3, payout_velocity_seconds: 7200,
+      beneficiary_velocity_amount: '900000000', beneficiary_velocity_count: 900,
     };
     const l1 = await lower(w, lowered);
     assert.deepEqual([l1.limits_version, l1.limits, l1.raised], [1, lowered, []]);
@@ -253,7 +264,8 @@ describe('payout limit changes', () => {
     // A bare update refuses even the superuser: a limit, the version, or both together.
     for (const set of ['payout_review_from = payout_review_from + 1', 'new_beneficiary_review_from = 1',
                        'payout_velocity_amount = 99999', 'payout_velocity_count = 99', 'payout_velocity_seconds = 60',
-                       'payout_limits_version = 1', 'payout_velocity_amount = 99999, payout_limits_version = 1']) {
+                       'beneficiary_velocity_amount = 99999', 'beneficiary_velocity_count = 99', 'payout_limits_version = 1',
+                       'payout_velocity_amount = 99999, payout_limits_version = 1']) {
       await rejectsWith(bare(set), 'VR500', /change only as its next recorded change/);
     }
     const l1 = await lower(w, { ...START, payout_velocity_count: 5 });
@@ -302,7 +314,7 @@ describe('payout limit changes', () => {
     const held = await w.ops.pool.connect();
     try {
       await held.query('BEGIN');
-      await held.query('SELECT vr_api.lower_payout_limits($1, $2, $3, $4, $5, $6, $7)',
+      await held.query('SELECT vr_api.lower_payout_limits($1, $2, $3, $4, $5, $6, $7, $8, $9)',
         [w.book, ...args({ ...START, payout_velocity_count: 0 }), 'a payout key leaked']);
       const next = payout(w, { amount: '100', beneficiary: ben });
       await waitsForLock(w.api);

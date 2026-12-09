@@ -1,14 +1,17 @@
-// Checker rejection (0025): a checker who will not approve says so, with a reason. A payout under review is
-// rejected and released at once; a settlement batch proposal is rejected and consumed. Each is decided once,
-// by a person other than its maker, on its exact digest, and nothing rejected is approved afterwards.
+// Checker rejection (0025, 0026): a checker who will not approve says so, with a reason. A payout under review is
+// rejected and released at once; a settlement batch proposal, and since 0026 any other proposal of the approval
+// envelope, is rejected and consumed. Each is decided once, by a person other than its maker, on its exact digest,
+// and nothing rejected is approved afterwards or takes effect.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, apiKey, approveBatch, assertBookIntegrity, bound, commitBatch, dispatch, merchantWorld, nonZero, outboxTypes,
-  payout, person, prefund, proposeBatch, proposeDestination, rejectsWith, row, scalar, settle, settlementDestination,
-  settlementFinance, sha, sleep, uid, uuid, type Accepted, type BatchProposal, type PayoutInput,
+  admin, apiKey, approveBatch, approveResume, approveUnfreeze, assertBookIntegrity, bound, commitBatch,
+  contradictedPrefund, dispatch, executed, financeFor, journals, merchantWorld, nonZero, outboxTypes, payout, person,
+  platformWorld, prefund, proposeBatch, proposeDestination, proposeResume, proposeUnfreeze, rejectsWith, row, scalar,
+  settle, settlementDestination, settlementFinance, sha, sleep, uid, uuid, type Accepted, type BatchProposal,
+  type MerchantWorld, type PayoutInput,
 } from './harness.ts';
 
 interface Rejection {
@@ -16,9 +19,12 @@ interface Rejection {
   rejection_reason: string; replayed: boolean;
 }
 interface BatchRejection { proposal_id: string; decision: string; rejected_at: string; rejection_reason: string }
+interface ProposalRejection extends BatchRejection { action: string }
+interface Proposed { proposal_id: string; payload_digest: string }
 
 const UNKNOWN_SUPPLIER = 'the beneficiary is not a supplier the merchant knows';
 const WRONG_LINES = 'the lines do not match the payable statement';
+const NOT_JUSTIFIED = 'the evidence does not justify it';
 
 /** The payout's exact instruction digest, as its checker sees it. */
 const digestOf = (a: Accepted) =>
@@ -29,6 +35,42 @@ const approvePayout = async (k: Kernel, a: Accepted) =>
   k.call<{ approved_at: string; replayed: boolean }>('approve_payout', [a.instruction_id, await digestOf(a)]);
 const rejectBatch = (k: Kernel, p: BatchProposal, reason = WRONG_LINES, digest?: string) =>
   k.call<BatchRejection>('reject_settlement_batch', [p.proposal_id, digest ?? p.payload_digest, reason]);
+const rejectProposal = (k: Kernel, p: Proposed, reason = NOT_JUSTIFIED, digest?: string) =>
+  k.call<ProposalRejection>('reject_proposal', [p.proposal_id, digest ?? p.payload_digest, reason]);
+/** The person behind a world's operations login, who proposes its resumes, unfreezes and raises of payout limits. */
+const opsPerson = (w: MerchantWorld) =>
+  scalar<string>('SELECT person_id::text FROM vr.login_binding WHERE login_name = $1', [w.ops.login]);
+/** Payout limits a book can raise, as in the limits tests (0018, 0021). */
+const LIMITS = {
+  payout_review_from: '1000000', new_beneficiary_review_from: '500000', payout_velocity_amount: '10000',
+  payout_velocity_count: 10, payout_velocity_seconds: 3600, beneficiary_velocity_amount: '1000000000',
+  beneficiary_velocity_count: 1000,
+};
+const limitsWorld = () => merchantWorld({
+  payoutReview: { from: LIMITS.payout_review_from, newBeneficiaryFrom: LIMITS.new_beneficiary_review_from },
+  payoutVelocity: { amount: LIMITS.payout_velocity_amount, count: LIMITS.payout_velocity_count,
+                    seconds: LIMITS.payout_velocity_seconds },
+  beneficiaryVelocity: { amount: LIMITS.beneficiary_velocity_amount, count: LIMITS.beneficiary_velocity_count },
+});
+const proposeRaise = (w: MerchantWorld, l: typeof LIMITS) => w.ops.call<Proposed>('propose_payout_limits', [w.book,
+  l.payout_review_from, l.new_beneficiary_review_from, l.payout_velocity_amount, l.payout_velocity_count,
+  l.payout_velocity_seconds, l.beneficiary_velocity_amount, l.beneficiary_velocity_count,
+  'the merchant\'s volume grew; risk review asks for larger caps', `risk-review-${uid()}`, 600]);
+const limitsOf = (book: string) => row<{ limits: unknown; version: number }>(
+  'SELECT vr.payout_limits(b) AS limits, b.payout_limits_version AS version FROM vr.book b WHERE book_id = $1', [book]);
+const proposeCorrection = async (w: MerchantWorld, k: Kernel) => {
+  const c = await contradictedPrefund(w, '1000', '900');
+  return k.call<Proposed>('propose_prefund_correction', [c.journalId, c.statement, 'the statement shows another amount', 600]);
+};
+const proposeReversal = async (pw: Awaited<ReturnType<typeof platformWorld>>) => {
+  const inv = await pw.makerA.call<{ invoice_id: string }>('issue_service_invoice',
+    [`inv-${uid()}`, pw.book, pw.merchantParty, '500']);
+  const p = await pw.makerA.call<Proposed>('propose_invoice_reversal',
+    [inv.invoice_id, 'issued against the wrong contract', `ticket-${uid()}`, 600]);
+  return { ...p, invoice_id: inv.invoice_id };
+};
+const invoiceState = (invoiceId: string) =>
+  scalar<string>('SELECT state FROM vr.service_invoice WHERE invoice_id = $1', [invoiceId]);
 const register = async (k: Kernel) => (await k.call<{ beneficiary_version_id: string }>(
   'register_beneficiary', ['MTN_MOMO_GH', sha(`dest-${uid()}`)])).beneficiary_version_id;
 /** The order, its instruction and its reservation's principal, as the superuser sees them. */
@@ -291,5 +333,152 @@ describe('checker rejection', () => {
     await rejectsWith(forge('APPROVED', 'a forged approval', uuid()), '23514', /approval_consumption_result/);
     await rejectsWith(forge('WITHDRAWN', 'a forged decision', null), '23514', /approval_consumption_decision_check/);
     await assertBookIntegrity(w.book);
+  });
+
+  test('a finance checker rejects any other proposal of the envelope with a reason: a correction, a destination, a '
+     + 'raise of payout limits, an unfreeze, a resume and an invoice reversal are consumed, and none takes effect',
+  async () => {
+    const w = await limitsWorld();
+    const f = await financeFor(w.tenant);
+    await prefund(w, '5000');
+    const correction = await proposeCorrection(w, f.makerA);
+    const destination = await proposeDestination(f.makerA, w.book);
+    const raise = await proposeRaise(w, { ...LIMITS, payout_velocity_amount: '50000', payout_velocity_count: 20 });
+    const balances = await nonZero(w.book);
+    const limits = await limitsOf(w.book);
+
+    // A rejection names a reason and the exact digest, and comes from a finance person of the proposal's tenant who
+    // is not its maker, in any login. A settlement batch proposal has its own command (0025).
+    await rejectsWith(rejectProposal(f.checkerB, destination, 'no'), 'VR422', /reason of 3-500 characters/);
+    await rejectsWith(rejectProposal(f.makerA, destination), 'VR428', /maker and checker must be different people/);
+    await rejectsWith(rejectProposal(f.makerA2, destination), 'VR428', /maker and checker must be different people/);
+    await rejectsWith(rejectProposal(f.checkerB, destination, NOT_JUSTIFIED, sha(`made-up-${uid()}`)), 'VR409',
+      /the rejected digest does not match the proposal/);
+    await rejectsWith(rejectProposal(f.checkerB, destination, NOT_JUSTIFIED, correction.payload_digest), 'VR409',
+      /the rejected digest does not match the proposal/);
+    const opsAsFinance = await bound('finance', w.tenant, await opsPerson(w));
+    await rejectsWith(rejectProposal(opsAsFinance, raise), 'VR428', /maker and checker must be different people/);
+    await rejectsWith(w.ops.call('reject_proposal', [raise.proposal_id, raise.payload_digest, NOT_JUSTIFIED]), '42501');
+    const other = await merchantWorld();
+    const otherFinance = await settlementFinance(other);
+    await rejectsWith(rejectProposal(otherFinance.checkerB, destination), 'VR403', /proposal is not in the caller's scope/);
+    const batch = await proposeBatch(otherFinance.makerA, other.book, (await settlementDestination(other)).destination_id,
+                                     ['10']);
+    await rejectsWith(rejectProposal(otherFinance.checkerB, batch), 'VR412',
+      /a settlement batch proposal is rejected with reject_settlement_batch/);
+
+    // The checker rejects each. Nothing it proposed takes effect: no correction, no destination, no new limits.
+    for (const p of [correction, destination, raise]) {
+      const r = await rejectProposal(f.checkerB, p);
+      assert.deepEqual([r.proposal_id, r.decision, r.rejection_reason], [p.proposal_id, 'REJECTED', NOT_JUSTIFIED]);
+    }
+    assert.deepEqual(await nonZero(w.book), balances);
+    assert.deepEqual(await journals(w.book, 'R01'), []);
+    assert.deepEqual(await limitsOf(w.book), limits);
+    assert.equal(await scalar<number>('SELECT count(*)::int FROM vr.settlement_destination WHERE book_id = $1', [w.book]), 0);
+    // Each rejection consumed its proposal: no approval and no second decision follow.
+    await rejectsWith(f.checkerB.call('approve_prefund_correction', [correction.proposal_id, correction.payload_digest]),
+      'VR409', /this approval was already consumed/);
+    await rejectsWith(f.checkerB.call('approve_settlement_destination', [destination.proposal_id, destination.payload_digest]),
+      'VR409', /this approval was already consumed/);
+    await rejectsWith(f.checkerB.call('approve_payout_limits', [raise.proposal_id, raise.payload_digest]), 'VR409',
+      /this approval was already consumed/);
+    await rejectsWith(rejectProposal(f.checkerB, raise), 'VR409', /this proposal was already approved or rejected/);
+
+    // An approved proposal is not rejected afterwards. An expired one can no longer be approved, but is still rejected.
+    const approved = await proposeDestination(f.makerA, w.book);
+    await f.checkerB.call('approve_settlement_destination', [approved.proposal_id, approved.payload_digest]);
+    await rejectsWith(rejectProposal(f.checkerB, approved), 'VR409', /this proposal was already approved or rejected/);
+    const lapsed = await proposeDestination(f.makerA, w.book, sha(`bank-account-${uid()}`), 'GH', 1);
+    await sleep(1100);
+    await rejectsWith(f.checkerB.call('approve_settlement_destination', [lapsed.proposal_id, lapsed.payload_digest]),
+      'VR410', /expired/);
+    assert.equal((await rejectProposal(f.checkerB, lapsed)).decision, 'REJECTED');
+
+    // A rejection gives no authority, so it needs neither an open book nor an open tenant: the unfreeze proposed over a
+    // frozen book and the resume proposed for the paused tenant are rejected, and both stay closed.
+    assert.equal((await executed(w, uuid(), '50')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
+    const unfreeze = await proposeUnfreeze(w);
+    await w.ops.call('pause_tenant', ['the merchant reported a stolen session']);
+    const resumal = await proposeResume(w);
+    for (const p of [unfreeze, resumal]) {
+      await rejectsWith(rejectProposal(opsAsFinance, p), 'VR428', /maker and checker must be different people/);
+      assert.equal((await rejectProposal(f.checkerB, p)).decision, 'REJECTED');
+    }
+    await rejectsWith(approveUnfreeze(f.checkerB, unfreeze), 'VR409', /this approval was already consumed/);
+    await rejectsWith(approveResume(f.checkerB, resumal), 'VR409', /this approval was already consumed/);
+    assert.deepEqual(await row(
+      `SELECT t.execution_state, b.restriction_state FROM vr.tenant t JOIN vr.book b ON b.tenant_id = t.tenant_id
+        WHERE b.book_id = $1`, [w.book]), { execution_state: 'PAUSED', restriction_state: 'FROZEN' });
+
+    // An invoice reversal in the corporate book, the same way: the invoice stays issued.
+    const pw = await platformWorld();
+    const reversal = await proposeReversal(pw);
+    await rejectsWith(rejectProposal(pw.makerA2, reversal), 'VR428', /maker and checker must be different people/);
+    assert.equal((await rejectProposal(pw.checkerB, reversal)).decision, 'REJECTED');
+    await rejectsWith(pw.checkerB.call('approve_invoice_reversal', [reversal.proposal_id, reversal.payload_digest]),
+      'VR409', /this approval was already consumed/);
+    assert.equal(await invoiceState(reversal.invoice_id), 'ISSUED');
+    assert.deepEqual(await journals(pw.book, 'J16'), []);
+
+    // Each consumption records the decision, who made it and why, and no result; the outbox announces each rejection.
+    const rejected = [correction, destination, raise, lapsed, unfreeze, resumal, reversal];
+    assert.deepEqual((await admin.query(
+      `SELECT p.action, a.decision, a.rejection_reason, a.checker_person_id::text AS checker,
+              num_nonnulls(a.result_journal_id, a.result_destination_id, a.result_control_change_id,
+                           a.result_limit_change_id, a.result_batch_id) AS results
+         FROM vr.approval_consumption a JOIN vr.approval_proposal p USING (proposal_id)
+        WHERE a.proposal_id = ANY ($1::uuid[]) ORDER BY a.consumed_at`, [rejected.map((p) => p.proposal_id)])).rows,
+      [['PREFUND_CORRECTION', f.personB], ['SETTLEMENT_DESTINATION', f.personB], ['PAYOUT_LIMITS', f.personB],
+       ['SETTLEMENT_DESTINATION', f.personB], ['BOOK_UNFREEZE', f.personB], ['TENANT_RESUME', f.personB],
+       ['INVOICE_REVERSAL', pw.personB]].map(([action, checker]) =>
+        ({ action, decision: 'REJECTED', rejection_reason: NOT_JUSTIFIED, checker, results: 0 })));
+    assert.deepEqual((await admin.query(
+      `SELECT array_agg(event_type ORDER BY outbox_id) AS events,
+              (array_agg(payload ORDER BY outbox_id) FILTER (WHERE event_type = 'approval.rejected'))[1] AS rejected
+         FROM vr.outbox WHERE aggregate_id = ANY ($1::uuid[]) GROUP BY aggregate_id ORDER BY min(outbox_id)`,
+      [rejected.map((p) => p.proposal_id)])).rows,
+      [[correction, 'PREFUND_CORRECTION', w.book], [destination, 'SETTLEMENT_DESTINATION', w.book],
+       [raise, 'PAYOUT_LIMITS', w.book], [lapsed, 'SETTLEMENT_DESTINATION', w.book], [unfreeze, 'BOOK_UNFREEZE', w.book],
+       [resumal, 'TENANT_RESUME', null], [reversal, 'INVOICE_REVERSAL', pw.book]].map(([p, action, book]) => ({
+        events: ['approval.proposed', 'approval.rejected'],
+        rejected: { proposal_id: (p as Proposed).proposal_id, action, book_id: book },
+      })));
+    await assertBookIntegrity(w.book);
+    await assertBookIntegrity(pw.book);
+  });
+
+  test('an approval and a rejection of one proposal at the same time leave one decision, and what it proposed takes '
+     + 'effect only if it was approved', async () => {
+    const w = await merchantWorld();
+    const f = await financeFor(w.tenant);
+    const checkerC = await bound('finance', w.tenant, await person('finance-c'));
+    await prefund(w, '5000');
+    const pw = await platformWorld();
+    const corporateC = await bound('finance', pw.tenant, await person('finance-c'));
+    for (let i = 0; i < 3; i++) {
+      // A correction: its journals exist only for an approval.
+      const p = await proposeCorrection(w, f.makerA);
+      const both = await settle<unknown>([
+        f.checkerB.call('approve_prefund_correction', [p.proposal_id, p.payload_digest]), rejectProposal(checkerC, p)]);
+      assert.equal(both.ok.length, 1);
+      assert.deepEqual(both.errors.map((e) => e.code), ['VR409']);
+      const d = await row<{ decision: string; journals: number }>(
+        `SELECT a.decision, (SELECT count(*)::int FROM vr.journal j WHERE j.journal_id = a.result_journal_id) AS journals
+           FROM vr.approval_consumption a WHERE a.proposal_id = $1`, [p.proposal_id]);
+      assert.equal(d.journals, d.decision === 'APPROVED' ? 1 : 0);
+
+      // An invoice reversal: the invoice is reversed only for an approval.
+      const r = await proposeReversal(pw);
+      const either = await settle<unknown>([
+        pw.checkerB.call('approve_invoice_reversal', [r.proposal_id, r.payload_digest]), rejectProposal(corporateC, r)]);
+      assert.equal(either.ok.length, 1);
+      assert.deepEqual(either.errors.map((e) => e.code), ['VR409']);
+      const decision = await scalar<string>('SELECT decision FROM vr.approval_consumption WHERE proposal_id = $1',
+                                            [r.proposal_id]);
+      assert.equal(await invoiceState(r.invoice_id), decision === 'APPROVED' ? 'REVERSED' : 'ISSUED');
+    }
+    await assertBookIntegrity(w.book);
+    await assertBookIntegrity(pw.book);
   });
 });

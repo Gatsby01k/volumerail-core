@@ -122,6 +122,8 @@ const REJECT_BATCH = 'vr_api.reject_settlement_batch(uuid,text,text)';
 const SELF_CHECK = 'Adjustment workflow: "Cannot self-check"';
 const PAYOUT_REJECTED = { file: T.rejection, test: 'a checker rejects a payout under review with a reason' };
 const BATCH_REJECTED = { file: T.rejection, test: 'a finance checker rejects a settlement batch proposal' };
+const REJECT_PROPOSAL = 'vr_api.reject_proposal(uuid,text,text)';
+const PROPOSAL_REJECTED = { file: T.rejection, test: 'a finance checker rejects any other proposal of the envelope' };
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -1714,5 +1716,64 @@ export const VARIANTS: UnsafeVariant[] = [
     }],
     probes: [BATCH_REJECTED],
     expect: 'killed',
+  },
+  {
+    id: 'U116',
+    title: 'A maker rejects their own proposal',
+    property: 'The checker of any proposal, approving or rejecting, is a person other than its maker, whichever logins '
+            + 'either uses',
+    foundation: INDEPENDENT,
+    edits: [{
+      kind: 'function', fn: REJECT_PROPOSAL,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker rejects their own proposal',
+    }],
+    probes: [PROPOSAL_REJECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U117',
+    title: 'A rejection of a proposal names any digest',
+    property: 'A checker decides on the exact digest of the proposal it was shown',
+    foundation: 'Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague \'approve '
+              + 'action\' screen"',
+    edits: [{
+      kind: 'function', fn: REJECT_PROPOSAL,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: a rejection names any digest',
+    }],
+    probes: [PROPOSAL_REJECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U118',
+    title: 'A proposal is rejected after its decision',
+    property: 'A proposal is decided once: an approved proposal is not rejected afterwards, nor a rejected one again',
+    foundation: 'Approval envelope: "single-use consume event"',
+    edits: [{
+      kind: 'function', fn: REJECT_PROPOSAL,
+      find: '  IF EXISTS (SELECT 1 FROM vr.approval_consumption x WHERE x.proposal_id = p_proposal_id) THEN',
+      replace: '  IF false THEN -- UNSAFE: a decided proposal is decided again',
+    }],
+    probes: [PROPOSAL_REJECTED],
+    expect: 'held',
+    heldBy: 'the primary key of approval_consumption, one decision per proposal, refuses the second decision, and the '
+          + 'command reports it as the same refusal (VR409)',
+  },
+  {
+    id: 'U119',
+    title: 'A finance checker rejects another tenant\'s proposal',
+    property: 'A checker decides only the proposals of their own tenant',
+    foundation: 'Core entities: "each authenticated runtime login is bound privately to one tenant and purpose '
+              + '(API/egress/evidence/reconciliation)"',
+    edits: [{
+      kind: 'function', fn: REJECT_PROPOSAL,
+      find: '  SELECT * INTO p FROM vr.approval_proposal WHERE proposal_id = p_proposal_id AND tenant_id = c.tenant_id;',
+      replace: '  SELECT * INTO p FROM vr.approval_proposal WHERE proposal_id = p_proposal_id; -- UNSAFE: any tenant',
+    }],
+    probes: [PROPOSAL_REJECTED],
+    expect: 'held',
+    heldBy: 'row-level security on vr.approval_proposal, forced on the kernel\'s owner, still shows a finance login only '
+          + 'its own tenant\'s proposals: the command finds none of another tenant\'s and answers VR403',
   },
 ];

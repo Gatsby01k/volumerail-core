@@ -271,7 +271,7 @@ describe('checker rejection', () => {
     const r = await rejectBatch(f.checkerB, p);
     assert.deepEqual([r.proposal_id, r.decision, r.rejection_reason], [p.proposal_id, 'REJECTED', WRONG_LINES]);
     // The rejection consumed the proposal: no second decision, no approval, and no batch to commit.
-    await rejectsWith(rejectBatch(f.checkerB, p), 'VR409', /this proposal was already approved or rejected/);
+    await rejectsWith(rejectBatch(f.checkerB, p), 'VR409', /this proposal was already approved, rejected or withdrawn/);
     await rejectsWith(approveBatch(f.checkerB, p), 'VR409', /this approval was already consumed/);
     await rejectsWith(commitBatch(w.ops, p.proposal_id, p.payload_digest), 'VR403', /not in the caller's scope/);
     assert.equal(await scalar<number>('SELECT count(*)::int FROM vr.settlement_batch WHERE tenant_id = $1', [w.tenant]), 0);
@@ -298,7 +298,7 @@ describe('checker rejection', () => {
     // is not rejected afterwards.
     const fixed = await proposeBatch(f.makerA, w.book, d.destination_id, ['600', '350']);
     await approveBatch(f.checkerB, fixed);
-    await rejectsWith(rejectBatch(f.checkerB, fixed), 'VR409', /this proposal was already approved or rejected/);
+    await rejectsWith(rejectBatch(f.checkerB, fixed), 'VR409', /this proposal was already approved, rejected or withdrawn/);
     assert.equal((await commitBatch(w.ops, fixed.proposal_id, fixed.payload_digest)).state, 'COMMITTED');
 
     // A rejection moves nothing, so an expired proposal can still be rejected; it can no longer be approved.
@@ -332,7 +332,7 @@ describe('checker rejection', () => {
     await rejectsWith(forge('REJECTED', null, null), '23514', /approval_consumption_result/);
     await rejectsWith(forge('REJECTED', 'a forged rejection', uuid()), '23514', /approval_consumption_result/);
     await rejectsWith(forge('APPROVED', 'a forged approval', uuid()), '23514', /approval_consumption_result/);
-    await rejectsWith(forge('WITHDRAWN', 'a forged decision', null), '23514', /approval_consumption_decision_check/);
+    await rejectsWith(forge('CANCELLED', 'a forged decision', null), '23514', /approval_consumption_decision_check/);
     await assertBookIntegrity(w.book);
   });
 
@@ -384,12 +384,12 @@ describe('checker rejection', () => {
       'VR409', /this approval was already consumed/);
     await rejectsWith(f.checkerB.call('approve_payout_limits', [raise.proposal_id, raise.payload_digest]), 'VR409',
       /this approval was already consumed/);
-    await rejectsWith(rejectProposal(f.checkerB, raise), 'VR409', /this proposal was already approved or rejected/);
+    await rejectsWith(rejectProposal(f.checkerB, raise), 'VR409', /this proposal was already approved, rejected or withdrawn/);
 
     // An approved proposal is not rejected afterwards. An expired one can no longer be approved, but is still rejected.
     const approved = await proposeDestination(f.makerA, w.book);
     await f.checkerB.call('approve_settlement_destination', [approved.proposal_id, approved.payload_digest]);
-    await rejectsWith(rejectProposal(f.checkerB, approved), 'VR409', /this proposal was already approved or rejected/);
+    await rejectsWith(rejectProposal(f.checkerB, approved), 'VR409', /this proposal was already approved, rejected or withdrawn/);
     const lapsed = await proposeDestination(f.makerA, w.book, sha(`bank-account-${uid()}`), 'GH', 1);
     await sleep(1100);
     await rejectsWith(f.checkerB.call('approve_settlement_destination', [lapsed.proposal_id, lapsed.payload_digest]),

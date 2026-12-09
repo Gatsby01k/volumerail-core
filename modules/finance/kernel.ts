@@ -26,12 +26,13 @@ export const COMMANDS = [
   // operations
   'pause_tenant', 'commit_settlement', 'apply_freeze', 'revoke_settlement_destination', 'propose_resume',
   'propose_unfreeze', 'propose_payout_limits', 'lower_payout_limits', 'disable_notification_channel',
+  'withdraw_operations_proposal',
   // finance
   'record_founder_funding', 'issue_service_invoice', 'record_invoice_payment', 'propose_invoice_reversal',
   'approve_invoice_reversal', 'propose_prefund_correction', 'approve_prefund_correction',
   'propose_settlement_destination', 'approve_settlement_destination', 'approve_resume', 'approve_unfreeze',
   'approve_payout_limits', 'propose_settlement_batch', 'approve_settlement_batch', 'reject_settlement_batch',
-  'reject_proposal',
+  'reject_proposal', 'withdraw_finance_proposal',
   // provisioning
   'prov_create_legal_entity', 'prov_create_party', 'prov_create_person', 'prov_create_tenant', 'prov_bind_login',
   'prov_narrow_login_scopes',

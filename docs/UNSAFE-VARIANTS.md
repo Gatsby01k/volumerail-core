@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 106 killed, 22 held, 128 in total.**
+**Result: every variant behaved as expected — 110 killed, 25 held, 135 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -143,6 +143,13 @@ These variants show that these particular defects are detected. They do not show
 | U126 | The maker approves their own settlement batch, and the table records it | A settlement batch needs a second person, not a second login | KILLED | **KILLED** |
 | U127 | A finance maker rejects their own settlement batch, and the table records it | The checker of a batch proposal, approving or rejecting, is a person other than its maker | KILLED | **KILLED** |
 | U128 | A maker rejects their own proposal, and the table records it | The checker of any proposal, approving or rejecting, is a person other than its maker, whichever logins either uses | KILLED | **KILLED** |
+| U129 | A person other than the maker withdraws a proposal | Only its maker withdraws a proposal; anyone else who will not see it approved rejects it as a checker | HELD | **HELD** |
+| U130 | A withdrawal names any digest | A maker withdraws the exact proposal they name, by its digest | KILLED | **KILLED** |
+| U131 | A decided proposal is withdrawn | A proposal is decided once: an approved or rejected proposal is not withdrawn afterwards, nor a withdrawn one again | HELD | **HELD** |
+| U132 | A maker withdraws through a login of another tenant | A proposal is withdrawn only through a login of its own tenant, even by its maker | HELD | **HELD** |
+| U133 | A maker withdraws through a login of a purpose that did not propose it | A proposal is withdrawn through the purpose whose command proposes its action | KILLED | **KILLED** |
+| U134 | A withdrawal locks the proposal before the tenant | Decisions on one proposal at the same time wait for each other: none is aborted as a deadlock, and the second finds the proposal decided | KILLED | **KILLED** |
+| U135 | A rejection locks the proposal before the tenant, as before 0028 | Decisions on one proposal at the same time wait for each other: none is aborted as a deadlock, and the second finds the proposal decided | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -2194,4 +2201,116 @@ Probe `tests/postgres/rejection.test.ts` › a finance checker rejects any other
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR428 /maker and checker must be different people/, but the command succeeded: {"action":"SETTLEMENT_DESTINATION","decision":"REJECTED","proposal_id":"<uuid>","rejected_at":"<time>","rejection_reason":"the evidence does not justify it"}
+```
+
+## U129 — A person other than the maker withdraws a proposal
+
+Mirrors the foundation's control: Domain model, approval record: "Maker/checker identities, canonical action digest, expiry, references, reason and irreversible audit sequence".
+
+Edits:
+
+- `vr.withdraw_proposal: IF false THEN -- UNSAFE: anyone withdraws the maker's proposal`
+
+Held: the table of decisions takes a withdrawal only from the proposal's maker: a foreign key from the withdrawer to the proposal's own maker (approval_consumption_withdrawn_by_maker, 0028), whichever command writes it, which the command reports as the same refusal (VR403).
+
+Probe `tests/postgres/withdrawal.test.ts` › a maker withdraws their own proposal with a reason and its exact digest: **passed**
+
+Probe `tests/postgres/withdrawal.test.ts` › a withdrawal gives no authority: **passed**
+
+## U130 — A withdrawal names any digest
+
+Mirrors the foundation's control: Domain model, approval record: "Maker/checker identities, canonical action digest, expiry, references, reason and irreversible audit sequence".
+
+Edits:
+
+- `vr.withdraw_proposal: IF false THEN -- UNSAFE: a withdrawal names any digest`
+
+Probe `tests/postgres/withdrawal.test.ts` › a maker withdraws their own proposal with a reason and its exact digest: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /the withdrawn digest does not match the proposal/, but the command succeeded: {"action":"SETTLEMENT_DESTINATION","decision":"WITHDRAWN","proposal_id":"<uuid>","withdrawn_at":"<time>","withdrawal_reason":"proposed in error; the maker will propose again"}
+```
+
+## U131 — A decided proposal is withdrawn
+
+Mirrors the foundation's control: Approval envelope: "single-use consume event".
+
+Edits:
+
+- `vr.withdraw_proposal: IF false THEN -- UNSAFE: a decided proposal is withdrawn`
+
+Held: the primary key of approval_consumption, one decision per proposal, refuses the second decision, and the command reports it as the same refusal (VR409).
+
+Probe `tests/postgres/withdrawal.test.ts` › a maker withdraws their own proposal with a reason and its exact digest: **passed**
+
+Probe `tests/postgres/withdrawal.test.ts` › a withdrawal gives no authority: **passed**
+
+## U132 — A maker withdraws through a login of another tenant
+
+Mirrors the foundation's control: Core entities: "each authenticated runtime login is bound privately to one tenant and purpose (API/egress/evidence/reconciliation)".
+
+Edits:
+
+- `vr.withdraw_proposal: SELECT * INTO p FROM vr.approval_proposal WHERE proposal_id = p_proposal_id; -- UNSAFE: any tenant`
+
+Held: row-level security on vr.approval_proposal, forced on the kernel's owner, still shows a login only its own tenant's proposals: the command finds none of another tenant's and answers VR403.
+
+Probe `tests/postgres/withdrawal.test.ts` › a maker withdraws their own proposal with a reason and its exact digest: **passed**
+
+## U133 — A maker withdraws through a login of a purpose that did not propose it
+
+Mirrors the foundation's control: Threat model, privilege escalation / self-approval: "Least privilege, scoped RBAC, grants review, separate migration role, external checker".
+
+Edits:
+
+- `vr.withdraw_proposal: IF false THEN -- UNSAFE: any purpose withdraws`
+
+Probe `tests/postgres/withdrawal.test.ts` › a maker withdraws their own proposal with a reason and its exact digest: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a PAYOUT_LIMITS proposal is withdrawn with withdraw_operations_proposal/, but the command succeeded: {"action":"PAYOUT_LIMITS","decision":"WITHDRAWN","proposal_id":"<uuid>","withdrawn_at":"<time>","withdrawal_reason":"proposed in error; the maker will propose again"}
+```
+
+## U134 — A withdrawal locks the proposal before the tenant
+
+Edits:
+
+- `vr.withdraw_proposal: -- UNSAFE: the proposal is locked before the tenant`
+
+Probe `tests/postgres/withdrawal.test.ts` › a rejection or a withdrawal of a resume and its approval at the same time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     '40P01',
++     '40P01 deadlock detected'
+-     'VR409',
+-     'VR409 this approval was already consumed'
+    ]
+  ]
+```
+
+## U135 — A rejection locks the proposal before the tenant, as before 0028
+
+Edits:
+
+- `vr_api.reject_proposal: -- UNSAFE: the proposal is locked before the tenant`
+
+Probe `tests/postgres/withdrawal.test.ts` › a rejection or a withdrawal of a resume and its approval at the same time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     '40P01',
++     '40P01 deadlock detected'
+-     'VR409',
+-     'VR409 this approval was already consumed'
+    ]
+  ]
 ```

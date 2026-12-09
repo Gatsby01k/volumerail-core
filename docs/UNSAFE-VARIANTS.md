@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 105 killed, 14 held, 119 in total.**
+**Result: every variant behaved as expected — 106 killed, 22 held, 128 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -23,7 +23,7 @@ These variants show that these particular defects are detected. They do not show
 | U06 | A recognition key returns the original journal for a different payload | A recognition key identifies one journal payload; a different payload conflicts | KILLED | **KILLED** |
 | U07 | A send is authorized while the tenant is paused | Pause blocks sends; it is re-checked at send time | KILLED | **KILLED** |
 | U08 | An instruction committed under an older authority epoch is sent | The authority epoch fences instructions prepared or committed before it advanced | KILLED | **KILLED** |
-| U09 | The maker approves their own reversal | Maker and checker are different people, not different logins | KILLED | **KILLED** |
+| U09 | The maker approves their own reversal | Maker and checker are different people, not different logins | HELD | **HELD** |
 | U10 | Row-level security on payment orders lets every tenant read every order | Each tenant sees and touches only its own rows | KILLED | **KILLED** |
 | U11 | Protected balances may go negative (both floor checks removed) | No protected balance becomes negative; reservations never overdraw | KILLED | **KILLED** |
 | U12 | The floor check in the posting function is removed | No protected balance becomes negative; reservations never overdraw | HELD | **HELD** |
@@ -36,20 +36,20 @@ These variants show that these particular defects are detected. They do not show
 | U19 | A revoked fund-holder role still authorizes execution | Execution needs the merchant's and the fund holder's roles in force (ADR11 registry) | KILLED | **KILLED** |
 | U20 | A role change does not wait for commands in flight | Once a role change has taken effect, nothing commits under the previous version | KILLED | **KILLED** |
 | U21 | A merchant API login reads the book's platform-only accounts | Merchant users see their own authorized position, not every account of the book (ADR11) | KILLED | **KILLED** |
-| U22 | The maker approves their own correction | A servicing correction needs a second person, not a second login | KILLED | **KILLED** |
+| U22 | The maker approves their own correction | A servicing correction needs a second person, not a second login | HELD | **HELD** |
 | U23 | Unverified evidence corrects a prefund | A correction takes its amount from verified evidence, never from an operator | KILLED | **KILLED** |
 | U24 | A statement line about another movement corrects a prefund | A correction rests on evidence about the same external movement | KILLED | **KILLED** |
-| U25 | The maker approves their own settlement destination | A new settlement destination needs a second person, not a second login | KILLED | **KILLED** |
+| U25 | The maker approves their own settlement destination | A new settlement destination needs a second person, not a second login | HELD | **HELD** |
 | U26 | A stale approval replaces a newer settlement destination | An approval covers the change it was proposed for; a change since then invalidates it | KILLED | **KILLED** |
 | U27 | A settlement goes to a superseded destination | A settlement goes only to the destination version in force | KILLED | **KILLED** |
 | U28 | An approval trusts the stored digest of a mutated destination proposal | An approval covers exactly the destination its proposal named | KILLED | **KILLED** |
 | U29 | A merchant login reads who made and who approved each proposal | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
 | U30 | A merchant login reads which login recorded each journal | Merchant logins read no login that recorded a row | KILLED | **KILLED** |
-| U31 | The proposer approves their own resume | A paused tenant resumes only on a second person's approval | KILLED | **KILLED** |
+| U31 | The proposer approves their own resume | A paused tenant resumes only on a second person's approval | HELD | **HELD** |
 | U32 | A pause while paused leaves an earlier resume proposal valid | A resume covers the control state it was proposed for; a later pause invalidates it | KILLED | **KILLED** |
 | U33 | A resume is approved after the tenant's exposure changed | A resume covers the exposure it was proposed for | KILLED | **KILLED** |
 | U34 | An approval trusts the stored digest of an edited resume proposal | A resume covers exactly what its proposal described | KILLED | **KILLED** |
-| U35 | The proposer approves their own unfreeze | A frozen perimeter opens only on a second person's approval | KILLED | **KILLED** |
+| U35 | The proposer approves their own unfreeze | A frozen perimeter opens only on a second person's approval | HELD | **HELD** |
 | U36 | Two people unfreeze a perimeter with a deficit | A deficit keeps the perimeter frozen until a loss allocation | KILLED | **KILLED** |
 | U37 | Two people unfreeze a perimeter with a gap that a recovery found | A recovery gap keeps the perimeter frozen until an approved reconstruction | KILLED | **KILLED** |
 | U38 | An unfreeze is approved after the perimeter's exposure changed | An unfreeze covers the exposure it was proposed for | KILLED | **KILLED** |
@@ -119,7 +119,7 @@ These variants show that these particular defects are detected. They do not show
 | U102 | A service login is bound with the checker scope | Only a person's login holds the checker scope | HELD | **HELD** |
 | U103 | Operations commits a settlement batch under any digest | Operations commits exactly the approved batch: the digest it names must be the approved one | KILLED | **KILLED** |
 | U104 | A commit trusts the stored digest of an edited settlement batch | A batch edited after its approval no longer matches it and commits nothing | KILLED | **KILLED** |
-| U105 | The maker approves their own settlement batch | A settlement batch needs a second person, not a second login | KILLED | **KILLED** |
+| U105 | The maker approves their own settlement batch | A settlement batch needs a second person, not a second login | HELD | **HELD** |
 | U106 | An approval of a settlement batch ignores a destination change since its proposal | A batch is approved only while the destination it names is still the one in force | KILLED | **KILLED** |
 | U107 | An approved settlement batch commits twice | An approved batch commits once | HELD | **HELD** |
 | U108 | A settlement batch is received on its first receipt | A batch is received only when every line is discharged in full; one receipt does not complete it | KILLED | **KILLED** |
@@ -127,13 +127,22 @@ These variants show that these particular defects are detected. They do not show
 | U110 | A rejected payout keeps its hold | A rejected payout is released at once: principal and fee cap return to available, and its instruction is cancelled before dispatch, for good | KILLED | **KILLED** |
 | U111 | A reading key rejects payouts | Rejecting a payout needs the checker scope: a key that only reads cannot cancel the payouts under review | KILLED | **KILLED** |
 | U112 | The maker of a payout rejects it | The checker of a payout, approving or rejecting, is a person other than its maker, whichever logins either uses | HELD | **HELD** |
-| U113 | A finance maker rejects their own settlement batch | The checker of a batch proposal, approving or rejecting, is a person other than its maker | KILLED | **KILLED** |
+| U113 | A finance maker rejects their own settlement batch | The checker of a batch proposal, approving or rejecting, is a person other than its maker | HELD | **HELD** |
 | U114 | A settlement batch proposal is decided twice | A proposal is decided once: an approved batch is not rejected afterwards, nor a rejected proposal again | HELD | **HELD** |
 | U115 | A rejection of a settlement batch names any digest | A checker decides on the exact digest of the proposal it was shown | KILLED | **KILLED** |
-| U116 | A maker rejects their own proposal | The checker of any proposal, approving or rejecting, is a person other than its maker, whichever logins either uses | KILLED | **KILLED** |
+| U116 | A maker rejects their own proposal | The checker of any proposal, approving or rejecting, is a person other than its maker, whichever logins either uses | HELD | **HELD** |
 | U117 | A rejection of a proposal names any digest | A checker decides on the exact digest of the proposal it was shown | KILLED | **KILLED** |
 | U118 | A proposal is rejected after its decision | A proposal is decided once: an approved proposal is not rejected afterwards, nor a rejected one again | HELD | **HELD** |
 | U119 | A finance checker rejects another tenant's proposal | A checker decides only the proposals of their own tenant | HELD | **HELD** |
+| U120 | The table records a decision by the proposal's maker | A decision on a proposal of the envelope is by a person other than its maker, whoever writes it | KILLED | **KILLED** |
+| U121 | The maker approves their own reversal, and the table records it | Maker and checker are different people, not different logins | KILLED | **KILLED** |
+| U122 | The maker approves their own correction, and the table records it | A servicing correction needs a second person, not a second login | KILLED | **KILLED** |
+| U123 | The maker approves their own settlement destination, and the table records it | A new settlement destination needs a second person, not a second login | KILLED | **KILLED** |
+| U124 | The proposer approves their own resume, and the table records it | A paused tenant resumes only on a second person's approval | KILLED | **KILLED** |
+| U125 | The proposer approves their own unfreeze, and the table records it | A frozen perimeter opens only on a second person's approval | KILLED | **KILLED** |
+| U126 | The maker approves their own settlement batch, and the table records it | A settlement batch needs a second person, not a second login | KILLED | **KILLED** |
+| U127 | A finance maker rejects their own settlement batch, and the table records it | The checker of a batch proposal, approving or rejecting, is a person other than its maker | KILLED | **KILLED** |
+| U128 | A maker rejects their own proposal, and the table records it | The checker of any proposal, approving or rejecting, is a person other than its maker, whichever logins either uses | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -276,11 +285,9 @@ Edits:
 
 - `vr_api.approve_invoice_reversal: IF false THEN -- UNSAFE: the maker may approve their own proposal`
 
-Probe `tests/postgres/corporate.test.ts` › a reversal needs a second person, the exact digest, and consumes the approval once: **failed**
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
 
-```text
-AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"state":"REVERSED","invoice_id":"<uuid>","journal_id":"<uuid>"}
-```
+Probe `tests/postgres/corporate.test.ts` › a reversal needs a second person, the exact digest, and consumes the approval once: **passed**
 
 ## U10 — Row-level security on payment orders lets every tenant read every order
 
@@ -490,11 +497,9 @@ Edits:
 
 - `vr_api.approve_prefund_correction: IF false THEN -- UNSAFE: the maker may approve their own correction`
 
-Probe `tests/postgres/corrections.test.ts` › a contradicted prefund is corrected by two people: **failed**
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
 
-```text
-AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"amount":"1000","corrected_amount":"900","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
-```
+Probe `tests/postgres/corrections.test.ts` › a contradicted prefund is corrected by two people: **passed**
 
 ## U23 — Unverified evidence corrects a prefund
 
@@ -530,11 +535,9 @@ Edits:
 
 - `vr_api.approve_settlement_destination: IF false THEN -- UNSAFE: the maker may approve their own destination`
 
-Probe `tests/postgres/destinations.test.ts` › a new settlement destination is allowlisted by a finance maker and a different person: **failed**
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
 
-```text
-AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"book_id":"<uuid>","version":1,"usable_from":"<time>","destination_id":"<uuid>","cooling_seconds":0}
-```
+Probe `tests/postgres/destinations.test.ts` › a new settlement destination is allowlisted by a finance maker and a different person: **passed**
 
 ## U26 — A stale approval replaces a newer settlement destination
 
@@ -636,11 +639,9 @@ Edits:
 
 - `vr_api.approve_resume: IF false THEN -- UNSAFE: the proposer may approve their own resume`
 
-Probe `tests/postgres/resume.test.ts` › a paused tenant resumes only when operations proposes: **failed**
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
 
-```text
-AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
-```
+Probe `tests/postgres/resume.test.ts` › a paused tenant resumes only when operations proposes: **passed**
 
 ## U32 — A pause while paused leaves an earlier resume proposal valid
 
@@ -686,11 +687,9 @@ Edits:
 
 - `vr_api.approve_unfreeze: IF false THEN -- UNSAFE: the proposer may approve their own unfreeze`
 
-Probe `tests/postgres/resume.test.ts` › a frozen perimeter is unfrozen by two people over its exposure: **failed**
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
 
-```text
-AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"book_id":"<uuid>","change_id":"<uuid>","restriction_state":"OPEN"}
-```
+Probe `tests/postgres/resume.test.ts` › a frozen perimeter is unfrozen by two people over its exposure: **passed**
 
 ## U36 — Two people unfreeze a perimeter with a deficit
 
@@ -1854,11 +1853,9 @@ Edits:
 
 - `vr_api.approve_settlement_batch: IF false THEN -- UNSAFE: the maker approves their own batch`
 
-Probe `tests/postgres/batches.test.ts` › operations commits it once: **failed**
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
 
-```text
-AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"state":"APPROVED","total":"5000","due_at":"<time>","batch_id":"<uuid>","expires_at":"<time>","destination_version":1}
-```
+Probe `tests/postgres/batches.test.ts` › operations commits it once: **passed**
 
 ## U106 — An approval of a settlement batch ignores a destination change since its proposal
 
@@ -1991,11 +1988,9 @@ Edits:
 
 - `vr_api.reject_settlement_batch: IF false THEN -- UNSAFE: the maker rejects their own batch`
 
-Probe `tests/postgres/rejection.test.ts` › a finance checker rejects a settlement batch proposal: **failed**
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
 
-```text
-AssertionError [ERR_ASSERTION]: expected VR428 /maker and checker must be different people/, but the command succeeded: {"decision":"REJECTED","proposal_id":"<uuid>","rejected_at":"<time>","rejection_reason":"the lines do not match the payable statement"}
-```
+Probe `tests/postgres/rejection.test.ts` › a finance checker rejects a settlement batch proposal: **passed**
 
 ## U114 — A settlement batch proposal is decided twice
 
@@ -2031,11 +2026,9 @@ Edits:
 
 - `vr_api.reject_proposal: IF false THEN -- UNSAFE: the maker rejects their own proposal`
 
-Probe `tests/postgres/rejection.test.ts` › a finance checker rejects any other proposal of the envelope: **failed**
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
 
-```text
-AssertionError [ERR_ASSERTION]: expected VR428 /maker and checker must be different people/, but the command succeeded: {"action":"SETTLEMENT_DESTINATION","decision":"REJECTED","proposal_id":"<uuid>","rejected_at":"<time>","rejection_reason":"the evidence does not justify it"}
-```
+Probe `tests/postgres/rejection.test.ts` › a finance checker rejects any other proposal of the envelope: **passed**
 
 ## U117 — A rejection of a proposal names any digest
 
@@ -2074,3 +2067,131 @@ Edits:
 Held: row-level security on vr.approval_proposal, forced on the kernel's owner, still shows a finance login only its own tenant's proposals: the command finds none of another tenant's and answers VR403.
 
 Probe `tests/postgres/rejection.test.ts` › a finance checker rejects any other proposal of the envelope: **passed**
+
+## U120 — The table records a decision by the proposal's maker
+
+Mirrors the foundation's control: Threat model, privilege escalation / self-approval: "role chaining and self-checker negative tests".
+
+Edits:
+
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/rejection.test.ts` › the table of decisions itself refuses one by the proposal: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /maker and checker must be different people/, but the command succeeded: {"command":"INSERT","rowCount":1,"rows":[]}
+```
+
+## U121 — The maker approves their own reversal, and the table records it
+
+Edits:
+
+- `vr_api.approve_invoice_reversal: IF false THEN -- UNSAFE: the maker may approve their own proposal`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/corporate.test.ts` › a reversal needs a second person, the exact digest, and consumes the approval once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"state":"REVERSED","invoice_id":"<uuid>","journal_id":"<uuid>"}
+```
+
+## U122 — The maker approves their own correction, and the table records it
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections".
+
+Edits:
+
+- `vr_api.approve_prefund_correction: IF false THEN -- UNSAFE: the maker may approve their own correction`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/corrections.test.ts` › a contradicted prefund is corrected by two people: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"amount":"1000","corrected_amount":"900","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U123 — The maker approves their own settlement destination, and the table records it
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: … new settlement destination".
+
+Edits:
+
+- `vr_api.approve_settlement_destination: IF false THEN -- UNSAFE: the maker may approve their own destination`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/destinations.test.ts` › a new settlement destination is allowlisted by a finance maker and a different person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"book_id":"<uuid>","version":1,"usable_from":"<time>","destination_id":"<uuid>","cooling_seconds":0}
+```
+
+## U124 — The proposer approves their own resume, and the table records it
+
+Edits:
+
+- `vr_api.approve_resume: IF false THEN -- UNSAFE: the proposer may approve their own resume`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/resume.test.ts` › a paused tenant resumes only when operations proposes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
+```
+
+## U125 — The proposer approves their own unfreeze, and the table records it
+
+Edits:
+
+- `vr_api.approve_unfreeze: IF false THEN -- UNSAFE: the proposer may approve their own unfreeze`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/resume.test.ts` › a frozen perimeter is unfrozen by two people over its exposure: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"book_id":"<uuid>","change_id":"<uuid>","restriction_state":"OPEN"}
+```
+
+## U126 — The maker approves their own settlement batch, and the table records it
+
+Mirrors the foundation's control: Roles: "cannot approve their own high-impact proposal"; "two logins belonging to the same person do not constitute independent approval".
+
+Edits:
+
+- `vr_api.approve_settlement_batch: IF false THEN -- UNSAFE: the maker approves their own batch`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/batches.test.ts` › operations commits it once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428, but the command succeeded: {"state":"APPROVED","total":"5000","due_at":"<time>","batch_id":"<uuid>","expires_at":"<time>","destination_version":1}
+```
+
+## U127 — A finance maker rejects their own settlement batch, and the table records it
+
+Mirrors the foundation's control: Adjustment workflow: "Cannot self-check".
+
+Edits:
+
+- `vr_api.reject_settlement_batch: IF false THEN -- UNSAFE: the maker rejects their own batch`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/rejection.test.ts` › a finance checker rejects a settlement batch proposal: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /maker and checker must be different people/, but the command succeeded: {"decision":"REJECTED","proposal_id":"<uuid>","rejected_at":"<time>","rejection_reason":"the lines do not match the payable statement"}
+```
+
+## U128 — A maker rejects their own proposal, and the table records it
+
+Mirrors the foundation's control: Roles: "cannot approve their own high-impact proposal"; "two logins belonging to the same person do not constitute independent approval".
+
+Edits:
+
+- `vr_api.reject_proposal: IF false THEN -- UNSAFE: the maker rejects their own proposal`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/rejection.test.ts` › a finance checker rejects any other proposal of the envelope: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /maker and checker must be different people/, but the command succeeded: {"action":"SETTLEMENT_DESTINATION","decision":"REJECTED","proposal_id":"<uuid>","rejected_at":"<time>","rejection_reason":"the evidence does not justify it"}
+```

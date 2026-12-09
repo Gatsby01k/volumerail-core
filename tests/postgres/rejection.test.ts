@@ -1,7 +1,8 @@
 // Checker rejection (0025, 0026): a checker who will not approve says so, with a reason. A payout under review is
 // rejected and released at once; a settlement batch proposal, and since 0026 any other proposal of the approval
 // envelope, is rejected and consumed. Each is decided once, by a person other than its maker, on its exact digest,
-// and nothing rejected is approved afterwards or takes effect.
+// and nothing rejected is approved afterwards or takes effect. Since 0027 the table of decisions itself refuses
+// one by the proposal's maker, whoever writes it.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -480,5 +481,40 @@ describe('checker rejection', () => {
     }
     await assertBookIntegrity(w.book);
     await assertBookIntegrity(pw.book);
+  });
+
+  test('the table of decisions itself refuses one by the proposal\'s maker, whoever writes it: an approval or a '
+     + 'rejection, of a finance or an operations proposal, even a superuser\'s insert; the proposal stays undecided, '
+     + 'and another person decides it', async () => {
+    const w = await limitsWorld();
+    const f = await financeFor(w.tenant);
+    const correction = await proposeCorrection(w, f.makerA);
+    const raise = await proposeRaise(w, { ...LIMITS, payout_velocity_amount: '50000', payout_velocity_count: 20 });
+    const ops = await opsPerson(w);
+    // The row a command would write, written past every command: the superuser passes grants and row security, and
+    // the rule reads the proposal as its writer does (0027).
+    const decide = (p: Proposed, checker: string, decision: 'APPROVED' | 'REJECTED') => admin.query(
+      `INSERT INTO vr.approval_consumption (proposal_id, tenant_id, checker_login, checker_person_id, decision,
+                                            result_journal_id, rejection_reason)
+       VALUES ($1, $2, current_user, $3, $4::text, CASE $4::text WHEN 'APPROVED' THEN gen_random_uuid() END,
+               CASE $4::text WHEN 'REJECTED' THEN 'decided past the commands' END)`,
+      [p.proposal_id, w.tenant, checker, decision]);
+    for (const decision of ['APPROVED', 'REJECTED'] as const) {
+      await rejectsWith(decide(correction, f.personA, decision), 'VR428', /maker and checker must be different people/);
+      await rejectsWith(decide(raise, ops, decision), 'VR428', /maker and checker must be different people/);
+    }
+    const decisions = async () => (await admin.query<{ proposal_id: string; decision: string; checker: string }>(
+      `SELECT proposal_id::text, decision, checker_person_id::text AS checker FROM vr.approval_consumption
+        WHERE proposal_id = ANY ($1::uuid[]) ORDER BY decision`, [[correction.proposal_id, raise.proposal_id]])).rows;
+    assert.deepEqual(await decisions(), []);
+
+    // Undecided: a person other than each maker decides them through the commands, and the rule lets them.
+    await f.checkerB.call('approve_prefund_correction', [correction.proposal_id, correction.payload_digest]);
+    await rejectProposal(f.checkerB, raise);
+    assert.deepEqual(await decisions(), [
+      { proposal_id: correction.proposal_id, decision: 'APPROVED', checker: f.personB },
+      { proposal_id: raise.proposal_id, decision: 'REJECTED', checker: f.personB },
+    ]);
+    await assertBookIntegrity(w.book);
   });
 });

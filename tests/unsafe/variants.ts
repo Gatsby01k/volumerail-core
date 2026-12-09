@@ -124,6 +124,16 @@ const PAYOUT_REJECTED = { file: T.rejection, test: 'a checker rejects a payout u
 const BATCH_REJECTED = { file: T.rejection, test: 'a finance checker rejects a settlement batch proposal' };
 const REJECT_PROPOSAL = 'vr_api.reject_proposal(uuid,text,text)';
 const PROPOSAL_REJECTED = { file: T.rejection, test: 'a finance checker rejects any other proposal of the envelope' };
+const CHECK_INDEPENDENT = 'vr.check_independent_decision()';
+const TABLE_REFUSES = { file: T.rejection, test: 'the table of decisions itself refuses one by the proposal' };
+const TABLE_RULE: FunctionEdit = {
+  kind: 'function', fn: CHECK_INDEPENDENT,
+  find: '  IF NEW.checker_person_id = v_maker THEN',
+  replace: '  IF false THEN -- UNSAFE: the table records a decision by the proposal\'s maker',
+};
+const TABLE_RULE_HOLDS = 'the table of decisions refuses a decision whose checker is the proposal\'s maker '
+                       + '(approval_consumption_independent, 0027), whichever command writes it, and reports it as the '
+                       + 'same refusal (VR428)';
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -196,7 +206,7 @@ const releaseInFlight = (key: string, order: string, reservation: string) => `
      WHERE reservation_id = ${reservation};
     UPDATE vr.payment_order SET state = 'NOT_EXECUTED', updated_at = now() WHERE order_id = ${order};`;
 
-export const VARIANTS: UnsafeVariant[] = [
+const LISTED: UnsafeVariant[] = [
   {
     id: 'U01',
     title: 'A second real debit after execution is answered as a replay',
@@ -326,7 +336,8 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: the maker may approve their own proposal',
     }],
     probes: [{ file: T.corporate, test: 'a reversal needs a second person, the exact digest, and consumes the approval once' }],
-    expect: 'killed',
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
   },
   {
     id: 'U10',
@@ -489,7 +500,8 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: the maker may approve their own correction',
     }],
     probes: [{ file: T.corrections, test: 'a contradicted prefund is corrected by two people' }],
-    expect: 'killed',
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
   },
   {
     id: 'U23',
@@ -527,7 +539,8 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: the maker may approve their own destination',
     }],
     probes: [{ file: T.destinations, test: 'a new settlement destination is allowlisted by a finance maker and a different person' }],
-    expect: 'killed',
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
   },
   {
     id: 'U26',
@@ -604,7 +617,8 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: the proposer may approve their own resume',
     }],
     probes: [RESUME],
-    expect: 'killed',
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
   },
   {
     id: 'U32',
@@ -653,7 +667,8 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: the proposer may approve their own unfreeze',
     }],
     probes: [UNFREEZE],
-    expect: 'killed',
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
   },
   {
     id: 'U36',
@@ -1569,7 +1584,8 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: the maker approves their own batch',
     }],
     probes: [BATCH_ONCE],
-    expect: 'killed',
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
   },
   {
     id: 'U106',
@@ -1686,7 +1702,8 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: the maker rejects their own batch',
     }],
     probes: [BATCH_REJECTED],
-    expect: 'killed',
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
   },
   {
     id: 'U114',
@@ -1729,7 +1746,8 @@ export const VARIANTS: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: the maker rejects their own proposal',
     }],
     probes: [PROPOSAL_REJECTED],
-    expect: 'killed',
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
   },
   {
     id: 'U117',
@@ -1776,4 +1794,32 @@ export const VARIANTS: UnsafeVariant[] = [
     heldBy: 'row-level security on vr.approval_proposal, forced on the kernel\'s owner, still shows a finance login only '
           + 'its own tenant\'s proposals: the command finds none of another tenant\'s and answers VR403',
   },
+  {
+    id: 'U120',
+    title: 'The table records a decision by the proposal\'s maker',
+    property: 'A decision on a proposal of the envelope is by a person other than its maker, whoever writes it',
+    foundation: 'Threat model, privilege escalation / self-approval: "role chaining and self-checker negative tests"',
+    edits: [TABLE_RULE],
+    probes: [TABLE_REFUSES],
+    expect: 'killed',
+  },
 ];
+
+// Since 0027 each variant above that lets a command record a decision by the proposal's maker is held by the table
+// of decisions. The same variant with the table's rule gone as well must be killed: its probes do reach a decision
+// by the maker, and notice when nothing refuses it.
+const LAYERED: ReadonlyArray<readonly [id: string, of: string]> = [
+  ['U121', 'U09'], ['U122', 'U22'], ['U123', 'U25'], ['U124', 'U31'], ['U125', 'U35'], ['U126', 'U105'],
+  ['U127', 'U113'], ['U128', 'U116'],
+];
+
+function layered(id: string, of: string): UnsafeVariant {
+  const v = LISTED.find((x) => x.id === of);
+  if (!v || v.expect !== 'held' || v.heldBy !== TABLE_RULE_HOLDS) throw new Error(`${id}: ${of} is not held by the table`);
+  return {
+    id, title: `${v.title}, and the table records it`, property: v.property, foundation: v.foundation,
+    edits: [...v.edits, TABLE_RULE], probes: v.probes, expect: 'killed',
+  };
+}
+
+export const VARIANTS: UnsafeVariant[] = [...LISTED, ...LAYERED.map(([id, of]) => layered(id, of))];

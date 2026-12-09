@@ -38,6 +38,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0024_settlement_batches.sql` | Settlement batches: a finance maker proposes a batch of lines to the destination in force, a different person approves its digest, and operations commits exactly the approved batch, once. The batch is received only when every line is, and it is recomputed from its lines at the end of every transaction. |
 | `db/migrations/0025_checker_rejection.sql` | Checker rejection: a checker who will not approve rejects with a reason. A rejected payout under review is released at once and never dispatched; a rejected settlement batch proposal is consumed, and no batch results. Each is decided once, by a person other than its maker, on its exact digest. |
 | `db/migrations/0026_proposal_rejection.sql` | Rejecting any proposal: a finance checker rejects, with a reason, a correction, a settlement destination, a resume, an unfreeze or a raise of payout limits. The rejection consumes the proposal, and what it proposed never takes effect. |
+| `db/migrations/0027_decision_independence.sql` | Two people in the table of decisions: `vr.approval_consumption` itself refuses an approval or a rejection whose checker is the proposal's maker, whichever command or writer records it. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when a COMMIT is lost. `money.ts` holds strict minor-unit parsing. |
@@ -137,7 +138,7 @@ npm run db:down
 - A runtime login is an ordinary PostgreSQL role: not superuser, not BYPASSRLS, not the owner.
 - It is a member of exactly one purpose group (`vr_rt_api`, `…_gateway`, `…_evidence`, `…_reconciliation`, `…_operations`, `…_finance`, `…_provisioning`).
 - It is bound to one tenant through `vr.login_binding`, and commands resolve the caller from `session_user`. No GUC or header can change the tenant, so a pooled connection cannot carry another tenant's context.
-- Finance and operations logins carry a person, so two logins of one person are one approver. A merchant API login may carry one too: a person of the merchant, who can check payouts (0016). An API login without a person is a service login.
+- Finance and operations logins carry a person, so two logins of one person are one approver. The tables that record a decision refuse one by its maker's person themselves (0016, 0018, 0027). A merchant API login may carry one too: a person of the merchant, who can check payouts (0016). An API login without a person is a service login.
 - A merchant API login also holds scopes: read, collection, payout and checker, as provisioning named them when it bound the login (0022, 0023). Only a person's login holds checker.
 
 **Privileges.**
@@ -285,6 +286,11 @@ Commands run in READ COMMITTED with explicit locks. A role change takes its part
 - The rejection consumes the proposal as a batch rejection does (0025): its consumption records `REJECTED` with the reason and no result, and the outbox announces `approval.rejected`. What the proposal named never takes effect: no correction or reversal journal, no destination version, no new limits; a book stays frozen and a tenant paused. An approval afterwards is refused as consumed (VR409), and so is a second decision, by the command and by the consumption's primary key.
 - A rejection moves nothing and gives no authority, so an expired proposal can still be rejected, and a rejection needs neither an open tenant, an open book nor the current epoch.
 - A settlement batch proposal keeps its own command, `reject_settlement_batch`; `reject_proposal` refuses one (VR412), so each proposal has one way to be rejected.
+
+**Two people in the table of decisions (0027).** Every decision on a proposal of the approval envelope is recorded in `vr.approval_consumption`, and since 0027 that table itself refuses one whose checker is the proposal's maker.
+- Nine commands record such a decision: the seven approvals, `reject_settlement_batch` and `reject_proposal`. Each compares the persons and refuses VR428 as before. The table now does too, whichever command or writer inserts the row, so a command that lost its comparison, or a later one written without it, still cannot record a decision by the maker.
+- The rule is a constraint trigger, `approval_consumption_independent`. It compares persons, so no login of the maker passes, and refuses with the commands' own VR428. It reads the proposal as the role that writes, as the batch check of 0024 does, so a superuser's insert is refused as well.
+- A payout's review (0016) and a change of payout limits (0018) already hold the rule in their own tables.
 
 **Payout limit changes (0018).** Raising a book's payout limits takes two people; lowering them takes one, at once. This is the foundation's mandatory independent approval for a "risk-limit increase".
 - A book's payout limits are its two review thresholds (0016), its two velocity caps and their window (0017), and its two caps per beneficiary (0021). A change names all seven. It raises a limit if it raises a threshold or a cap or shortens the window; a change that raises none lowers the limits.

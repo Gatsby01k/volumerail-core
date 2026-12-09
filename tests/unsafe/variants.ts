@@ -83,6 +83,7 @@ const T = {
   checker: 'tests/postgres/checker.test.ts',
   batches: 'tests/postgres/batches.test.ts',
   rejection: 'tests/postgres/rejection.test.ts',
+  withdrawal: 'tests/postgres/withdrawal.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -134,6 +135,12 @@ const TABLE_RULE: FunctionEdit = {
 const TABLE_RULE_HOLDS = 'the table of decisions refuses a decision whose checker is the proposal\'s maker '
                        + '(approval_consumption_independent, 0027), whichever command writes it, and reports it as the '
                        + 'same refusal (VR428)';
+const WITHDRAW = 'vr.withdraw_proposal(text,uuid,text,text)';
+const WITHDRAWN = { file: T.withdrawal, test: 'a maker withdraws their own proposal with a reason and its exact digest' };
+const NO_AUTHORITY = { file: T.withdrawal, test: 'a withdrawal gives no authority' };
+const NO_DEADLOCK = { file: T.withdrawal, test: 'a rejection or a withdrawal of a resume and its approval at the same time' };
+const RESUME_RACE = 'Decisions on one proposal at the same time wait for each other: none is aborted as a deadlock, and the '
+                  + 'second finds the proposal decided';
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -1803,6 +1810,107 @@ const LISTED: UnsafeVariant[] = [
     probes: [TABLE_REFUSES],
     expect: 'killed',
   },
+  {
+    id: 'U129',
+    title: 'A person other than the maker withdraws a proposal',
+    property: 'Only its maker withdraws a proposal; anyone else who will not see it approved rejects it as a checker',
+    foundation: 'Domain model, approval record: "Maker/checker identities, canonical action digest, expiry, references, '
+              + 'reason and irreversible audit sequence"',
+    edits: [{
+      kind: 'function', fn: WITHDRAW,
+      find: '  IF c.person_id IS DISTINCT FROM p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: anyone withdraws the maker\'s proposal',
+    }],
+    probes: [WITHDRAWN, NO_AUTHORITY],
+    expect: 'held',
+    heldBy: 'the table of decisions takes a withdrawal only from the proposal\'s maker: a foreign key from the '
+          + 'withdrawer to the proposal\'s own maker (approval_consumption_withdrawn_by_maker, 0028), whichever command '
+          + 'writes it, which the command reports as the same refusal (VR403)',
+  },
+  {
+    id: 'U130',
+    title: 'A withdrawal names any digest',
+    property: 'A maker withdraws the exact proposal they name, by its digest',
+    foundation: 'Domain model, approval record: "Maker/checker identities, canonical action digest, expiry, references, '
+              + 'reason and irreversible audit sequence"',
+    edits: [{
+      kind: 'function', fn: WITHDRAW,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: a withdrawal names any digest',
+    }],
+    probes: [WITHDRAWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U131',
+    title: 'A decided proposal is withdrawn',
+    property: 'A proposal is decided once: an approved or rejected proposal is not withdrawn afterwards, nor a withdrawn '
+            + 'one again',
+    foundation: 'Approval envelope: "single-use consume event"',
+    edits: [{
+      kind: 'function', fn: WITHDRAW,
+      find: '  IF EXISTS (SELECT 1 FROM vr.approval_consumption x WHERE x.proposal_id = p_proposal_id) THEN',
+      replace: '  IF false THEN -- UNSAFE: a decided proposal is withdrawn',
+    }],
+    probes: [WITHDRAWN, NO_AUTHORITY],
+    expect: 'held',
+    heldBy: 'the primary key of approval_consumption, one decision per proposal, refuses the second decision, and the '
+          + 'command reports it as the same refusal (VR409)',
+  },
+  {
+    id: 'U132',
+    title: 'A maker withdraws through a login of another tenant',
+    property: 'A proposal is withdrawn only through a login of its own tenant, even by its maker',
+    foundation: 'Core entities: "each authenticated runtime login is bound privately to one tenant and purpose '
+              + '(API/egress/evidence/reconciliation)"',
+    edits: [{
+      kind: 'function', fn: WITHDRAW,
+      find: '  SELECT * INTO p FROM vr.approval_proposal WHERE proposal_id = p_proposal_id AND tenant_id = c.tenant_id;',
+      replace: '  SELECT * INTO p FROM vr.approval_proposal WHERE proposal_id = p_proposal_id; -- UNSAFE: any tenant',
+    }],
+    probes: [WITHDRAWN],
+    expect: 'held',
+    heldBy: 'row-level security on vr.approval_proposal, forced on the kernel\'s owner, still shows a login only its own '
+          + 'tenant\'s proposals: the command finds none of another tenant\'s and answers VR403',
+  },
+  {
+    id: 'U133',
+    title: 'A maker withdraws through a login of a purpose that did not propose it',
+    property: 'A proposal is withdrawn through the purpose whose command proposes its action',
+    foundation: 'Threat model, privilege escalation / self-approval: "Least privilege, scoped RBAC, grants review, '
+              + 'separate migration role, external checker"',
+    edits: [{
+      kind: 'function', fn: WITHDRAW,
+      find: '  IF v_purpose <> c.purpose THEN',
+      replace: '  IF false THEN -- UNSAFE: any purpose withdraws',
+    }],
+    probes: [WITHDRAWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U134',
+    title: 'A withdrawal locks the proposal before the tenant',
+    property: RESUME_RACE,
+    edits: [{
+      kind: 'function', fn: WITHDRAW,
+      find: '  PERFORM 1 FROM vr.tenant WHERE tenant_id = c.tenant_id FOR KEY SHARE;',
+      replace: '  -- UNSAFE: the proposal is locked before the tenant',
+    }],
+    probes: [NO_DEADLOCK],
+    expect: 'killed',
+  },
+  {
+    id: 'U135',
+    title: 'A rejection locks the proposal before the tenant, as before 0028',
+    property: RESUME_RACE,
+    edits: [{
+      kind: 'function', fn: REJECT_PROPOSAL,
+      find: '  PERFORM 1 FROM vr.tenant WHERE tenant_id = c.tenant_id FOR KEY SHARE;',
+      replace: '  -- UNSAFE: the proposal is locked before the tenant',
+    }],
+    probes: [NO_DEADLOCK],
+    expect: 'killed',
+  },
 ];
 
 // Since 0027 each variant above that lets a command record a decision by the proposal's maker is held by the table
@@ -1822,4 +1930,7 @@ function layered(id: string, of: string): UnsafeVariant {
   };
 }
 
-export const VARIANTS: UnsafeVariant[] = [...LISTED, ...LAYERED.map(([id, of]) => layered(id, of))];
+// In the order of their numbers: the layered variants come between those listed before and after 0028.
+const number = (v: UnsafeVariant) => Number(v.id.slice(1));
+export const VARIANTS: UnsafeVariant[] = [...LISTED, ...LAYERED.map(([id, of]) => layered(id, of))]
+  .sort((a, b) => number(a) - number(b));

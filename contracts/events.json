@@ -18,6 +18,7 @@
     "freeze.applied": { "resource": "book", "schema_version": 1 },
     "funding.recorded": { "resource": "book", "schema_version": 1 },
     "incident.contradictory_result": { "resource": "payment_order", "schema_version": 1 },
+    "incident.recovery_debit": { "resource": "book", "schema_version": 1 },
     "incident.recovery_receipt": { "resource": "book", "schema_version": 1 },
     "invoice.issued": { "resource": "service_invoice", "schema_version": 1 },
     "invoice.paid": { "resource": "service_invoice", "schema_version": 1 },

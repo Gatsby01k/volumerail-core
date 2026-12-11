@@ -88,11 +88,14 @@ const T = {
   epochs: 'tests/postgres/epochs.test.ts',
   settlementReceipts: 'tests/postgres/settlement-receipts.test.ts',
   accessEvents: 'tests/postgres/access-events.test.ts',
+  orderReconstruction: 'tests/postgres/order-reconstruction.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
 const RESTORE: Probe = { file: T.recovery, test: 'receipts rebuild surviving orders under their original identities' };
 const RECONSTRUCT = 'vr_api.reconstruct_dispatch(text,uuid,uuid,uuid,uuid,text,text,bigint)';
+// Since 0035 the dispatch that a receipt shows is recorded by one function, for a surviving order and a reconstructed one.
+const REBUILD_DISPATCH = 'vr.rebuild_dispatch(uuid,uuid,text,jsonb)';
 const GATE = 'vr.require_execution_open(vr.tenant,vr.book)';
 const CORRECTION_EVIDENCE = { file: T.corrections, test: 'a correction rests on a verified statement line about the same movement' };
 const APPROVE_DESTINATION = 'vr_api.approve_settlement_destination(uuid,text)';
@@ -199,6 +202,27 @@ const CHANGE_ALERTS = 'Threat model, merchant account takeover: "change alerts"'
 const ROLE_TOLD = { file: T.accessEvents, test: 'a change of a party role is told once to each tenant it concerns' };
 const LOGIN_TOLD = { file: T.accessEvents, test: 'an api login bound to a tenant and each narrowing of its scopes is told' };
 const CREATION_RACE = { file: T.accessEvents, test: 'a tenant or a perimeter in creation and a role change at the same time' };
+const PROPOSE_RECONSTRUCTION = 'vr_api.propose_order_reconstruction(uuid,text,text,text,text,text,text,text,text,integer)';
+const APPROVE_RECONSTRUCTION = 'vr_api.approve_order_reconstruction(uuid,text)';
+const RECONSTRUCTION_DIGEST = 'vr.reconstruction_digest(vr.approval_proposal)';
+const AWAIT_RECONSTRUCTION = 'vr.await_reconstruction(vr.book,vr.observation)';
+const RECOGNIZE_EXECUTION = 'vr_api.recognize_execution(uuid)';
+const RECOGNIZE_FEE = 'vr_api.recognize_fee(uuid)';
+const ORDER_REBUILT = { file: T.orderReconstruction, test: 'payouts and a refund accepted after the backup come back' };
+const FACTS = { file: T.orderReconstruction, test: 'only facts that give the receipt\'s digest are taken' };
+const ENVELOPE = { file: T.orderReconstruction, test: 'one person proposes and another approves, once' };
+const RESTED_ON = { file: T.orderReconstruction, test: 'what the order rested on must be in the ledger again' };
+const WAITS = { file: T.orderReconstruction, test: 'a debit waits while its order may come back' };
+const EXACT = { file: T.orderReconstruction, test: 'the perimeter is unfrozen when the ledger holds exactly what each receipt' };
+const BOOKED = { file: T.orderReconstruction, test: 'a debit that was booked as an unexplained one before the recovery' };
+const RECONSTRUCTION_RACE = { file: T.orderReconstruction, test: 'evidence and an approval at the same time cannot miss each other' };
+const MISSING_FACTS = 'Recovery targets: "recovery may require reconstructing missing facts from provider statements, '
+                    + 'merchant records and immutable dispatch receipts"';
+const ADJUSTMENT = 'Adjustment workflow: "No freeform balance overwrite; two distinct actors; digest/expiry/single use"';
+const FAIL_CLOSED = 'Validation strategy: "Missing order/config, lost receipt history, key loss and cloud restore remain '
+                  + 'fail-closed pending approved reconstruction and full drill"';
+const ONE_DECISION = 'the primary key of approval_consumption, one decision per proposal, refuses the second decision, and '
+                   + 'the command reports it as the same refusal (VR409)';
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -488,11 +512,11 @@ const LISTED: UnsafeVariant[] = [
     property: 'Reconstruction preserves the original identity and recognition key',
     foundation: 'RB05: "Reconstruct missing identities and journals with original recognition keys"',
     edits: [{
-      kind: 'function', fn: RECONSTRUCT,
+      kind: 'function', fn: REBUILD_DISPATCH,
       find: "'J06', 'dispatch:' || v_ins.instruction_id,",
       replace: "'J06', 'reconstructed:' || gen_random_uuid(), -- UNSAFE: a new identity for the lost dispatch",
     }],
-    probes: [RESTORE],
+    probes: [RESTORE, ORDER_REBUILT],
     expect: 'killed',
   },
   {
@@ -756,7 +780,8 @@ const LISTED: UnsafeVariant[] = [
       find: '  IF v_gap IS NOT NULL THEN',
       replace: '  IF false THEN -- UNSAFE: an approval lifts a freeze over a recovery gap',
     }],
-    probes: [RESTORE],
+    // Since 0035 a missing order has an approved reconstruction: what is left of a gap is a contradiction or a settlement.
+    probes: [SETTLEMENT_REBUILT, EXACT],
     expect: 'killed',
   },
   {
@@ -2817,6 +2842,387 @@ const LISTED: UnsafeVariant[] = [
     probes: [CREATION_RACE],
     expect: 'killed',
   },
+  {
+    id: 'U209',
+    title: 'The facts of a reconstruction are not checked against the receipt',
+    property: 'An order comes back only as it was sent: the facts from the merchant\'s records give the payload digest that '
+            + 'the immutable receipt names',
+    foundation: MISSING_FACTS,
+    edits: [{
+      kind: 'function', fn: PROPOSE_RECONSTRUCTION,
+      find: '  IF vr.digest(vr.instruction_payload(r.instruction_id,',
+      replace: '  -- UNSAFE: the facts are not checked against the receipt\n'
+             + '  IF false AND vr.digest(vr.instruction_payload(r.instruction_id,',
+    }],
+    probes: [FACTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U210',
+    title: 'The approval does not compare the rebuilt instruction with the receipt',
+    property: 'An order comes back only as it was sent',
+    foundation: MISSING_FACTS,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  IF (SELECT i.payload_digest FROM vr.execution_instruction i WHERE i.instruction_id = r.instruction_id) <> r.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: the rebuilt instruction is not compared with the receipt',
+    }],
+    probes: [FACTS, ENVELOPE, ORDER_REBUILT],
+    expect: 'held',
+    heldBy: 'propose_order_reconstruction takes only facts that give the receipt\'s payload digest, and the proposal\'s '
+          + 'digest covers each of them: the approval rebuilds the instruction from exactly those facts',
+  },
+  {
+    id: 'U211',
+    title: 'The maker approves their own reconstruction',
+    property: 'An order comes back on two people\'s approval, not on two logins of one person',
+    foundation: ADJUSTMENT,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker may approve their own reconstruction',
+    }],
+    probes: [ENVELOPE],
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
+  },
+  {
+    id: 'U213',
+    title: 'A reconstruction proposed under an older authority epoch is approved',
+    property: 'A proposal acts only under the epoch it was made under',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  PERFORM vr.require_proposal_epoch(p, v_epoch);',
+      replace: '  -- UNSAFE: a proposal of an older epoch is approved',
+    }],
+    probes: [ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U214',
+    title: 'The approval of a reconstruction reads the authority epoch without holding it',
+    property: 'An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an '
+            + 'epoch that is over',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  v_epoch := vr.lock_epoch();',
+      replace: '  SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held',
+    }],
+    probes: [RECONSTRUCTION_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U215',
+    title: 'The digest of a reconstruction leaves out its epoch',
+    property: 'The checker approves a proposal with the epoch it was made under: an older one given the current epoch no '
+            + 'longer digests',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCTION_DIGEST,
+      find: "    'authorization_epoch', p.authorization_epoch::text,",
+      replace: '    -- UNSAFE: the digest leaves out the epoch',
+    }],
+    probes: [ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U216',
+    title: 'An expired reconstruction is approved',
+    property: 'An approval acts only before its expiry',
+    foundation: ADJUSTMENT,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  IF now() >= p.expires_at THEN',
+      replace: '  IF false THEN -- UNSAFE: an expired proposal is approved',
+    }],
+    probes: [ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U217',
+    title: 'A reconstruction is approved under any digest',
+    property: 'The checker approves the exact proposal, by its digest',
+    foundation: ADJUSTMENT,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest OR vr.reconstruction_digest(p) <> p.payload_digest THEN',
+      replace: '  IF vr.reconstruction_digest(p) <> p.payload_digest THEN -- UNSAFE: the checker\'s digest is not compared',
+    }],
+    probes: [ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U218',
+    title: 'A reconstruction edited in the store is approved',
+    property: 'What is approved is what was proposed: a fact changed afterwards no longer digests',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest OR vr.reconstruction_digest(p) <> p.payload_digest THEN',
+      replace: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN -- UNSAFE: the stored proposal is not digested again',
+    }],
+    probes: [ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U219',
+    title: 'The digest of a reconstruction leaves out the merchant\'s reference',
+    property: 'The one fact that the receipt does not cover is approved as the checker saw it',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCTION_DIGEST,
+      find: "    'receipt_id', p.recovery_receipt_id, 'direction', p.order_direction, 'merchant_ref', p.order_merchant_ref,",
+      replace: "    'receipt_id', p.recovery_receipt_id, 'direction', p.order_direction, -- UNSAFE: not the merchant's reference",
+    }],
+    probes: [ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U220',
+    title: 'A decided reconstruction is approved',
+    property: 'A proposal is decided once: a withdrawn, rejected or approved reconstruction is not approved afterwards',
+    foundation: 'Approval envelope: "single-use consume event"',
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  IF EXISTS (SELECT 1 FROM vr.approval_consumption a WHERE a.proposal_id = p_proposal_id) THEN',
+      replace: '  IF false THEN -- UNSAFE: a decided proposal is approved',
+    }],
+    probes: [ENVELOPE],
+    expect: 'held',
+    heldBy: ONE_DECISION,
+  },
+  {
+    id: 'U221',
+    title: 'A reconstruction is approved over an order that the ledger holds again',
+    property: 'An order comes back once',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  PERFORM vr.require_missing_order(r);',
+      replace: '  -- UNSAFE: the order is not looked for again',
+    }],
+    probes: [ENVELOPE, EXACT],
+    expect: 'held',
+    heldBy: 'the ledger\'s own keys, one order and one instruction per id and one instruction per provider execution id in a '
+          + 'perimeter, refuse a second one, and the command reports it as a conflict (VR409)',
+  },
+  {
+    id: 'U222',
+    title: 'A debit of an unknown execution is booked while its order may come back',
+    property: 'A debit that comes before its reconstructed order is counted once, as the order\'s execution',
+    foundation: 'RB05: "Reconcile every affected funding/obligation position"',
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_EXECUTION,
+      find: '    v_waiting := vr.await_reconstruction(v_book, o);',
+      replace: '    v_waiting := NULL; -- UNSAFE: the debit does not wait for its order',
+    }],
+    probes: [WAITS, RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U223',
+    title: 'A fee of an unknown execution is booked while its order may come back',
+    property: 'A fee that comes before its reconstructed order is counted once, as the order\'s fee',
+    foundation: 'RB05: "Reconcile every affected funding/obligation position"',
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_FEE,
+      find: '    v_waiting := vr.await_reconstruction(v_book, o);',
+      replace: '    v_waiting := NULL; -- UNSAFE: the fee does not wait for its order',
+    }],
+    probes: [WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U224',
+    title: 'A waiting debit leaves the perimeter open',
+    property: 'Money that left and is not in the ledger keeps its perimeter frozen',
+    foundation: FAIL_CLOSED,
+    edits: [{
+      kind: 'function', fn: AWAIT_RECONSTRUCTION,
+      find: "  PERFORM vr.freeze_book(p_book.book_id, 'RECOVERY_PENDING_DEBIT');",
+      replace: '  -- UNSAFE: a waiting debit does not freeze the perimeter',
+    }],
+    probes: [WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U225',
+    title: 'A debit waits for its order only while the receipt inventory is open',
+    property: 'A debit of an order that a receipt shows missing waits for it also after the inventory',
+    foundation: 'RB05: "Reconcile every affected funding/obligation position"',
+    edits: [{
+      kind: 'function', fn: AWAIT_RECONSTRUCTION,
+      find: "                        AND r.provider_execution_id = o.provider_execution_id AND r.outcome = 'MISSING_IDENTITY') THEN",
+      replace: '                        AND false) THEN -- UNSAFE: a receipt of the missing order is not looked for',
+    }],
+    probes: [WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U226',
+    title: 'A debit that no receipt explains waits for an order',
+    property: 'After the inventory a debit that no receipt explains is in the ledger as an unexplained one, and does not wait '
+            + 'for ever',
+    edits: [{
+      kind: 'function', fn: AWAIT_RECONSTRUCTION,
+      find: '  IF NOT EXISTS (SELECT 1 FROM vr.recovery WHERE completed_at IS NULL)',
+      replace: '  IF false AND NOT EXISTS (SELECT 1 FROM vr.recovery WHERE completed_at IS NULL) -- UNSAFE: every unknown debit waits',
+    }],
+    probes: [WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U227',
+    title: 'Two people unfreeze a perimeter while an order is missing',
+    property: 'A missing order keeps its perimeter frozen until two people in finance reconstruct it',
+    foundation: FAIL_CLOSED,
+    edits: [{
+      kind: 'function', fn: UNFREEZABLE,
+      find: '  IF v_missing IS NOT NULL THEN',
+      replace: '  IF false THEN -- UNSAFE: an approval lifts a freeze over a missing order',
+    }],
+    probes: [WAITS, BOOKED, RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U228',
+    title: 'Two people unfreeze a perimeter while a debit waits for its order',
+    property: 'Money that left and is not in the ledger keeps its perimeter frozen',
+    foundation: FAIL_CLOSED,
+    edits: [{
+      kind: 'function', fn: UNFREEZABLE,
+      find: '  IF v_waiting IS NOT NULL THEN',
+      replace: '  IF false THEN -- UNSAFE: an approval lifts a freeze over a waiting debit',
+    }],
+    probes: [WAITS, RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U229',
+    title: 'A receipt is answered by any order under its identities',
+    property: 'A receipt that contradicts the order reconstructed from another one keeps the perimeter frozen',
+    foundation: FAIL_CLOSED,
+    edits: [{
+      kind: 'function', fn: 'vr.receipt_order_held(vr.recovery_receipt)',
+      find: '  SELECT bool_or(i.instruction_id = r.instruction_id AND i.order_id = r.order_id AND i.perimeter_id = r.perimeter_id',
+      replace: '  SELECT bool_or(true) -- UNSAFE: any order under the receipt\'s identities answers it\n'
+             + '    OR bool_or(i.instruction_id = r.instruction_id AND i.order_id = r.order_id AND i.perimeter_id = r.perimeter_id',
+    }],
+    probes: [EXACT],
+    expect: 'killed',
+  },
+  {
+    id: 'U230',
+    title: 'An order is reconstructed over a debit already booked as an unexplained one',
+    property: 'A debit is counted once: its order does not come back beside the exception that already holds it',
+    foundation: 'RB05: "Reconcile every affected funding/obligation position"',
+    edits: [{
+      kind: 'function', fn: 'vr.require_missing_order(vr.recovery_receipt)',
+      find: '  IF EXISTS (SELECT 1 FROM vr.external_movement m JOIN vr.observation o ON o.observation_id = m.first_observation_id',
+      replace: '  -- UNSAFE: a debit booked as an exception is counted again by its order\n'
+             + '  IF false AND EXISTS (SELECT 1 FROM vr.external_movement m JOIN vr.observation o ON o.observation_id = m.first_observation_id',
+    }],
+    probes: [BOOKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U231',
+    title: 'A reconstructed refund does not use its original payment\'s remainder',
+    property: 'A refund that comes back is counted against its original payment, as it was when it was accepted',
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '    UPDATE vr.collection SET refund_allocated = refund_allocated + p.amount, updated_at = now()\n'
+          + '     WHERE collection_id = v_col.collection_id;',
+      replace: '    -- UNSAFE: the refund\'s remainder is not used',
+    }],
+    probes: [ORDER_REBUILT, RESTED_ON],
+    expect: 'killed',
+  },
+  {
+    id: 'U232',
+    title: 'A refund is reconstructed over an original payment that is not released',
+    property: 'What the order rested on is in the ledger again before the order comes back',
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: "    IF v_col.state <> 'AVAILABLE' THEN",
+      replace: '    IF false THEN -- UNSAFE: the original payment need not be released',
+    }],
+    probes: [RESTED_ON],
+    expect: 'killed',
+  },
+  {
+    id: 'U233',
+    title: 'A reconstructed order gets a new id',
+    property: 'Reconstruction preserves the original identity and recognition key',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '    v_order := vr.record_order(c.tenant_id, v_book, r.order_id, r.instruction_id,',
+      replace: '    v_order := vr.record_order(c.tenant_id, v_book, gen_random_uuid(), r.instruction_id, -- UNSAFE: a new order id\n'
+             + '                              ',
+    }],
+    probes: [ORDER_REBUILT, RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U234',
+    title: 'Execution evidence is not looked up again under the lock of its book',
+    property: 'Evidence and an approval at the same time cannot miss each other: evidence that waited for the approval is the '
+            + 'order\'s',
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_EXECUTION,
+      find: '    v_book := vr.lock_book_for_perimeter(c.tenant_id, o.perimeter_id, o.asset_id);\n'
+          + '    v_instruction := vr.instruction_named(c.tenant_id, o);',
+      replace: '    v_book := vr.lock_book_for_perimeter(c.tenant_id, o.perimeter_id, o.asset_id); -- UNSAFE: not looked up again',
+    }],
+    probes: [RECONSTRUCTION_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U235',
+    title: 'Fee evidence is not looked up again under the lock of its book',
+    property: 'Evidence and an approval at the same time cannot miss each other: a fee that waited for the approval is the '
+            + 'order\'s',
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_FEE,
+      find: '    v_book := vr.lock_book_for_perimeter(c.tenant_id, o.perimeter_id, o.asset_id);\n'
+          + '    v_instruction := vr.instruction_named(c.tenant_id, o);',
+      replace: '    v_book := vr.lock_book_for_perimeter(c.tenant_id, o.perimeter_id, o.asset_id); -- UNSAFE: not looked up again',
+    }],
+    probes: [RECONSTRUCTION_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U236',
+    title: 'A clash with another order\'s id or reference reaches the checker as the database\'s error',
+    property: 'An id that is another tenant\'s, or a reference that another book took meanwhile, is refused as a conflict, '
+            + 'without the database\'s detail of whose key it is',
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  EXCEPTION WHEN unique_violation THEN\n'
+          + '    -- Another book\'s order took the reference just now',
+      replace: "  EXCEPTION WHEN sqlstate 'VR999' THEN -- UNSAFE: the database's own error reaches the caller\n"
+             + '    -- Another book\'s order took the reference just now',
+    }],
+    probes: [RESTED_ON, RECONSTRUCTION_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U237',
+    title: 'Any instruction is taken for a reconstruction, and names no roles',
+    property: 'An instruction names the role versions it was accepted under; only the one that a receipt showed missing '
+            + 'names none',
+    foundation: 'ADR11: "No provider country list or source-code connector grants merchant eligibility"',
+    edits: [{
+      kind: 'function', fn: 'vr.bind_instruction_roles()',
+      find: '  IF EXISTS (SELECT 1 FROM vr.recovery_receipt r',
+      replace: '  IF true OR EXISTS (SELECT 1 FROM vr.recovery_receipt r -- UNSAFE: every instruction is taken for a reconstruction',
+    }],
+    probes: [{ file: T.registry, test: 'an instruction records the role versions it was accepted under' }],
+    expect: 'killed',
+  },
 ];
 
 // Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).
@@ -2881,7 +3287,7 @@ function fenced(first: number, what: string, approve: string, digest: string): U
 // by the maker, and notice when nothing refuses it.
 const LAYERED: ReadonlyArray<readonly [id: string, of: string]> = [
   ['U121', 'U09'], ['U122', 'U22'], ['U123', 'U25'], ['U124', 'U31'], ['U125', 'U35'], ['U126', 'U105'],
-  ['U127', 'U113'], ['U128', 'U116'],
+  ['U127', 'U113'], ['U128', 'U116'], ['U212', 'U211'],
 ];
 
 function layered(id: string, of: string): UnsafeVariant {

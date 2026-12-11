@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0034).
+// rows written before them (0030 to 0035).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -11,10 +11,12 @@ import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { COMMANDS } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, approveBatch, approveDestination, approveResume, assertBookIntegrity, commitBatch, conn, databaseAt,
-  dispatchReceipt, financeFor, IDENTITY_COLUMNS_SQL, limitsWorld, merchantWorld, nonZero, notificationChannel, payout,
+  admin, adminFor, approveBatch, approveDestination, approveReconstruction, approveResume, assertBookIntegrity,
+  commitBatch, conn, copyDatabase, databaseAt, dispatch, dispatchReceipt, dropDatabase, executed, financeFor,
+  IDENTITY_COLUMNS_SQL, limitsWorld, merchantWorld, nonZero, notificationChannel, orderFacts, orderStates, payout,
   PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeCorrection, proposeDestination, proposeLimits,
-  proposeResume, proposeReversal, provisioner, rejectsWith, row, SERVICE_SCOPES, state, uid, uuid,
+  proposeReconstruction, proposeResume, proposeReversal, provisioner, rejectsWith, row, SERVICE_SCOPES, state, uid, uuid,
+  worldIn,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -180,12 +182,50 @@ describe('migrations', () => {
     const roles = async () => (await adminFor(db).query<{ version: number; recorded_by: string | null }>(
       'SELECT version, recorded_by FROM vr.party_role WHERE party_id = $1 ORDER BY version', [w.processorParty])).rows;
 
-    assert.deepEqual((await migrate({ ...migrator, database: db })).applied, ['0034_access_events']);
+    assert.equal((await migrate({ ...migrator, database: db })).applied[0], '0034_access_events');
     const channel = await notificationChannel(w.tenant, 'security', ['party_role.revoked'], { database: db });
     await prov.call('prov_revoke_party_role', [w.processorParty, 'FUND_HOLDER', w.asset, 'the licence was suspended']);
     assert.deepEqual(await roles(), [{ version: 1, recorded_by: null }, { version: 2, recorded_by: prov.login }]);
     assert.deepEqual((await w.recon.call<{ channel_id: string }[]>('claim_notifications', [10, 60])).map((c) => c.channel_id),
       [channel.channel_id]);
+  });
+
+  test('0035 applies over receipts presented before it: an order that one found missing is reconstructed from it, and one '
+     + 'whose debit was booked as an unexplained one before it is not', async () => {
+    const primary = await databaseAt('vr_upgrade', '0034');
+    const w = await merchantWorld({ database: primary });
+    await prefund(w, '1000');
+    const backup = await copyDatabase('vr_backup', primary);
+    // After the backup the primary sends two payouts under the kernel of 0034, and is lost.
+    const lost = [await payout(w, { amount: '100', feeCap: '2' }), await payout(w, { amount: '200' })];
+    const kept = [];
+    for (const o of lost) {
+      kept.push({ receipt: await dispatchReceipt(adminFor(primary), o.instruction_id),
+                  facts: await orderFacts(adminFor(primary), o.order_id) });
+      await dispatch(w, o.instruction_id, 'UNKNOWN');
+    }
+    await dropDatabase(primary);
+    // The backup is restored under 0034: both receipts are presented, and the second payout's debit is booked.
+    const db = adminFor(backup);
+    const r = await worldIn(w, backup);
+    const prov = await provisioner(backup);
+    await prov.call('prov_begin_recovery', ['restore drill']);
+    const found = [];
+    for (const { receipt } of kept) found.push(await r.recon.call<{ outcome: string; receipt_id: string }>('reconstruct_dispatch', receipt));
+    assert.deepEqual(found.map((x) => x.outcome), ['MISSING_IDENTITY', 'MISSING_IDENTITY']);
+    assert.equal((await executed(r, lost[1]!.provider_execution_id, '200')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
+
+    assert.equal((await migrate({ ...migrator, database: backup })).applied[0], '0035_order_reconstruction');
+    const f = await financeFor(w.tenant, backup);
+    // The payload that the kernel of 0034 sent is the one that 0035 builds from the same facts.
+    await approveReconstruction(f.checkerB, await proposeReconstruction(f.makerA, found[0]!.receipt_id, kept[0]!.facts));
+    assert.deepEqual(await orderStates(db, lost[0]!.order_id), { order: 'UNKNOWN', instruction: 'UNKNOWN', principal: 'IN_FLIGHT' });
+    await rejectsWith(proposeReconstruction(f.makerA, found[1]!.receipt_id, kept[1]!.facts), 'VR412',
+      /already booked as an unexplained one; its reconstruction would count it twice/);
+    // The first is in flight, and the second's debit is held as an exception while the merchant's claim survives.
+    assert.deepEqual(await nonZero(w.book, db),
+      { P100: 698n, P120: 2n, P130: 100n, M200: 898n, M220: 2n, M230: 100n, X900: 200n });
+    await assertBookIntegrity(w.book, db);
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

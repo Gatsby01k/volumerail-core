@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 179 killed, 29 held, 208 in total.**
+**Result: every variant behaved as expected — 204 killed, 33 held, 237 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -223,6 +223,35 @@ These variants show that these particular defects are detected. They do not show
 | U206 | The event of a binding names the api login | The merchant and the service logins read the events, so a login appears in them by an id that only provisioning can resolve | KILLED | **KILLED** |
 | U207 | A perimeter is created without holding its fund holder | A change of the fund holder's role tells every tenant with money there, also one whose perimeter was in creation when the role changed | KILLED | **KILLED** |
 | U208 | A tenant is created without holding its merchant | A change of the merchant's role tells every tenant of the merchant, also one that was in creation when the role changed | KILLED | **KILLED** |
+| U209 | The facts of a reconstruction are not checked against the receipt | An order comes back only as it was sent: the facts from the merchant's records give the payload digest that the immutable receipt names | KILLED | **KILLED** |
+| U210 | The approval does not compare the rebuilt instruction with the receipt | An order comes back only as it was sent | HELD | **HELD** |
+| U211 | The maker approves their own reconstruction | An order comes back on two people's approval, not on two logins of one person | HELD | **HELD** |
+| U212 | The maker approves their own reconstruction, and the table records it | An order comes back on two people's approval, not on two logins of one person | KILLED | **KILLED** |
+| U213 | A reconstruction proposed under an older authority epoch is approved | A proposal acts only under the epoch it was made under | KILLED | **KILLED** |
+| U214 | The approval of a reconstruction reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
+| U215 | The digest of a reconstruction leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
+| U216 | An expired reconstruction is approved | An approval acts only before its expiry | KILLED | **KILLED** |
+| U217 | A reconstruction is approved under any digest | The checker approves the exact proposal, by its digest | KILLED | **KILLED** |
+| U218 | A reconstruction edited in the store is approved | What is approved is what was proposed: a fact changed afterwards no longer digests | KILLED | **KILLED** |
+| U219 | The digest of a reconstruction leaves out the merchant's reference | The one fact that the receipt does not cover is approved as the checker saw it | KILLED | **KILLED** |
+| U220 | A decided reconstruction is approved | A proposal is decided once: a withdrawn, rejected or approved reconstruction is not approved afterwards | HELD | **HELD** |
+| U221 | A reconstruction is approved over an order that the ledger holds again | An order comes back once | HELD | **HELD** |
+| U222 | A debit of an unknown execution is booked while its order may come back | A debit that comes before its reconstructed order is counted once, as the order's execution | KILLED | **KILLED** |
+| U223 | A fee of an unknown execution is booked while its order may come back | A fee that comes before its reconstructed order is counted once, as the order's fee | KILLED | **KILLED** |
+| U224 | A waiting debit leaves the perimeter open | Money that left and is not in the ledger keeps its perimeter frozen | KILLED | **KILLED** |
+| U225 | A debit waits for its order only while the receipt inventory is open | A debit of an order that a receipt shows missing waits for it also after the inventory | KILLED | **KILLED** |
+| U226 | A debit that no receipt explains waits for an order | After the inventory a debit that no receipt explains is in the ledger as an unexplained one, and does not wait for ever | KILLED | **KILLED** |
+| U227 | Two people unfreeze a perimeter while an order is missing | A missing order keeps its perimeter frozen until two people in finance reconstruct it | KILLED | **KILLED** |
+| U228 | Two people unfreeze a perimeter while a debit waits for its order | Money that left and is not in the ledger keeps its perimeter frozen | KILLED | **KILLED** |
+| U229 | A receipt is answered by any order under its identities | A receipt that contradicts the order reconstructed from another one keeps the perimeter frozen | KILLED | **KILLED** |
+| U230 | An order is reconstructed over a debit already booked as an unexplained one | A debit is counted once: its order does not come back beside the exception that already holds it | KILLED | **KILLED** |
+| U231 | A reconstructed refund does not use its original payment's remainder | A refund that comes back is counted against its original payment, as it was when it was accepted | KILLED | **KILLED** |
+| U232 | A refund is reconstructed over an original payment that is not released | What the order rested on is in the ledger again before the order comes back | KILLED | **KILLED** |
+| U233 | A reconstructed order gets a new id | Reconstruction preserves the original identity and recognition key | KILLED | **KILLED** |
+| U234 | Execution evidence is not looked up again under the lock of its book | Evidence and an approval at the same time cannot miss each other: evidence that waited for the approval is the order's | KILLED | **KILLED** |
+| U235 | Fee evidence is not looked up again under the lock of its book | Evidence and an approval at the same time cannot miss each other: a fee that waited for the approval is the order's | KILLED | **KILLED** |
+| U236 | A clash with another order's id or reference reaches the checker as the database's error | An id that is another tenant's, or a reference that another book took meanwhile, is refused as a conflict, without the database's detail of whose key it is | KILLED | **KILLED** |
+| U237 | Any instruction is taken for a reconstruction, and names no roles | An instruction names the role versions it was accepted under; only the one that a receipt showed missing names none | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -464,7 +493,7 @@ Mirrors the foundation's control: RB05: "Reconstruct missing identities and jour
 
 Edits:
 
-- `vr_api.reconstruct_dispatch: 'J06', 'reconstructed:' || gen_random_uuid(), -- UNSAFE: a new identity for the lost dispatch`
+- `vr.rebuild_dispatch: 'J06', 'reconstructed:' || gen_random_uuid(), -- UNSAFE: a new identity for the lost dispatch`
 
 Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
 
@@ -478,6 +507,25 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   'J06 dispatch:<uuid> <hex>',
     'J07 execution:<uuid> <hex>'
   ]
+```
+
+Probe `tests/postgres/order-reconstruction.test.ts` › payouts and a refund accepted after the backup come back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    beneficiary: 'MTN_MOMO_GH <hex>',
+    instruction: {
+      amount: 1500,
+      asset_id: 'FIAT:GHS',
+...
+      'J05 reserve:<uuid> <hex>',
++     'J06 reconstructed:<uuid> <hex>'
+-     'J06 dispatch:<uuid> <hex>'
+    ],
 ```
 
 ## U17 — The receipt inventory completes without every listed receipt
@@ -789,10 +837,16 @@ Edits:
 
 - `vr.require_unfreezable: IF false THEN -- UNSAFE: an approval lifts a freeze over a recovery gap`
 
-Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
+Probe `tests/postgres/settlement-receipts.test.ts` › a settlement committed after the backup is rebuilt from its receipt: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /RECOVERY_MISSING_IDENTITY.*approved reconstruction/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"900","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"900","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"900","order_id":null,"incident_id":"<uuid>"}],"merchant_role":{"in_force":1,"p
+AssertionError [ERR_ASSERTION]: expected VR423 /RECOVERY_MISSING_IDENTITY.*approved reconstruction/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"500","order_id":null,"incident_id":"<uuid>"}],"merchant_role":{"in_force":1,"party_id":"<uuid>","versions":[{"status":"GRANTED","version":1,"valid_from":"2026-12-11T19:
+```
+
+Probe `tests/postgres/order-reconstruction.test.ts` › the perimeter is unfrozen when the ledger holds exactly what each receipt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /gap in this funding perimeter \(RECOVERY_CONFLICT\)/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"1500","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_MISSING_IDENTITY","amount":"1500","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_MISSING_IDEN
 ```
 
 ## U38 — An unfreeze is approved after the perimeter's exposure changed
@@ -3744,4 +3798,522 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 +   false
 -   true
   ]
+```
+
+## U209 — The facts of a reconstruction are not checked against the receipt
+
+Mirrors the foundation's control: Recovery targets: "recovery may require reconstructing missing facts from provider statements, merchant records and immutable dispatch receipts".
+
+Edits:
+
+- `vr_api.propose_order_reconstruction: -- UNSAFE: the facts are not checked against the receipt`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only facts that give the receipt's digest are taken: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /do not give the payload digest/, but the command succeeded: {"amount":"1500","fee_cap":"21","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","payload_digest":"<hex>"}
+```
+
+## U210 — The approval does not compare the rebuilt instruction with the receipt
+
+Mirrors the foundation's control: Recovery targets: "recovery may require reconstructing missing facts from provider statements, merchant records and immutable dispatch receipts".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: IF false THEN -- UNSAFE: the rebuilt instruction is not compared with the receipt`
+
+Held: propose_order_reconstruction takes only facts that give the receipt's payload digest, and the proposal's digest covers each of them: the approval rebuilds the instruction from exactly those facts.
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only facts that give the receipt's digest are taken: **passed**
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **passed**
+
+Probe `tests/postgres/order-reconstruction.test.ts` › payouts and a refund accepted after the backup come back: **passed**
+
+## U211 — The maker approves their own reconstruction
+
+Mirrors the foundation's control: Adjustment workflow: "No freeform balance overwrite; two distinct actors; digest/expiry/single use".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: IF false THEN -- UNSAFE: the maker may approve their own reconstruction`
+
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **passed**
+
+## U212 — The maker approves their own reconstruction, and the table records it
+
+Mirrors the foundation's control: Adjustment workflow: "No freeform balance overwrite; two distinct actors; digest/expiry/single use".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: IF false THEN -- UNSAFE: the maker may approve their own reconstruction`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U213 — A reconstruction proposed under an older authority epoch is approved
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /made under authority epoch .*; propose again/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U214 — The approval of a reconstruction reads the authority epoch without holding it
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › evidence and an approval at the same time cannot miss each other: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U215 — The digest of a reconstruction leaves out its epoch
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.reconstruction_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U216 — An expired reconstruction is approved
+
+Mirrors the foundation's control: Adjustment workflow: "No freeform balance overwrite; two distinct actors; digest/expiry/single use".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: IF false THEN -- UNSAFE: an expired proposal is approved`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR410 /expired/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U217 — A reconstruction is approved under any digest
+
+Mirrors the foundation's control: Adjustment workflow: "No freeform balance overwrite; two distinct actors; digest/expiry/single use".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: IF vr.reconstruction_digest(p) <> p.payload_digest THEN -- UNSAFE: the checker's digest is not compared`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U218 — A reconstruction edited in the store is approved
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN -- UNSAFE: the stored proposal is not digested again`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U219 — The digest of a reconstruction leaves out the merchant's reference
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr.reconstruction_digest: 'receipt_id', p.recovery_receipt_id, 'direction', p.order_direction, -- UNSAFE: not the merchant's reference`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U220 — A decided reconstruction is approved
+
+Mirrors the foundation's control: Approval envelope: "single-use consume event".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: IF false THEN -- UNSAFE: a decided proposal is approved`
+
+Held: the primary key of approval_consumption, one decision per proposal, refuses the second decision, and the command reports it as the same refusal (VR409).
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **passed**
+
+## U221 — A reconstruction is approved over an order that the ledger holds again
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: -- UNSAFE: the order is not looked for again`
+
+Held: the ledger's own keys, one order and one instruction per id and one instruction per provider execution id in a perimeter, refuse a second one, and the command reports it as a conflict (VR409).
+
+Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **passed**
+
+Probe `tests/postgres/order-reconstruction.test.ts` › the perimeter is unfrozen when the ledger holds exactly what each receipt: **passed**
+
+## U222 — A debit of an unknown execution is booked while its order may come back
+
+Mirrors the foundation's control: RB05: "Reconcile every affected funding/obligation position".
+
+Edits:
+
+- `vr_api.recognize_execution: v_waiting := NULL; -- UNSAFE: the debit does not wait for its order`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit waits while its order may come back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'UNKNOWN_IDENTITY_DEBIT',
+-   'PENDING_RECONSTRUCTION',
+    false
+  ]
+```
+
+Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: it waits for B: no exception, no reinvented order
++ actual - expected
+
++ 'UNKNOWN_IDENTITY_DEBIT'
+- 'PENDING_RECONSTRUCTION'
+```
+
+## U223 — A fee of an unknown execution is booked while its order may come back
+
+Mirrors the foundation's control: RB05: "Reconcile every affected funding/obligation position".
+
+Edits:
+
+- `vr_api.recognize_fee: v_waiting := NULL; -- UNSAFE: the fee does not wait for its order`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit waits while its order may come back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'UNKNOWN_IDENTITY_FEE',
+-   'PENDING_RECONSTRUCTION',
+    false
+  ]
+```
+
+## U224 — A waiting debit leaves the perimeter open
+
+Mirrors the foundation's control: Validation strategy: "Missing order/config, lost receipt history, key loss and cloud restore remain fail-closed pending approved reconstruction and full drill".
+
+Edits:
+
+- `vr.await_reconstruction: -- UNSAFE: a waiting debit does not freeze the perimeter`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit waits while its order may come back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   reason: null,
++   state: 'OPEN'
+-   reason: 'RECOVERY_PENDING_DEBIT',
+-   state: 'FROZEN'
+  }
+```
+
+## U225 — A debit waits for its order only while the receipt inventory is open
+
+Mirrors the foundation's control: RB05: "Reconcile every affected funding/obligation position".
+
+Edits:
+
+- `vr.await_reconstruction: AND false) THEN -- UNSAFE: a receipt of the missing order is not looked for`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit waits while its order may come back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: its receipt shows the order missing
++ actual - expected
+
+  [
++   'UNKNOWN_IDENTITY_DEBIT',
++   false
+-   'PENDING_RECONSTRUCTION',
+-   true
+  ]
+```
+
+## U226 — A debit that no receipt explains waits for an order
+
+Edits:
+
+- `vr.await_reconstruction: IF false AND NOT EXISTS (SELECT 1 FROM vr.recovery WHERE completed_at IS NULL) -- UNSAFE: every unknown debit waits`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit waits while its order may come back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'PENDING_RECONSTRUCTION',
++   true
+-   'UNKNOWN_IDENTITY_DEBIT',
+-   false
+  ]
+```
+
+## U227 — Two people unfreeze a perimeter while an order is missing
+
+Mirrors the foundation's control: Validation strategy: "Missing order/config, lost receipt history, key loss and cloud restore remain fail-closed pending approved reconstruction and full drill".
+
+Edits:
+
+- `vr.require_unfreezable: IF false THEN -- UNSAFE: an approval lifts a freeze over a missing order`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit waits while its order may come back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /missing from the ledger \(order <uuid> of receipt receipt-<id>\)/, got VR423: propose_unfreeze: VR423 a debit that waited for its order is not in the ledger yet (movement executed-<id>, fee-<id>); it stays frozen until that evidence is presented again
+```
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /two people in finance reconstruct the order/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"1512","incidents":[{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"1500","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_FEE","amount":"12","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_MISSING_IDENTITY","
+```
+
+Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /missing from the ledger \(order <uuid> of receipt/, got VR423: propose_unfreeze: VR423 a debit that waited for its order is not in the ledger yet (movement exec-<id>); it stays frozen until that evidence is presented again
+```
+
+## U228 — Two people unfreeze a perimeter while a debit waits for its order
+
+Mirrors the foundation's control: Validation strategy: "Missing order/config, lost receipt history, key loss and cloud restore remain fail-closed pending approved reconstruction and full drill".
+
+Edits:
+
+- `vr.require_unfreezable: IF false THEN -- UNSAFE: an approval lifts a freeze over a waiting debit`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit waits while its order may come back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /a debit that waited for its order is not in the ledger yet \(movement /, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"80","incidents":[{"kind":"RECOVERY_PENDING_DEBIT","amount":"1500","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_PENDING_DEBIT","amount":"12","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_PENDING_DEBIT","amo
+```
+
+Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /a debit that waited for its order is not in the ledger yet/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"900","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_PENDING_DEBIT","amount":"900","order_id":null,"incident_id":"<uuid>"}],"merchant_role":{"in_force":1,"par
+```
+
+## U229 — A receipt is answered by any order under its identities
+
+Mirrors the foundation's control: Validation strategy: "Missing order/config, lost receipt history, key loss and cloud restore remain fail-closed pending approved reconstruction and full drill".
+
+Edits:
+
+- `vr.receipt_order_held: SELECT bool_or(true) -- UNSAFE: any order under the receipt's identities answers it`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › the perimeter is unfrozen when the ledger holds exactly what each receipt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /gap in this funding perimeter \(RECOVERY_CONFLICT\)/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"1500","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_MISSING_IDENTITY","amount":"1500","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_MISSING_IDEN
+```
+
+## U230 — An order is reconstructed over a debit already booked as an unexplained one
+
+Mirrors the foundation's control: RB05: "Reconcile every affected funding/obligation position".
+
+Edits:
+
+- `vr.require_missing_order: -- UNSAFE: a debit booked as an exception is counted again by its order`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /already booked as an unexplained one; its reconstruction would count it twice/, but the command succeeded: {"amount":"1500","fee_cap":"20","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","payload_digest":"<hex>"}
+```
+
+## U231 — A reconstructed refund does not use its original payment's remainder
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: -- UNSAFE: the refund's remainder is not used`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › payouts and a refund accepted after the backup come back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    balances: {
+      M200: 9088n,
+      P100: 9088n
+    },
+...
+    ],
++   refunded: '0'
+-   refunded: '400'
+  }
+```
+
+Probe `tests/postgres/order-reconstruction.test.ts` › what the order rested on must be in the ledger again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+'0' !== '500'
+```
+
+## U232 — A refund is reconstructed over an original payment that is not released
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: IF false THEN -- UNSAFE: the original payment need not be released`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › what the order rested on must be in the ledger again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /is not released in the ledger/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U233 — A reconstructed order gets a new id
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: v_order := vr.record_order(c.tenant_id, v_book, gen_random_uuid(), r.instruction_id, -- UNSAFE: a new order id`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › payouts and a refund accepted after the backup come back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: under its original ids
++ actual - expected
+
+  [
++   '<uuid>',
+-   '<uuid>',
+    '<uuid>',
+    'UNKNOWN'
+  ]
+```
+
+Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected one row for: SELECT o.state AS "order", i.state AS instruction, r.principal_state AS principal
+     FROM vr.payment_order o JOIN vr.execution_instruction i USING (order_id) JOIN vr.reservation r USING (order_id)
+    WHERE o.order_id = $1
+
+0 !== 1
+```
+
+## U234 — Execution evidence is not looked up again under the lock of its book
+
+Edits:
+
+- `vr_api.recognize_execution: v_book := vr.lock_book_for_perimeter(c.tenant_id, o.perimeter_id, o.asset_id); -- UNSAFE: not looked up again`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › evidence and an approval at the same time cannot miss each other: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'PENDING_RECONSTRUCTION'
+- 'EXECUTED'
+```
+
+## U235 — Fee evidence is not looked up again under the lock of its book
+
+Edits:
+
+- `vr_api.recognize_fee: v_book := vr.lock_book_for_perimeter(c.tenant_id, o.perimeter_id, o.asset_id); -- UNSAFE: not looked up again`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › evidence and an approval at the same time cannot miss each other: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'PENDING_RECONSTRUCTION'
+- 'FEE_RESOLVED'
+```
+
+## U236 — A clash with another order's id or reference reaches the checker as the database's error
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: EXCEPTION WHEN sqlstate 'VR999' THEN -- UNSAFE: the database's own error reaches the caller`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › what the order rested on must be in the ledger again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /VR409 an id or the merchant reference of this order is already in use$/, got 23505: approve_order_reconstruction: 23505 duplicate key value violates unique constraint "payment_order_pkey"
+```
+
+Probe `tests/postgres/order-reconstruction.test.ts` › evidence and an approval at the same time cannot miss each other: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /VR409 an id or the merchant reference of this order is already in use$/, got 23505: approve_order_reconstruction: 23505 duplicate key value violates unique constraint "payment_order_tenant_id_merchant_ref_key"
+```
+
+## U237 — Any instruction is taken for a reconstruction, and names no roles
+
+Mirrors the foundation's control: ADR11: "No provider country list or source-code connector grants merchant eligibility".
+
+Edits:
+
+- `vr.bind_instruction_roles: IF true OR EXISTS (SELECT 1 FROM vr.recovery_receipt r -- UNSAFE: every instruction is taken for a reconstruction`
+
+Probe `tests/postgres/registry.test.ts` › an instruction records the role versions it was accepted under: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected one row for: SELECT m.version AS merchant, f.version AS fund_holder
+         FROM vr.execution_instruction i
+         JOIN vr.party_role m ON m.party_role_id = i.merchant_role_id
+         JOIN vr.party_role f ON f.party_role_id = i.fund_holder_role_id
+        WHERE i.instruction_id = $1
+
+0 !== 1
 ```

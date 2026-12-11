@@ -312,18 +312,14 @@ export interface PlatformWorld {
   checkerB: Kernel;
 }
 
-export async function platformWorld(): Promise<PlatformWorld> {
-  const prov = await provisioner();
+export async function platformWorld(database = state.database): Promise<PlatformWorld> {
+  const prov = await provisioner(database);
   const s = uid();
   const recordingEntity = await prov.call<string>('prov_create_legal_entity', [`VolumeRail Corporate ${s}`, 'GH']);
   const merchantParty = await prov.call<string>('prov_create_party', ['MERCHANT', `Invoiced Merchant ${s}`, null]);
   const tenant = await prov.call<string>('prov_create_tenant', ['PLATFORM', `platform-${s}`, null]);
   const book = await prov.call<string>('prov_create_corporate_book', [tenant, recordingEntity, 'FIAT:GHS']);
-  const personA = await person('finance-a');
-  const personB = await person('finance-b');
-  const [makerA, makerA2, checkerB] = await Promise.all([
-    bound('finance', tenant, personA), bound('finance', tenant, personA), bound('finance', tenant, personB)]);
-  return { tenant, recordingEntity, book, merchantParty, personA, personB, makerA, makerA2, checkerB };
+  return { tenant, recordingEntity, book, merchantParty, ...(await financeFor(tenant, database)) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -449,6 +445,55 @@ export function settlementDestination(w: MerchantWorld): Promise<Destination> {
   return d;
 }
 
+/** What every proposal command returns, and every decision on it names. */
+export interface Proposed { proposal_id: string; payload_digest: string }
+
+/** A correction of a fresh prefund that the processor's statement contradicts (0010). */
+export async function proposeCorrection(w: MerchantWorld, k: Kernel): Promise<Proposed> {
+  const c = await contradictedPrefund(w, '1000', '900');
+  return k.call<Proposed>('propose_prefund_correction', [c.journalId, c.statement, 'the statement shows another amount', 600]);
+}
+
+/** A reversal of a fresh, unpaid invoice (0005). */
+export async function proposeReversal(pw: PlatformWorld): Promise<Proposed & { invoice_id: string }> {
+  const inv = await pw.makerA.call<{ invoice_id: string }>('issue_service_invoice',
+    [`inv-${uid()}`, pw.book, pw.merchantParty, '500']);
+  const p = await pw.makerA.call<Proposed>('propose_invoice_reversal',
+    [inv.invoice_id, 'issued against the wrong contract', `ticket-${uid()}`, 600]);
+  return { ...p, invoice_id: inv.invoice_id };
+}
+export const invoiceState = (invoiceId: string, db: pg.Pool = admin): Promise<string> =>
+  scalar<string>('SELECT state FROM vr.service_invoice WHERE invoice_id = $1', [invoiceId], db);
+
+/** Payout limits a book can raise (0018, 0021), a world whose book has them, and a proposal of others. */
+export interface PayoutLimits {
+  payout_review_from: string; new_beneficiary_review_from: string; payout_velocity_amount: string;
+  payout_velocity_count: number; payout_velocity_seconds: number; beneficiary_velocity_amount: string;
+  beneficiary_velocity_count: number;
+}
+export const PAYOUT_LIMITS: PayoutLimits = {
+  payout_review_from: '1000000', new_beneficiary_review_from: '500000', payout_velocity_amount: '10000',
+  payout_velocity_count: 10, payout_velocity_seconds: 3600, beneficiary_velocity_amount: '1000000000',
+  beneficiary_velocity_count: 1000,
+};
+export const limitsWorld = (database = state.database): Promise<MerchantWorld> => merchantWorld({
+  database,
+  payoutReview: { from: PAYOUT_LIMITS.payout_review_from, newBeneficiaryFrom: PAYOUT_LIMITS.new_beneficiary_review_from },
+  payoutVelocity: { amount: PAYOUT_LIMITS.payout_velocity_amount, count: PAYOUT_LIMITS.payout_velocity_count,
+                    seconds: PAYOUT_LIMITS.payout_velocity_seconds },
+  beneficiaryVelocity: { amount: PAYOUT_LIMITS.beneficiary_velocity_amount, count: PAYOUT_LIMITS.beneficiary_velocity_count },
+});
+const limitArgs = (book: string, l: PayoutLimits) => [book, l.payout_review_from, l.new_beneficiary_review_from,
+  l.payout_velocity_amount, l.payout_velocity_count, l.payout_velocity_seconds, l.beneficiary_velocity_amount,
+  l.beneficiary_velocity_count];
+export const proposeLimits = (k: Kernel, book: string, l: PayoutLimits): Promise<Proposed> =>
+  k.call<Proposed>('propose_payout_limits', [...limitArgs(book, l),
+    'the merchant\'s volume grew; risk review asks for larger caps', `risk-review-${uid()}`, 600]);
+export const lowerLimits = (k: Kernel, book: string, l: PayoutLimits): Promise<unknown> =>
+  k.call('lower_payout_limits', [...limitArgs(book, l), 'risk review asks for smaller caps']);
+export const limitsOf = (book: string, db: pg.Pool = admin) => row<{ limits: PayoutLimits; version: number }>(
+  'SELECT vr.payout_limits(b) AS limits, b.payout_limits_version AS version FROM vr.book b WHERE book_id = $1', [book], db);
+
 /** Control proposals (0013): resume a paused tenant, or unfreeze a frozen book, by two people. */
 export interface BookExposure {
   authority_epoch?: string;
@@ -462,6 +507,15 @@ export interface BookExposure {
   committed_unresolved: { instruction_id: string; order_id: string; state: string; amount: string }[];
   held_principal: string;
   unfrozen_before: number;
+  /** Since 0031: the latest version of the destination, the payout limits and the batches approved and not committed. */
+  settlement_destination: {
+    destination_id: string; version: number; status: string; destination_digest: string | null; country: string | null;
+    usable_from: string | null;
+  } | null;
+  payout_limits: PayoutLimits & { version: number };
+  approved_batches: {
+    batch_id: string; total: string; destination_version: number; authorization_epoch: string | null; expires_at: string;
+  }[];
 }
 export interface TenantExposure {
   authority_epoch: string;
@@ -783,6 +837,19 @@ export async function settle<T>(tasks: Promise<T>[]): Promise<{ ok: T[]; errors:
     ok: r.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : [])),
     errors: r.flatMap((x) => (x.status === 'rejected' ? [x.reason as Error & { code?: string }] : [])),
   };
+}
+
+/** A superuser's write that no trigger sees. */
+export async function behindTheTriggers(sql: string, params: unknown[]): Promise<void> {
+  const client = await admin.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL session_replication_role = replica');
+    await client.query(sql, params);
+    await client.query('COMMIT');
+  } finally {
+    client.release();
+  }
 }
 
 /** Until a login of `k` waits for a lock that another transaction holds; fails after about five seconds without one. */

@@ -6,10 +6,10 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  admin, approveBatch, approveDestination, assertBookIntegrity, bound, commitBatch, cooled, merchantWorld, nonZero,
-  observe, outboxTypes, person, prefund, proposeBatch, provisioner, rejectsWith, resume, row, scalar, settle,
-  settlementDestination, settlementFinance, sleep, uid, uuid, waitsForLock,
-  type BatchProposal, type MerchantWorld,
+  admin, approveBatch, approveDestination, assertBookIntegrity, behindTheTriggers, bound, commitBatch, cooled,
+  merchantWorld, nonZero, observe, outboxTypes, person, prefund, proposeBatch, provisioner, rejectsWith, resume, row,
+  scalar, settle, settlementDestination, settlementFinance, sleep, uid, uuid, waitsForLock, type BatchProposal,
+  type MerchantWorld,
 } from './harness.ts';
 
 const receipt = async (w: MerchantWorld, amount: string) => {
@@ -21,18 +21,6 @@ const allocate = (w: MerchantWorld, receiptId: string, obligationId: string, amo
 const batchState = (batch: string) => scalar<string>('SELECT state FROM vr.settlement_batch WHERE batch_id = $1', [batch]);
 const lineCount = (batch: string) =>
   scalar<string>('SELECT count(*)::text FROM vr.obligation WHERE settlement_batch_id = $1', [batch]);
-/** A superuser's write that no trigger sees. */
-async function behindTheTriggers(sql: string, params: unknown[]): Promise<void> {
-  const client = await admin.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query('SET LOCAL session_replication_role = replica');
-    await client.query(sql, params);
-    await client.query('COMMIT');
-  } finally {
-    client.release();
-  }
-}
 
 describe('settlement batches', () => {
   test('a finance maker proposes a batch, a different person approves its digest, operations commits it once', async () => {
@@ -248,22 +236,20 @@ describe('settlement batches', () => {
     };
     const commit = (k: typeof w.ops, p: BatchProposal) => commitBatch(k, p.proposal_id, p.payload_digest);
 
-    // A batch names the epoch in force when it was proposed, and no other proposal names one, whoever writes it.
+    // A batch names the epoch in force when it was proposed, whoever writes it.
     const before = await epoch();
     const undecided = await propose(['300']);
     const batch = await approved(['600', '400']);
     assert.deepEqual((await w.api.pool.query(
       `SELECT action, authorization_epoch::int AS epoch FROM vr.approval_proposal ORDER BY created_at`)).rows,
-      [{ action: 'SETTLEMENT_DESTINATION', epoch: null }, { action: 'SETTLEMENT_BATCH', epoch: before },
+      [{ action: 'SETTLEMENT_DESTINATION', epoch: before }, { action: 'SETTLEMENT_BATCH', epoch: before },
        { action: 'SETTLEMENT_BATCH', epoch: before }]);
-    for (const [action, value] of [['SETTLEMENT_BATCH', 'NULL'], ['SETTLEMENT_DESTINATION', String(before)]]) {
-      await rejectsWith(admin.query(
-        `INSERT INTO vr.approval_proposal
-         SELECT (jsonb_populate_record(p, jsonb_build_object('proposal_id', gen_random_uuid(),
-                                                             'authorization_epoch', ${value}::bigint))).*
-           FROM vr.approval_proposal p WHERE p.tenant_id = $1 AND p.action = $2 LIMIT 1`, [w.tenant, action]), '23514',
-        /violates check constraint "approval_proposal_epoch"/);
-    }
+    await rejectsWith(admin.query(
+      `INSERT INTO vr.approval_proposal
+       SELECT (jsonb_populate_record(p, jsonb_build_object('proposal_id', gen_random_uuid(),
+                                                           'authorization_epoch', NULL::bigint))).*
+         FROM vr.approval_proposal p WHERE p.proposal_id = $1`, [batch.proposal_id]), '23514',
+      /violates check constraint "approval_proposal_epoch"/);
 
     // After an advance neither the approval nor the commit of an older batch goes through.
     await prov.call('prov_advance_epoch');

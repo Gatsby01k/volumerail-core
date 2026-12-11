@@ -85,6 +85,7 @@ const T = {
   rejection: 'tests/postgres/rejection.test.ts',
   withdrawal: 'tests/postgres/withdrawal.test.ts',
   cancellation: 'tests/postgres/cancellation.test.ts',
+  epochs: 'tests/postgres/epochs.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -159,6 +160,14 @@ const BATCH_DIGEST = 'vr.settlement_batch_digest(vr.approval_proposal)';
 const BATCH_EPOCH = { file: T.batches, test: 'the authority epoch fences a batch proposed or approved under an older one' };
 const BATCH_RESTORED = { file: T.recovery, test: 'a settlement batch proposed before the recovery settles nothing after it' };
 const RESTORED_MONEY = 'Boundary between a restore and external money: "No fresh submission before gap reconstructed"';
+const STOPS_LOST = { file: T.recovery, test: 'a stop recorded after the backup is lost with the primary' };
+const PROPOSAL_EPOCH = { file: T.epochs, test: 'after an advance no proposal made before it is approved' };
+const PROPOSAL_EPOCH_RACE = { file: T.epochs, test: 'an approval and an advance at the same time cannot miss each other' };
+const RECHECKED = 'Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created"';
+const BOOK_EXPOSURE = 'vr.book_exposure(uuid)';
+const EXPOSURE_NAMES = { file: T.resume, test: 'the exposure names the settlement destination, the payout limits and the approved batches' };
+const SHOWN = 'Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague \'approve '
+            + 'action\' screen"';
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -2118,7 +2127,106 @@ const LISTED: UnsafeVariant[] = [
     probes: [BATCH_EPOCH],
     expect: 'killed',
   },
+  {
+    id: 'U161',
+    title: 'The exposure leaves out the settlement destination',
+    property: 'The two people who resume a tenant approve where its settlements go: a destination that a restore brought '
+            + 'back in force is shown, and a change of it since the proposal refuses the approval',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: BOOK_EXPOSURE,
+      find: 'FROM vr.latest_settlement_destination(b.book_id) d WHERE d.destination_id IS NOT NULL),',
+      replace: 'FROM vr.latest_settlement_destination(b.book_id) d WHERE false), -- UNSAFE: the destination is not shown',
+    }],
+    probes: [EXPOSURE_NAMES],
+    expect: 'killed',
+  },
+  {
+    id: 'U162',
+    title: 'The exposure leaves out the payout limits',
+    property: 'The two people who resume a tenant approve what pays out without a second person: limits that a restore '
+            + 'raised back are shown, and a change of them since the proposal refuses the approval',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: BOOK_EXPOSURE,
+      find: "    'payout_limits', CASE b.book_class WHEN 'SERVICING'",
+      replace: "    'payout_limits', CASE b.book_class WHEN 'NONE' -- UNSAFE: the limits are not shown",
+    }],
+    probes: [EXPOSURE_NAMES],
+    expect: 'killed',
+  },
+  {
+    id: 'U163',
+    title: 'The exposure leaves out the approved batches',
+    property: 'The two people who resume a tenant see which settlement batches are approved and not yet committed, and a '
+            + 'change of them since the proposal refuses the approval',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: BOOK_EXPOSURE,
+      find: "WHERE s.book_id = b.book_id AND s.state = 'APPROVED'))",
+      replace: 'WHERE false)) -- UNSAFE: the batches are not shown',
+    }],
+    probes: [EXPOSURE_NAMES],
+    expect: 'killed',
+  },
 ];
+
+// Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).
+// For each of them: the approval ignores the epoch, or reads it without holding it, or its digest leaves it out.
+const FENCED: ReadonlyArray<readonly [first: number, what: string, approve: string, digest: string]> = [
+  [149, 'a prefund correction', 'vr_api.approve_prefund_correction(uuid,text)', 'vr.correction_digest(vr.approval_proposal)'],
+  [152, 'a settlement destination', APPROVE_DESTINATION, 'vr.destination_approval_digest(vr.approval_proposal)'],
+  [155, 'a change of payout limits', APPROVE_LIMITS, 'vr.limits_approval_digest(vr.approval_proposal)'],
+  [158, 'an invoice reversal', 'vr_api.approve_invoice_reversal(uuid,text)', 'vr.reversal_digest(vr.approval_proposal)'],
+];
+
+function fenced(first: number, what: string, approve: string, digest: string): UnsafeVariant[] {
+  return [
+    {
+      id: `U${first}`,
+      title: `${what[0]!.toUpperCase()}${what.slice(1)} proposed under an older authority epoch is approved`,
+      property: 'A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one '
+              + 'approves it: it acts only under the epoch it was made under',
+      foundation: RECHECKED,
+      edits: [{
+        kind: 'function', fn: approve,
+        find: '  PERFORM vr.require_proposal_epoch(p, v_epoch);',
+        replace: '  -- UNSAFE: a proposal of an older epoch is approved',
+      }],
+      // A raise of payout limits needs an open tenant, which a restored one is not, so a plain advance probes it.
+      probes: [approve === APPROVE_LIMITS ? PROPOSAL_EPOCH : STOPS_LOST],
+      expect: 'killed',
+    },
+    {
+      id: `U${first + 1}`,
+      title: `The approval of ${what} reads the authority epoch without holding it`,
+      property: 'An approval and an advance of the epoch at the same time wait for each other: nothing is approved under '
+              + 'an epoch that is over',
+      foundation: RECHECKED,
+      edits: [{
+        kind: 'function', fn: approve,
+        find: '  v_epoch := vr.lock_epoch();',
+        replace: '  SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held',
+      }],
+      probes: [PROPOSAL_EPOCH_RACE],
+      expect: 'killed',
+    },
+    {
+      id: `U${first + 2}`,
+      title: `The digest of ${what} leaves out its epoch`,
+      property: 'The checker approves a proposal with the epoch it was made under: an older one given the current epoch no '
+              + 'longer digests',
+      foundation: STALE_APPROVAL,
+      edits: [{
+        kind: 'function', fn: digest,
+        find: "    'authorization_epoch', p.authorization_epoch::text,",
+        replace: '    -- UNSAFE: the digest leaves out the epoch',
+      }],
+      probes: [PROPOSAL_EPOCH],
+      expect: 'killed',
+    },
+  ];
+}
 
 // Since 0027 each variant above that lets a command record a decision by the proposal's maker is held by the table
 // of decisions. The same variant with the table's rule gone as well must be killed: its probes do reach a decision
@@ -2137,7 +2245,8 @@ function layered(id: string, of: string): UnsafeVariant {
   };
 }
 
-// In the order of their numbers: the layered variants come between those listed before and after 0028.
+// In the order of their numbers: the layered and the fenced variants come between those listed.
 const number = (v: UnsafeVariant) => Number(v.id.slice(1));
-export const VARIANTS: UnsafeVariant[] = [...LISTED, ...LAYERED.map(([id, of]) => layered(id, of))]
-  .sort((a, b) => number(a) - number(b));
+export const VARIANTS: UnsafeVariant[] = [
+  ...LISTED, ...LAYERED.map(([id, of]) => layered(id, of)), ...FENCED.flatMap((v) => fenced(...v)),
+].sort((a, b) => number(a) - number(b));

@@ -13,7 +13,9 @@
 //     one by one, each on two people's approval (0013). Old instructions stay fenced by the epoch.
 //     The perimeter with the gap stays frozen: an approval cannot unfreeze it.
 // A settlement batch names the epoch it was proposed under (0030), so a restored one settles nothing either: the
-// primary may have committed it, or finance cancelled it there, after the backup.
+// primary may have committed it, or finance cancelled it there, after the backup. Every other proposal names it too
+// (0031), so one that was rejected or withdrawn after the backup is not approved now. The backup also brings back a
+// destination revoked since and limits lowered since; the resume shows both to the two people who approve it.
 //
 // Receipts are controlled test inputs that stand in for the independent receipt store. Nothing
 // here proves real storage, signatures, a provider or an infrastructure restore. The primary is
@@ -23,11 +25,13 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type pg from 'pg';
 import { migrate } from '../../db/migrate.ts';
-import type { Kernel } from '../../modules/finance/kernel.ts';
+import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import {
   adminFor, approveBatch, approveDestination, approveResume, assertBookIntegrity, commitBatch, copyDatabase, dispatch,
-  dropDatabase, executed, financeFor, merchantWorld, nonZero, observe, payout, prefund, proposeBatch, proposeResume,
-  proposeUnfreeze, provisioner, rejectsWith, row, scalar, sleep, state, uid, worldIn, type BatchProposal,
+  dropDatabase, executed, financeFor, invoiceState, limitsOf, limitsWorld, lowerLimits, merchantWorld, nonZero, observe,
+  payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeCorrection, proposeDestination, proposeLimits,
+  proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, row, scalar, sleep, state, uid, worldIn,
+  type BatchProposal, type ControlProposal, type Proposed, type TenantExposure,
 } from './harness.ts';
 
 /** What the gateway writes to the independent receipt store before it sends. */
@@ -325,5 +329,79 @@ describe('restore from backup', () => {
     assert.equal((await commit(r.ops, anew)).state, 'COMMITTED');
     assert.deepEqual(await nonZero(w.book, db), { P100: 9700n, P140: 300n, M200: 9700n, M240: 300n });
     await assertBookIntegrity(w.book, db);
+  });
+
+  test('a stop recorded after the backup is lost with the primary: no proposal from before the recovery is approved, and '
+     + 'the resume shows the destination, the limits and the batches that came back', async () => {
+    // --- The primary: one proposal of each kind, an approved batch, and a backup ----------------------------------
+    const primary = await copyDatabase('vr_primary');
+    const w = await limitsWorld(primary);
+    const f = await financeFor(w.tenant, primary);
+    const pw = await platformWorld(primary);
+    await prefund(w, '10000');
+    const d = await approveDestination(w, f);
+    const batch = await proposeBatch(f.makerA, w.book, d.destination_id, ['600']);
+    await approveBatch(f.checkerB, batch);
+    const correction = await proposeCorrection(w, f.makerA);
+    const destination = await proposeDestination(f.makerA, w.book);
+    const raise = await proposeLimits(w.ops, w.book, { ...PAYOUT_LIMITS, payout_velocity_amount: '50000' });
+    const reversal = await proposeReversal(pw);
+    const backup = await copyDatabase('vr_backup', primary);
+
+    // After the backup a person stops each of them, the destination and the limits too; then the primary is lost.
+    const stopped = (p: Proposed, reason = 'not justified') => [p.proposal_id, p.payload_digest, reason];
+    const revoke = (k: Kernel) => k.call('revoke_settlement_destination', [w.book, 'the account was reported as stolen']);
+    const lower = (k: Kernel) => lowerLimits(k, w.book, { ...PAYOUT_LIMITS, payout_velocity_amount: '5000' });
+    const cancel = (k: Kernel) => k.call('cancel_settlement_batch', stopped(batch, 'it pays the stolen account'));
+    await f.checkerB.call('reject_proposal', stopped(correction));
+    await f.makerA.call('withdraw_finance_proposal', stopped(destination));
+    await f.checkerB.call('reject_proposal', stopped(raise));
+    await pw.checkerB.call('reject_proposal', stopped(reversal));
+    await revoke(w.ops);
+    await lower(w.ops);
+    await cancel(f.checkerB);
+    await dropDatabase(primary);
+
+    // --- Restore: each is undecided again, and the recovery's epoch fences it --------------------------------------
+    const db = adminFor(backup);
+    const r = await worldIn(w, backup);
+    const g = await financeFor(w.tenant, backup);
+    const corporate = await financeFor(pw.tenant, backup);
+    const prov = await provisioner(backup);
+    const recovery = await prov.call<{ recovery_id: string; recovery_epoch: number }>('prov_begin_recovery',
+      ['primary lost; restored from the last backup']);
+    await prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 0]);
+    const unchanged = [await nonZero(w.book, db), await limitsOf(w.book, db)];
+    const older = new RegExp(`the proposal was made under authority epoch ${recovery.recovery_epoch - 1}; current epoch is `
+      + recovery.recovery_epoch);
+    const approve = (k: Kernel, command: Command, p: Proposed) => k.call(command, [p.proposal_id, p.payload_digest]);
+    await rejectsWith(approve(g.checkerB, 'approve_prefund_correction', correction), 'VR423', older);
+    await rejectsWith(approve(g.checkerB, 'approve_settlement_destination', destination), 'VR423', older);
+    await rejectsWith(approve(g.checkerB, 'approve_payout_limits', raise), 'VR423', older);
+    await rejectsWith(approve(corporate.checkerB, 'approve_invoice_reversal', reversal), 'VR423', older);
+    assert.deepEqual([await nonZero(w.book, db), await limitsOf(w.book, db)], unchanged);
+    assert.equal(await invoiceState(reversal.invoice_id, db), 'ISSUED');
+
+    // --- What the backup brought back: the two people see it, and a person stops it again before the resume --------
+    const shown = (p: ControlProposal<TenantExposure>) => {
+      const [b] = p.exposure.books;
+      return [b!.settlement_destination?.version, b!.settlement_destination?.status, b!.payout_limits.payout_velocity_amount,
+              b!.approved_batches.map((x) => [x.batch_id, x.authorization_epoch])];
+    };
+    const asRestored = await proposeResume(r);
+    assert.deepEqual(shown(asRestored),
+      [1, 'APPROVED', PAYOUT_LIMITS.payout_velocity_amount, [[batch.proposal_id, String(recovery.recovery_epoch - 1)]]]);
+    await revoke(r.ops);
+    await lower(r.ops);
+    await cancel(g.checkerB);
+    await rejectsWith(approveResume(g.checkerB, asRestored), 'VR412', /exposure changed/);
+    const repeated = await proposeResume(r);
+    assert.deepEqual(shown(repeated), [2, 'REVOKED', '5000', []]);
+    await approveResume(g.checkerB, repeated);
+    // The tenant is open again, and nothing settles to the stolen account.
+    await rejectsWith(proposeBatch(g.makerA, w.book, d.destination_id, ['600']), 'VR423',
+      /no approved settlement destination in force/);
+    await assertBookIntegrity(w.book, db);
+    await assertBookIntegrity(pw.book, db);
   });
 });

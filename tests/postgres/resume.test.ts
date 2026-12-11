@@ -2,15 +2,16 @@
 // opens again, only when an operations person proposes it and a different person in finance
 // approves that exact proposal while what it describes still holds: the control version, the
 // exposure (pause, epoch, incidents, disputed debit, deficit, unresolved instructions, held
-// principal) and no open recovery. A deficit and a gap found by a recovery are not lifted by an
-// approval.
+// principal; since 0031 also the settlement destination, the payout limits and the approved batches)
+// and no open recovery. A deficit and a gap found by a recovery are not lifted by an approval.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  admin, adminFor, approveResume, approveUnfreeze, assertBookIntegrity, bound, copyDatabase, dropDatabase, executed, financeFor,
-  merchantWorld, nonZero, outboxTypes, payout, prefund, proposeResume, proposeUnfreeze, provisioner, rejectsWith, row,
-  scalar, sleep, uid, uuid, type MerchantWorld,
+  admin, adminFor, approveBatch, approveDestination, approveResume, approveUnfreeze, assertBookIntegrity, bound,
+  copyDatabase, dropDatabase, executed, financeFor, limitsOf, limitsWorld, lowerLimits, merchantWorld, nonZero,
+  outboxTypes, payout, PAYOUT_LIMITS, prefund, proposeBatch, proposeResume, proposeUnfreeze, provisioner, rejectsWith,
+  row, scalar, sleep, uid, uuid, type ControlProposal, type MerchantWorld, type TenantExposure,
 } from './harness.ts';
 
 const REASON = 'the incident is resolved; exposure reviewed';
@@ -20,6 +21,12 @@ const opsPerson = (w: MerchantWorld) =>
   scalar<string>('SELECT person_id::text FROM vr.login_binding WHERE login_name = $1', [w.ops.login]);
 
 const epoch = () => scalar<string>('SELECT current_epoch::text FROM vr.authority_epoch');
+
+/** What a book's exposure says since 0031 while the book has no destination and no approved batch. */
+const nothingSettles = async (w: MerchantWorld) => {
+  const { limits, version } = await limitsOf(w.book);
+  return { settlement_destination: null, payout_limits: { ...limits, version }, approved_batches: [] };
+};
 
 describe('two-person resume and unfreeze', () => {
   test('a paused tenant resumes only when operations proposes and a different person in finance approves '
@@ -48,6 +55,7 @@ describe('two-person resume and unfreeze', () => {
         disputed: '0', deficit: '0', held_principal: '400', unfrozen_before: 0,
         committed_unresolved: [{ instruction_id: inflight.instruction_id, order_id: inflight.order_id,
                                  state: 'DISPATCH_COMMITTED', amount: '1000' }],
+        ...(await nothingSettles(w)),
       }],
     });
 
@@ -143,6 +151,60 @@ describe('two-person resume and unfreeze', () => {
     assert.deepEqual(await outboxTypes(w.tenant, w.tenant), ['tenant.paused', 'tenant.paused', 'tenant.resumed']);
   });
 
+  test('the exposure names the settlement destination, the payout limits and the approved batches: a change of any of '
+     + 'them since the proposal refuses a resume or an unfreeze', async () => {
+    const w = await limitsWorld();
+    const f = await financeFor(w.tenant);
+    // The checker's sessions keep another time zone than the maker's.
+    await admin.query(`ALTER ROLE ${f.checkerB.login} SET TimeZone = 'Asia/Kolkata'`);
+    await prefund(w, '5000');
+    const d = await approveDestination(w, f);
+    const batch = await proposeBatch(f.makerA, w.book, d.destination_id, ['600', '400']);
+    await approveBatch(f.checkerB, batch);
+    const shown = (p: ControlProposal<TenantExposure>) => {
+      const [b] = p.exposure.books;
+      return { destination: b!.settlement_destination, limits: b!.payout_limits, batches: b!.approved_batches };
+    };
+    await w.ops.call('pause_tenant', ['incident 12: the primary was lost']);
+    const first = await proposeResume(w);
+    await approveResume(f.checkerB, first);
+
+    // Paused again: whatever changes after the proposal, the checker does not approve the tenant as it was.
+    await w.ops.call('pause_tenant', ['incident 13: a merchant session was stolen']);
+    const changes: (() => Promise<unknown>)[] = [
+      () => w.ops.call('revoke_settlement_destination', [w.book, 'the account was reported as stolen']),
+      () => lowerLimits(w.ops, w.book, { ...PAYOUT_LIMITS, payout_velocity_amount: '5000' }),
+      () => f.checkerB.call('cancel_settlement_batch',
+                            [batch.proposal_id, batch.payload_digest, 'it pays the stolen account']),
+    ];
+    let current = await proposeResume(w);
+    for (const change of changes) {
+      await change();
+      await rejectsWith(approveResume(f.checkerB, current), 'VR412', /exposure changed/);
+      current = await proposeResume(w);
+    }
+    assert.deepEqual(shown(first), {
+      destination: { destination_id: d.destination_id, version: 1, status: 'APPROVED', destination_digest: d.digest,
+                     country: d.country, usable_from: new Date(d.usable_from).toISOString() },
+      limits: { ...PAYOUT_LIMITS, version: 0 },
+      batches: [{ batch_id: batch.proposal_id, total: '1000', destination_version: 1, authorization_epoch: await epoch(),
+                  expires_at: new Date(batch.expires_at).toISOString() }],
+    });
+    const { destination, limits, batches } = shown(current);
+    assert.deepEqual({ ...destination, destination_id: null }, { destination_id: null, version: 2, status: 'REVOKED',
+      destination_digest: null, country: null, usable_from: null });
+    assert.deepEqual([limits, batches], [{ ...PAYOUT_LIMITS, payout_velocity_amount: '5000', version: 1 }, []]);
+    await approveResume(f.checkerB, current);
+
+    // An unfreeze covers the same facts of its book.
+    assert.equal((await executed(w, uuid(), '50')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
+    const unfreeze = await proposeUnfreeze(w);
+    await lowerLimits(w.ops, w.book, { ...PAYOUT_LIMITS, payout_velocity_amount: '4000' });
+    await rejectsWith(approveUnfreeze(f.checkerB, unfreeze), 'VR412', /exposure changed/);
+    assert.equal((await approveUnfreeze(f.checkerB, await proposeUnfreeze(w))).restriction_state, 'OPEN');
+    await assertBookIntegrity(w.book);
+  });
+
   test('a frozen perimeter is unfrozen by two people over its exposure; a deficit keeps it frozen', async () => {
     const w = await merchantWorld();
     const f = await financeFor(w.tenant);
@@ -160,7 +222,7 @@ describe('two-person resume and unfreeze', () => {
     assert.deepEqual(facts, {
       authority_epoch: await epoch(), book_id: w.book, asset_id: w.asset, restriction_state: 'FROZEN',
       restriction_reason: 'UNKNOWN_IDENTITY_DEBIT', disputed: '50', deficit: '0', committed_unresolved: [],
-      held_principal: '0', unfrozen_before: 0,
+      held_principal: '0', unfrozen_before: 0, ...(await nothingSettles(w)),
     });
     assert.deepEqual(incidents.map((i) => [i.kind, i.amount]), [['UNKNOWN_IDENTITY_DEBIT', '50']]);
 

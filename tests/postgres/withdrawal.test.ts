@@ -9,13 +9,13 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, approveBatch, approveResume, approveUnfreeze, assertBookIntegrity, bound, contradictedPrefund, executed,
-  financeFor, journals, merchantWorld, nonZero, person, platformWorld, prefund, proposeBatch, proposeDestination,
-  proposeResume, proposeUnfreeze, rejectsWith, row, scalar, settle, settlementDestination, settlementFinance, sha,
-  sleep, uid, uuid, waitsForLock, type MerchantWorld,
+  admin, approveBatch, approveResume, approveUnfreeze, assertBookIntegrity, bound, executed, financeFor, invoiceState,
+  journals, limitsOf, limitsWorld, merchantWorld, nonZero, PAYOUT_LIMITS, person, platformWorld, prefund, proposeBatch,
+  proposeCorrection, proposeDestination, proposeLimits, proposeResume, proposeReversal, proposeUnfreeze, rejectsWith,
+  row, scalar, settle, settlementDestination, settlementFinance, sha, sleep, uid, uuid, waitsForLock,
+  type MerchantWorld, type Proposed,
 } from './harness.ts';
 
-interface Proposed { proposal_id: string; payload_digest: string }
 interface Withdrawal {
   proposal_id: string; action: string; decision: string; withdrawn_at: string; withdrawal_reason: string;
 }
@@ -32,38 +32,9 @@ const rejectProposal = (k: Kernel, p: Proposed) =>
 /** The person behind a world's operations login, who proposes its resumes, unfreezes and raises of payout limits. */
 const opsPerson = (w: MerchantWorld) =>
   scalar<string>('SELECT person_id::text FROM vr.login_binding WHERE login_name = $1', [w.ops.login]);
-/** Payout limits a book can raise, as in the limits tests (0018, 0021). */
-const LIMITS = {
-  payout_review_from: '1000000', new_beneficiary_review_from: '500000', payout_velocity_amount: '10000',
-  payout_velocity_count: 10, payout_velocity_seconds: 3600, beneficiary_velocity_amount: '1000000000',
-  beneficiary_velocity_count: 1000,
-};
-const limitsWorld = () => merchantWorld({
-  payoutReview: { from: LIMITS.payout_review_from, newBeneficiaryFrom: LIMITS.new_beneficiary_review_from },
-  payoutVelocity: { amount: LIMITS.payout_velocity_amount, count: LIMITS.payout_velocity_count,
-                    seconds: LIMITS.payout_velocity_seconds },
-  beneficiaryVelocity: { amount: LIMITS.beneficiary_velocity_amount, count: LIMITS.beneficiary_velocity_count },
-});
-/** Operations proposes larger caps for the book: the velocity amount and count of LIMITS, raised. */
-const proposeRaise = (k: Kernel, book: string) => k.call<Proposed>('propose_payout_limits', [book,
-  LIMITS.payout_review_from, LIMITS.new_beneficiary_review_from, '50000', 20, LIMITS.payout_velocity_seconds,
-  LIMITS.beneficiary_velocity_amount, LIMITS.beneficiary_velocity_count,
-  'the merchant\'s volume grew; risk review asks for larger caps', `risk-review-${uid()}`, 600]);
-const limitsOf = (book: string) => row<{ limits: unknown; version: number }>(
-  'SELECT vr.payout_limits(b) AS limits, b.payout_limits_version AS version FROM vr.book b WHERE book_id = $1', [book]);
-const proposeCorrection = async (w: MerchantWorld, k: Kernel) => {
-  const c = await contradictedPrefund(w, '1000', '900');
-  return k.call<Proposed>('propose_prefund_correction', [c.journalId, c.statement, 'the statement shows another amount', 600]);
-};
-const proposeReversal = async (pw: Awaited<ReturnType<typeof platformWorld>>) => {
-  const inv = await pw.makerA.call<{ invoice_id: string }>('issue_service_invoice',
-    [`inv-${uid()}`, pw.book, pw.merchantParty, '500']);
-  const p = await pw.makerA.call<Proposed>('propose_invoice_reversal',
-    [inv.invoice_id, 'issued against the wrong contract', `ticket-${uid()}`, 600]);
-  return { ...p, invoice_id: inv.invoice_id };
-};
-const invoiceState = (invoiceId: string) =>
-  scalar<string>('SELECT state FROM vr.service_invoice WHERE invoice_id = $1', [invoiceId]);
+/** Operations proposes larger caps for the book. */
+const proposeRaise = (k: Kernel, book: string) =>
+  proposeLimits(k, book, { ...PAYOUT_LIMITS, payout_velocity_amount: '50000', payout_velocity_count: 20 });
 /** Each decision on these proposals, as the superuser reads it, in the order it was made. */
 const decisions = async (ps: Proposed[]) => (await admin.query(
   `SELECT p.action, a.decision, a.withdrawal_reason, a.rejection_reason, a.withdrawn_by_login::text AS login,

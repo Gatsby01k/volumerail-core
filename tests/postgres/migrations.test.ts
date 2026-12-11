@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
-// concurrent runs, the security catalog invariants the last migration enforces, and a migration over
-// rows written before it (0030).
+// concurrent runs, the security catalog invariants the last migration enforces, and migrations over
+// rows written before them (0030, 0031).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -11,8 +11,10 @@ import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { COMMANDS } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, approveBatch, approveDestination, assertBookIntegrity, commitBatch, conn, databaseAt, financeFor,
-  IDENTITY_COLUMNS_SQL, merchantWorld, nonZero, prefund, proposeBatch, rejectsWith, state,
+  admin, adminFor, approveBatch, approveDestination, approveResume, assertBookIntegrity, commitBatch, conn, databaseAt,
+  financeFor, IDENTITY_COLUMNS_SQL, limitsWorld, merchantWorld, nonZero, PAYOUT_LIMITS, platformWorld, prefund,
+  proposeBatch, proposeCorrection, proposeDestination, proposeLimits, proposeResume, proposeReversal, rejectsWith,
+  state,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -78,6 +80,37 @@ describe('migrations', () => {
     await approveBatch(f.checkerB, anew);
     assert.equal((await commitBatch(w.ops, anew.proposal_id, anew.payload_digest)).state, 'COMMITTED');
     await assertBookIntegrity(w.book, adminFor(db));
+  });
+
+  test('0031 applies over proposals made before it: they name no authority epoch or show less of what a resume opens, '
+     + 'so none is approved, and each is proposed anew', async () => {
+    const db = await databaseAt('vr_upgrade', '0030');
+    const w = await limitsWorld(db);
+    const f = await financeFor(w.tenant, db);
+    const pw = await platformWorld(db);
+    await prefund(w, '1000');
+    const raise = () => proposeLimits(w.ops, w.book, { ...PAYOUT_LIMITS, payout_velocity_amount: '50000' });
+    const propose = async () => [
+      [f.checkerB, 'approve_prefund_correction', await proposeCorrection(w, f.makerA)],
+      [f.checkerB, 'approve_settlement_destination', await proposeDestination(f.makerA, w.book)],
+      [f.checkerB, 'approve_payout_limits', await raise()],
+      [pw.checkerB, 'approve_invoice_reversal', await proposeReversal(pw)],
+    ] as const;
+    const before = await propose();
+    await w.ops.call('pause_tenant', ['maintenance: release cut-over']);
+    const resumal = await proposeResume(w);
+
+    assert.deepEqual((await migrate({ ...migrator, database: db })).applied, ['0031_proposal_epoch']);
+    for (const [checker, command, p] of before) {
+      await rejectsWith(checker.call(command, [p.proposal_id, p.payload_digest]), 'VR423',
+        /the proposal was made under authority epoch none; current epoch is 1; propose again/);
+      await checker.call('reject_proposal', [p.proposal_id, p.payload_digest, 'proposed before it named an epoch']);
+    }
+    await rejectsWith(approveResume(f.checkerB, resumal), 'VR412', /exposure changed after the proposal; propose again/);
+    await approveResume(f.checkerB, await proposeResume(w));
+    for (const [checker, command, p] of await propose()) await checker.call(command, [p.proposal_id, p.payload_digest]);
+    await assertBookIntegrity(w.book, adminFor(db));
+    await assertBookIntegrity(pw.book, adminFor(db));
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

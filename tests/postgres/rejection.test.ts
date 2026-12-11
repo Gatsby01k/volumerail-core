@@ -8,11 +8,12 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, apiKey, approveBatch, approveResume, approveUnfreeze, assertBookIntegrity, bound, commitBatch,
-  contradictedPrefund, dispatch, executed, financeFor, journals, merchantWorld, nonZero, outboxTypes, payout, person,
-  platformWorld, prefund, proposeBatch, proposeDestination, proposeResume, proposeUnfreeze, rejectsWith, row, scalar,
-  settle, settlementDestination, settlementFinance, sha, sleep, uid, uuid, type Accepted, type BatchProposal,
-  type MerchantWorld, type PayoutInput,
+  admin, apiKey, approveBatch, approveResume, approveUnfreeze, assertBookIntegrity, bound, commitBatch, dispatch,
+  executed, financeFor, invoiceState, journals, limitsOf, limitsWorld, merchantWorld, nonZero, outboxTypes, payout,
+  PAYOUT_LIMITS, person, platformWorld, prefund, proposeBatch, proposeCorrection, proposeDestination, proposeLimits,
+  proposeResume, proposeReversal, proposeUnfreeze, rejectsWith, row, scalar, settle, settlementDestination,
+  settlementFinance, sha, sleep, uid, uuid, type Accepted, type BatchProposal, type MerchantWorld, type PayoutInput,
+  type Proposed,
 } from './harness.ts';
 
 interface Rejection {
@@ -21,7 +22,6 @@ interface Rejection {
 }
 interface BatchRejection { proposal_id: string; decision: string; rejected_at: string; rejection_reason: string }
 interface ProposalRejection extends BatchRejection { action: string }
-interface Proposed { proposal_id: string; payload_digest: string }
 
 const UNKNOWN_SUPPLIER = 'the beneficiary is not a supplier the merchant knows';
 const WRONG_LINES = 'the lines do not match the payable statement';
@@ -41,37 +41,6 @@ const rejectProposal = (k: Kernel, p: Proposed, reason = NOT_JUSTIFIED, digest?:
 /** The person behind a world's operations login, who proposes its resumes, unfreezes and raises of payout limits. */
 const opsPerson = (w: MerchantWorld) =>
   scalar<string>('SELECT person_id::text FROM vr.login_binding WHERE login_name = $1', [w.ops.login]);
-/** Payout limits a book can raise, as in the limits tests (0018, 0021). */
-const LIMITS = {
-  payout_review_from: '1000000', new_beneficiary_review_from: '500000', payout_velocity_amount: '10000',
-  payout_velocity_count: 10, payout_velocity_seconds: 3600, beneficiary_velocity_amount: '1000000000',
-  beneficiary_velocity_count: 1000,
-};
-const limitsWorld = () => merchantWorld({
-  payoutReview: { from: LIMITS.payout_review_from, newBeneficiaryFrom: LIMITS.new_beneficiary_review_from },
-  payoutVelocity: { amount: LIMITS.payout_velocity_amount, count: LIMITS.payout_velocity_count,
-                    seconds: LIMITS.payout_velocity_seconds },
-  beneficiaryVelocity: { amount: LIMITS.beneficiary_velocity_amount, count: LIMITS.beneficiary_velocity_count },
-});
-const proposeRaise = (w: MerchantWorld, l: typeof LIMITS) => w.ops.call<Proposed>('propose_payout_limits', [w.book,
-  l.payout_review_from, l.new_beneficiary_review_from, l.payout_velocity_amount, l.payout_velocity_count,
-  l.payout_velocity_seconds, l.beneficiary_velocity_amount, l.beneficiary_velocity_count,
-  'the merchant\'s volume grew; risk review asks for larger caps', `risk-review-${uid()}`, 600]);
-const limitsOf = (book: string) => row<{ limits: unknown; version: number }>(
-  'SELECT vr.payout_limits(b) AS limits, b.payout_limits_version AS version FROM vr.book b WHERE book_id = $1', [book]);
-const proposeCorrection = async (w: MerchantWorld, k: Kernel) => {
-  const c = await contradictedPrefund(w, '1000', '900');
-  return k.call<Proposed>('propose_prefund_correction', [c.journalId, c.statement, 'the statement shows another amount', 600]);
-};
-const proposeReversal = async (pw: Awaited<ReturnType<typeof platformWorld>>) => {
-  const inv = await pw.makerA.call<{ invoice_id: string }>('issue_service_invoice',
-    [`inv-${uid()}`, pw.book, pw.merchantParty, '500']);
-  const p = await pw.makerA.call<Proposed>('propose_invoice_reversal',
-    [inv.invoice_id, 'issued against the wrong contract', `ticket-${uid()}`, 600]);
-  return { ...p, invoice_id: inv.invoice_id };
-};
-const invoiceState = (invoiceId: string) =>
-  scalar<string>('SELECT state FROM vr.service_invoice WHERE invoice_id = $1', [invoiceId]);
 const register = async (k: Kernel) => (await k.call<{ beneficiary_version_id: string }>(
   'register_beneficiary', ['MTN_MOMO_GH', sha(`dest-${uid()}`)])).beneficiary_version_id;
 /** The order, its instruction and its reservation's principal, as the superuser sees them. */
@@ -344,7 +313,7 @@ describe('checker rejection', () => {
     await prefund(w, '5000');
     const correction = await proposeCorrection(w, f.makerA);
     const destination = await proposeDestination(f.makerA, w.book);
-    const raise = await proposeRaise(w, { ...LIMITS, payout_velocity_amount: '50000', payout_velocity_count: 20 });
+    const raise = await proposeLimits(w.ops, w.book, { ...PAYOUT_LIMITS, payout_velocity_amount: '50000', payout_velocity_count: 20 });
     const balances = await nonZero(w.book);
     const limits = await limitsOf(w.book);
 
@@ -489,7 +458,7 @@ describe('checker rejection', () => {
     const w = await limitsWorld();
     const f = await financeFor(w.tenant);
     const correction = await proposeCorrection(w, f.makerA);
-    const raise = await proposeRaise(w, { ...LIMITS, payout_velocity_amount: '50000', payout_velocity_count: 20 });
+    const raise = await proposeLimits(w.ops, w.book, { ...PAYOUT_LIMITS, payout_velocity_amount: '50000', payout_velocity_count: 20 });
     const ops = await opsPerson(w);
     // The row a command would write, written past every command: the superuser passes grants and row security, and
     // the rule reads the proposal as its writer does (0027).

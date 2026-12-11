@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 119 killed, 29 held, 148 in total.**
+**Result: every variant behaved as expected — 134 killed, 29 held, 163 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -163,6 +163,21 @@ These variants show that these particular defects are detected. They do not show
 | U146 | A settlement batch proposed before a recovery is approved after it | A proposal restored from a backup is not approved: the lost primary may have approved and committed it | KILLED | **KILLED** |
 | U147 | A settlement commit reads the authority epoch without holding it | A commit and an advance of the epoch at the same time wait for each other: nothing commits under an epoch that is over | KILLED | **KILLED** |
 | U148 | The digest of a settlement batch leaves out its epoch | The checker approves a batch with the epoch it was proposed under: an older batch given the current one no longer digests | KILLED | **KILLED** |
+| U149 | A prefund correction proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
+| U150 | The approval of a prefund correction reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
+| U151 | The digest of a prefund correction leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
+| U152 | A settlement destination proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
+| U153 | The approval of a settlement destination reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
+| U154 | The digest of a settlement destination leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
+| U155 | A change of payout limits proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
+| U156 | The approval of a change of payout limits reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
+| U157 | The digest of a change of payout limits leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
+| U158 | An invoice reversal proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
+| U159 | The approval of an invoice reversal reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
+| U160 | The digest of an invoice reversal leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
+| U161 | The exposure leaves out the settlement destination | The two people who resume a tenant approve where its settlements go: a destination that a restore brought back in force is shown, and a change of it since the proposal refuses the approval | KILLED | **KILLED** |
+| U162 | The exposure leaves out the payout limits | The two people who resume a tenant approve what pays out without a second person: limits that a restore raised back are shown, and a change of them since the proposal refuses the approval | KILLED | **KILLED** |
+| U163 | The exposure leaves out the approved batches | The two people who resume a tenant see which settlement batches are approved and not yet committed, and a change of them since the proposal refuses the approval | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -732,7 +747,7 @@ Edits:
 Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /RECOVERY_MISSING_IDENTITY.*approved reconstruction/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"900","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"900","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"900","order_id":null,"incident_id":"<uuid>"}],"held_principal":"0","authority_
+AssertionError [ERR_ASSERTION]: expected VR423 /RECOVERY_MISSING_IDENTITY.*approved reconstruction/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"900","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"900","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"900","order_id":null,"incident_id":"<uuid>"}],"payout_limits":{"version":0,"pa
 ```
 
 ## U38 — An unfreeze is approved after the perimeter's exposure changed
@@ -2512,4 +2527,214 @@ Probe `tests/postgres/batches.test.ts` › the authority epoch fences a batch pr
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"state":"APPROVED","total":"300","due_at":"<time>","batch_id":"<uuid>","expires_at":"<time>","destination_version":1}
+```
+
+## U149 — A prefund correction proposed under an older authority epoch is approved
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_prefund_correction: -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/recovery.test.ts` › a stop recorded after the backup is lost with the primary: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2/, but the command succeeded: {"amount":"1000","corrected_amount":"900","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U150 — The approval of a prefund correction reads the authority epoch without holding it
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_prefund_correction: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/epochs.test.ts` › an approval and an advance at the same time cannot miss each other: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U151 — The digest of a prefund correction leaves out its epoch
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.correction_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"amount":"1000","corrected_amount":"900","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U152 — A settlement destination proposed under an older authority epoch is approved
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_settlement_destination: -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/recovery.test.ts` › a stop recorded after the backup is lost with the primary: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2/, but the command succeeded: {"book_id":"<uuid>","version":2,"usable_from":"<time>","destination_id":"<uuid>","cooling_seconds":86400}
+```
+
+## U153 — The approval of a settlement destination reads the authority epoch without holding it
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_settlement_destination: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/epochs.test.ts` › an approval and an advance at the same time cannot miss each other: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U154 — The digest of a settlement destination leaves out its epoch
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.destination_approval_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"book_id":"<uuid>","version":1,"usable_from":"<time>","destination_id":"<uuid>","cooling_seconds":0}
+```
+
+## U155 — A change of payout limits proposed under an older authority epoch is approved
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_payout_limits: -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2; propose again/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"50000","payout_velocity_seconds":3600,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>","change_id":"<uuid>","limits_versio
+```
+
+## U156 — The approval of a change of payout limits reads the authority epoch without holding it
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_payout_limits: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/epochs.test.ts` › an approval and an advance at the same time cannot miss each other: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U157 — The digest of a change of payout limits leaves out its epoch
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.limits_approval_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"50000","payout_velocity_seconds":3600,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>","change_id":"<uuid>","limits_versio
+```
+
+## U158 — An invoice reversal proposed under an older authority epoch is approved
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_invoice_reversal: -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/recovery.test.ts` › a stop recorded after the backup is lost with the primary: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2/, but the command succeeded: {"state":"REVERSED","invoice_id":"<uuid>","journal_id":"<uuid>"}
+```
+
+## U159 — The approval of an invoice reversal reads the authority epoch without holding it
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_invoice_reversal: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/epochs.test.ts` › an approval and an advance at the same time cannot miss each other: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U160 — The digest of an invoice reversal leaves out its epoch
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.reversal_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"state":"REVERSED","invoice_id":"<uuid>","journal_id":"<uuid>"}
+```
+
+## U161 — The exposure leaves out the settlement destination
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr.book_exposure: FROM vr.latest_settlement_destination(b.book_id) d WHERE false), -- UNSAFE: the destination is not shown`
+
+Probe `tests/postgres/resume.test.ts` › the exposure names the settlement destination, the payout limits and the approved batches: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /exposure changed/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":5,"execution_state":"ACTIVE"}
+```
+
+## U162 — The exposure leaves out the payout limits
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr.book_exposure: 'payout_limits', CASE b.book_class WHEN 'NONE' -- UNSAFE: the limits are not shown`
+
+Probe `tests/postgres/resume.test.ts` › the exposure names the settlement destination, the payout limits and the approved batches: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /exposure changed/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":5,"execution_state":"ACTIVE"}
+```
+
+## U163 — The exposure leaves out the approved batches
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr.book_exposure: WHERE false)) -- UNSAFE: the batches are not shown`
+
+Probe `tests/postgres/resume.test.ts` › the exposure names the settlement destination, the payout limits and the approved batches: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /exposure changed/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":5,"execution_state":"ACTIVE"}
 ```

@@ -1,5 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
-// concurrent runs, and the security catalog invariants the last migration enforces.
+// concurrent runs, the security catalog invariants the last migration enforces, and a migration over
+// rows written before it (0030).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -9,7 +10,10 @@ import { describe, test } from 'node:test';
 import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { COMMANDS } from '../../modules/finance/kernel.ts';
-import { admin, conn, IDENTITY_COLUMNS_SQL, state } from './harness.ts';
+import {
+  admin, adminFor, approveBatch, approveDestination, assertBookIntegrity, commitBatch, conn, databaseAt, financeFor,
+  IDENTITY_COLUMNS_SQL, merchantWorld, nonZero, prefund, proposeBatch, rejectsWith, state,
+} from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
 const ledger = async () => (await admin.query<{ version: string; name: string; checksum: string }>(
@@ -49,6 +53,31 @@ describe('migrations', () => {
       rmSync(missing, { recursive: true, force: true });
     }
     assert.deepEqual(await ledger(), before);
+  });
+
+  test('0030 applies over settlement batches proposed before it: they name no authority epoch and settle nothing, and '
+     + 'finance still takes them back', async () => {
+    const db = await databaseAt('vr_upgrade', '0029');
+    const w = await merchantWorld({ database: db });
+    const f = await financeFor(w.tenant, db);
+    await prefund(w, '1000');
+    const d = await approveDestination(w, f);
+    const propose = () => proposeBatch(f.makerA, w.book, d.destination_id, ['600', '400']);
+    const [approved, undecided] = [await propose(), await propose()];
+    await approveBatch(f.checkerB, approved);
+
+    assert.equal((await migrate({ ...migrator, database: db })).applied[0], '0030_batch_epoch');
+    const older = /settlement batch was proposed under authority epoch none; current epoch is 1/;
+    await rejectsWith(commitBatch(w.ops, approved.proposal_id, approved.payload_digest), 'VR423', older);
+    await rejectsWith(approveBatch(f.checkerB, undecided), 'VR423', older);
+    const reason = 'proposed before batches named an epoch';
+    await f.checkerB.call('cancel_settlement_batch', [approved.proposal_id, approved.payload_digest, reason]);
+    await f.checkerB.call('reject_settlement_batch', [undecided.proposal_id, undecided.payload_digest, reason]);
+    assert.deepEqual(await nonZero(w.book, adminFor(db)), { P100: 1000n, M200: 1000n });
+    const anew = await propose();
+    await approveBatch(f.checkerB, anew);
+    assert.equal((await commitBatch(w.ops, anew.proposal_id, anew.payload_digest)).state, 'COMMITTED');
+    await assertBookIntegrity(w.book, adminFor(db));
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

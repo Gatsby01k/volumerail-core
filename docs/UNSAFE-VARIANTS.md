@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 115 killed, 29 held, 144 in total.**
+**Result: every variant behaved as expected — 119 killed, 29 held, 148 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -159,6 +159,10 @@ These variants show that these particular defects are detected. They do not show
 | U142 | A batch is cancelled only while its tenant and its book are open | An approved batch is taken back while the tenant is paused or the book is frozen, before anything could commit from it again | KILLED | **KILLED** |
 | U143 | An obligation is written into a cancelled batch | A cancelled batch owes nothing: it is recomputed at the end of every transaction that writes an obligation | KILLED | **KILLED** |
 | U144 | A merchant login reads who cancelled its settlement batch | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
+| U145 | A settlement batch approved before a recovery is committed after it | A batch restored from a backup settles nothing: the lost primary may have committed it already, or cancelled it | KILLED | **KILLED** |
+| U146 | A settlement batch proposed before a recovery is approved after it | A proposal restored from a backup is not approved: the lost primary may have approved and committed it | KILLED | **KILLED** |
+| U147 | A settlement commit reads the authority epoch without holding it | A commit and an advance of the epoch at the same time wait for each other: nothing commits under an epoch that is over | KILLED | **KILLED** |
+| U148 | The digest of a settlement batch leaves out its epoch | The checker approves a batch with the epoch it was proposed under: an older batch given the current one no longer digests | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -2452,4 +2456,60 @@ AssertionError [ERR_ASSERTION]: identities a merchant login can read
 +   'settlement_batch: t_finance_<id>'
 + ]
 - []
+```
+
+## U145 — A settlement batch approved before a recovery is committed after it
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr_api.commit_settlement: IF false THEN -- UNSAFE: a batch of an older epoch commits`
+
+Probe `tests/postgres/recovery.test.ts` › a settlement batch proposed before the recovery settles nothing after it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /settlement batch was proposed under authority epoch 1; current epoch is 2/, but the command succeeded: {"lines":[{"line":1,"state":"OPEN","amount":"600","journal_id":"<uuid>","obligation_id":"<uuid>"},{"line":2,"state":"OPEN","amount":"400","journal_id":"<uuid>","obligation_id":"<uuid>"}],"state":"COMMITTED","total":"1000","batch_id":"<uuid>","replaye
+```
+
+## U146 — A settlement batch proposed before a recovery is approved after it
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr_api.approve_settlement_batch: IF false THEN -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/recovery.test.ts` › a settlement batch proposed before the recovery settles nothing after it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /settlement batch was proposed under authority epoch 1; current epoch is 2/, but the command succeeded: {"state":"APPROVED","total":"200","due_at":"<time>","batch_id":"<uuid>","expires_at":"<time>","destination_version":1}
+```
+
+## U147 — A settlement commit reads the authority epoch without holding it
+
+Mirrors the foundation's control: Dispatch authority (T2): "gateway locks instruction, scope/epoch and reservation".
+
+Edits:
+
+- `vr_api.commit_settlement: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/batches.test.ts` › the authority epoch fences a batch proposed or approved under an older one: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U148 — The digest of a settlement batch leaves out its epoch
+
+Mirrors the foundation's control: Settlement: "distinct approval and immutable instruction hash".
+
+Edits:
+
+- `vr.settlement_batch_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/batches.test.ts` › the authority epoch fences a batch proposed or approved under an older one: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"state":"APPROVED","total":"300","due_at":"<time>","batch_id":"<uuid>","expires_at":"<time>","destination_version":1}
 ```

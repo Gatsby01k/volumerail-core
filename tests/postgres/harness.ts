@@ -9,12 +9,14 @@
 
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { databaseAccessSql, purposeGroup, type Purpose } from '../../db/bootstrap.ts';
+import { createKernelDatabase, databaseAccessSql, purposeGroup, type Purpose } from '../../db/bootstrap.ts';
+import { loadMigrations, migrate } from '../../db/migrate.ts';
 import { scramVerifier } from '../../db/scram.ts';
 import { Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
@@ -171,6 +173,24 @@ export async function copyDatabase(prefix: string, source = state.database): Pro
   }
   scratch.add(name);
   await adminFor(name).query(databaseAccessSql(name));
+  return name;
+}
+
+/** A new scratch database as it was after one migration ('0029'): a test fills it and applies the later ones. */
+export async function databaseAt(prefix: string, version: string): Promise<string> {
+  if (!SCRATCH_PREFIX.test(prefix)) throw new Error(`invalid scratch database prefix ${prefix}`);
+  const files = loadMigrations().filter((f) => f.version <= version);
+  if (files.at(-1)?.version !== version) throw new Error(`no migration ${version}`);
+  const name = `${prefix}_${uid(4)}`;
+  const dir = mkdtempSync(join(tmpdir(), 'vr-migrations-'));
+  try {
+    for (const f of files) writeFileSync(join(dir, `${f.version}_${f.name}.sql`), f.sql);
+    await createKernelDatabase(state, name);
+    scratch.add(name);
+    await migrate({ ...conn, database: name, user: 'vr_migrator', password: state.migratorPassword, dir });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   return name;
 }
 

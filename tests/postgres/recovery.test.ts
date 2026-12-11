@@ -12,6 +12,8 @@
 //   - once the inventory is complete, holds without a receipt are released and tenants resume
 //     one by one, each on two people's approval (0013). Old instructions stay fenced by the epoch.
 //     The perimeter with the gap stays frozen: an approval cannot unfreeze it.
+// A settlement batch names the epoch it was proposed under (0030), so a restored one settles nothing either: the
+// primary may have committed it, or finance cancelled it there, after the backup.
 //
 // Receipts are controlled test inputs that stand in for the independent receipt store. Nothing
 // here proves real storage, signatures, a provider or an infrastructure restore. The primary is
@@ -21,10 +23,11 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type pg from 'pg';
 import { migrate } from '../../db/migrate.ts';
+import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  adminFor, approveResume, assertBookIntegrity, copyDatabase, dispatch, dropDatabase, executed, financeFor, merchantWorld,
-  nonZero, observe, payout, prefund, proposeResume, proposeUnfreeze, provisioner, rejectsWith, row, scalar, sleep, state,
-  uid, worldIn,
+  adminFor, approveBatch, approveDestination, approveResume, assertBookIntegrity, commitBatch, copyDatabase, dispatch,
+  dropDatabase, executed, financeFor, merchantWorld, nonZero, observe, payout, prefund, proposeBatch, proposeResume,
+  proposeUnfreeze, provisioner, rejectsWith, row, scalar, sleep, state, uid, worldIn, type BatchProposal,
 } from './harness.ts';
 
 /** What the gateway writes to the independent receipt store before it sends. */
@@ -255,6 +258,72 @@ describe('restore from backup', () => {
     await rejectsWith(w.recon.call('reconstruct_dispatch', receiptH), 'VR412', /no recovery is open/);
     // H had no receipt: it was never sent, and is released now.
     assert.equal((await w.api.call<{ state: string }>('cancel_order', [h.order_id])).state, 'CANCELLED');
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('a settlement batch proposed before the recovery settles nothing after it, whatever became of it on the lost '
+     + 'primary: finance takes it back, and what is still owed settles through a batch proposed anew', async () => {
+    // --- The primary: three batches of one merchant, and a backup before any of them ended ----------------------
+    const primary = await copyDatabase('vr_primary');
+    const w = await merchantWorld({ database: primary });
+    const f = await financeFor(w.tenant, primary);
+    await prefund(w, '10000');
+    const d = await approveDestination(w, f);
+    const propose = (k: Kernel, amounts: string[]) => proposeBatch(k, w.book, d.destination_id, amounts);
+    const commit = (k: Kernel, p: BatchProposal) => commitBatch(k, p.proposal_id, p.payload_digest);
+    const cancel = (k: Kernel, p: BatchProposal, reason: string) =>
+      k.call<{ state: string }>('cancel_settlement_batch', [p.proposal_id, p.payload_digest, reason]);
+    const [a, b, c] = [await propose(f.makerA, ['600', '400']), await propose(f.makerA, ['300']),
+                       await propose(f.makerA, ['200'])];
+    await approveBatch(f.checkerB, a);
+    await approveBatch(f.checkerB, b);
+    const backup = await copyDatabase('vr_backup', primary);
+
+    // After the backup A is committed, B cancelled, and C approved and committed; then the primary is lost.
+    await commit(w.ops, a);
+    await cancel(f.checkerB, b, 'the statement behind the batch was wrong');
+    await approveBatch(f.checkerB, c);
+    await commit(w.ops, c);
+    assert.deepEqual(await nonZero(w.book, adminFor(primary)), { P100: 8800n, P140: 1200n, M200: 8800n, M240: 1200n });
+    await dropDatabase(primary);
+
+    // --- Restore: the backup holds A and B as approved and C as undecided, and no settlement ---------------------
+    assert.deepEqual((await migrate(migrator(backup))).applied, []);
+    const db = adminFor(backup);
+    const states = () => Promise.all([a, b, c].map((p) => scalar(
+      `SELECT coalesce((SELECT b.state FROM vr.settlement_batch b WHERE b.batch_id = $1),
+                       (SELECT x.decision FROM vr.approval_consumption x WHERE x.proposal_id = $1), 'undecided')`,
+      [p.proposal_id], db)));
+    assert.deepEqual(await states(), ['APPROVED', 'APPROVED', 'undecided']);
+    const whole = { P100: 10000n, M200: 10000n };
+    assert.deepEqual(await nonZero(w.book, db), whole);
+    const r = await worldIn(w, backup);
+    const g = await financeFor(w.tenant, backup);
+    const prov = await provisioner(backup);
+    const recovery = await prov.call<{ recovery_id: string; recovery_epoch: number }>('prov_begin_recovery',
+      ['primary lost; restored from the last backup']);
+
+    // While the recovery keeps the tenant paused, finance proposes anew what the processor's statement shows was never
+    // settled, here B's line. Nothing is committed yet, neither the restored batches nor the new one.
+    const anew = await propose(g.makerA, ['300']);
+    await approveBatch(g.checkerB, anew);
+    for (const p of [a, b, anew]) await rejectsWith(commit(r.ops, p), 'VR423', /paused/);
+    await prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 0]);
+    await approveResume(g.checkerB, await proposeResume(r));
+
+    // --- Resumed: the restored batches stay fenced, the new one settles ------------------------------------------
+    const older = new RegExp('settlement batch was proposed under authority epoch '
+      + `${recovery.recovery_epoch - 1}; current epoch is ${recovery.recovery_epoch}`);
+    for (const p of [a, b]) await rejectsWith(commit(r.ops, p), 'VR423', older);
+    await rejectsWith(approveBatch(g.checkerB, c), 'VR423', older);
+    assert.deepEqual(await states(), ['APPROVED', 'APPROVED', 'undecided']);
+    assert.deepEqual(await nonZero(w.book, db), whole);
+    // Taking authority away needs no epoch: finance closes them.
+    for (const p of [a, b]) await cancel(g.checkerB, p, 'approved before the recovery');
+    await g.checkerB.call('reject_settlement_batch', [c.proposal_id, c.payload_digest, 'proposed before the recovery']);
+    assert.deepEqual(await states(), ['CANCELLED', 'CANCELLED', 'REJECTED']);
+    assert.equal((await commit(r.ops, anew)).state, 'COMMITTED');
+    assert.deepEqual(await nonZero(w.book, db), { P100: 9700n, P140: 300n, M200: 9700n, M240: 300n });
     await assertBookIntegrity(w.book, db);
   });
 });

@@ -155,6 +155,10 @@ const COMMITS_CANCELLED: FunctionEdit = {
   find: "  IF b.state <> 'APPROVED' THEN",
   replace: "  IF b.state NOT IN ('APPROVED', 'CANCELLED') THEN -- UNSAFE: a cancelled batch commits",
 };
+const BATCH_DIGEST = 'vr.settlement_batch_digest(vr.approval_proposal)';
+const BATCH_EPOCH = { file: T.batches, test: 'the authority epoch fences a batch proposed or approved under an older one' };
+const BATCH_RESTORED = { file: T.recovery, test: 'a settlement batch proposed before the recovery settles nothing after it' };
+const RESTORED_MONEY = 'Boundary between a restore and external money: "No fresh submission before gap reconstructed"';
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -2057,6 +2061,61 @@ const LISTED: UnsafeVariant[] = [
     foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
     edits: [{ kind: 'grant', table: 'vr.settlement_batch', role: 'vr_rt_api' }],
     probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U145',
+    title: 'A settlement batch approved before a recovery is committed after it',
+    property: 'A batch restored from a backup settles nothing: the lost primary may have committed it already, or '
+            + 'cancelled it',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: COMMIT_SETTLEMENT,
+      find: '  IF p.authorization_epoch IS DISTINCT FROM v_epoch THEN',
+      replace: '  IF false THEN -- UNSAFE: a batch of an older epoch commits',
+    }],
+    probes: [BATCH_RESTORED],
+    expect: 'killed',
+  },
+  {
+    id: 'U146',
+    title: 'A settlement batch proposed before a recovery is approved after it',
+    property: 'A proposal restored from a backup is not approved: the lost primary may have approved and committed it',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH,
+      find: '  IF p.authorization_epoch IS DISTINCT FROM v_epoch THEN',
+      replace: '  IF false THEN -- UNSAFE: a proposal of an older epoch is approved',
+    }],
+    probes: [BATCH_RESTORED],
+    expect: 'killed',
+  },
+  {
+    id: 'U147',
+    title: 'A settlement commit reads the authority epoch without holding it',
+    property: 'A commit and an advance of the epoch at the same time wait for each other: nothing commits under an epoch '
+            + 'that is over',
+    foundation: 'Dispatch authority (T2): "gateway locks instruction, scope/epoch and reservation"',
+    edits: [{
+      kind: 'function', fn: COMMIT_SETTLEMENT,
+      find: '  v_epoch := vr.lock_epoch();',
+      replace: '  SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held',
+    }],
+    probes: [BATCH_EPOCH],
+    expect: 'killed',
+  },
+  {
+    id: 'U148',
+    title: 'The digest of a settlement batch leaves out its epoch',
+    property: 'The checker approves a batch with the epoch it was proposed under: an older batch given the current one no '
+            + 'longer digests',
+    foundation: 'Settlement: "distinct approval and immutable instruction hash"',
+    edits: [{
+      kind: 'function', fn: BATCH_DIGEST,
+      find: "    'authorization_epoch', p.authorization_epoch::text,",
+      replace: '    -- UNSAFE: the digest leaves out the epoch',
+    }],
+    probes: [BATCH_EPOCH],
     expect: 'killed',
   },
 ];

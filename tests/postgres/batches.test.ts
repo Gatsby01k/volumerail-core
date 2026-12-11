@@ -1,14 +1,15 @@
 // Settlement batches (0024): a finance maker proposes a batch of lines to the destination in force, a
 // different person approves its exact digest, and operations commits exactly the approved batch, once. The
-// batch follows its lines: one receipt never completes it, and an overdue remainder stays visible.
+// batch follows its lines: one receipt never completes it, and an overdue remainder stays visible. A batch is
+// approved and committed only under the authority epoch it was proposed under (0030).
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   admin, approveBatch, approveDestination, assertBookIntegrity, bound, commitBatch, cooled, merchantWorld, nonZero,
-  observe, outboxTypes, person, prefund, proposeBatch, rejectsWith, resume, row, scalar, settle, settlementDestination,
-  settlementFinance, sleep, uid, uuid,
-  type MerchantWorld,
+  observe, outboxTypes, person, prefund, proposeBatch, provisioner, rejectsWith, resume, row, scalar, settle,
+  settlementDestination, settlementFinance, sleep, uid, uuid, waitsForLock,
+  type BatchProposal, type MerchantWorld,
 } from './harness.ts';
 
 const receipt = async (w: MerchantWorld, amount: string) => {
@@ -20,6 +21,18 @@ const allocate = (w: MerchantWorld, receiptId: string, obligationId: string, amo
 const batchState = (batch: string) => scalar<string>('SELECT state FROM vr.settlement_batch WHERE batch_id = $1', [batch]);
 const lineCount = (batch: string) =>
   scalar<string>('SELECT count(*)::text FROM vr.obligation WHERE settlement_batch_id = $1', [batch]);
+/** A superuser's write that no trigger sees. */
+async function behindTheTriggers(sql: string, params: unknown[]): Promise<void> {
+  const client = await admin.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL session_replication_role = replica');
+    await client.query(sql, params);
+    await client.query('COMMIT');
+  } finally {
+    client.release();
+  }
+}
 
 describe('settlement batches', () => {
   test('a finance maker proposes a batch, a different person approves its digest, operations commits it once', async () => {
@@ -117,16 +130,8 @@ describe('settlement batches', () => {
     await rejectsWith(admin.query(`UPDATE vr.settlement_batch SET state = 'COMMITTED', committed_at = now()
                                     WHERE batch_id = $1`, [one.proposal_id]), 'VR500', /does not match its approved lines/);
     // One edited behind the triggers' back, the same total split another way, no longer digests.
-    const client = await admin.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query('SET LOCAL session_replication_role = replica');
-      await client.query('UPDATE vr.approval_proposal SET settlement_lines = $2 WHERE proposal_id = $1',
-        [one.proposal_id, '{4999,1}']);
-      await client.query('COMMIT');
-    } finally {
-      client.release();
-    }
+    await behindTheTriggers('UPDATE vr.approval_proposal SET settlement_lines = $2 WHERE proposal_id = $1',
+      [one.proposal_id, '{4999,1}']);
     await rejectsWith(commitBatch(w.ops, one.proposal_id, one.payload_digest), 'VR409', /does not match its approval/);
     assert.equal(await batchState(one.proposal_id), 'APPROVED');
 
@@ -224,6 +229,95 @@ describe('settlement batches', () => {
     const c = await commitBatch(w.ops, p.proposal_id, p.payload_digest);
     assert.deepEqual(c.lines.map((l) => l.amount), ['600', '300', '200']);
     assert.deepEqual(await nonZero(w.book), { P140: 1100n, M240: 1100n });
+    await assertBookIntegrity(w.book);
+  });
+
+  test('the authority epoch fences a batch proposed or approved under an older one, and an advance and a commit at the '
+     + 'same time cannot miss each other', async () => {
+    const w = await merchantWorld();
+    const f = await settlementFinance(w);
+    const d = await settlementDestination(w);
+    await prefund(w, '10000');
+    const prov = await provisioner();
+    const epoch = () => scalar<number>('SELECT current_epoch::int FROM vr.authority_epoch');
+    const propose = (amounts: string[]) => proposeBatch(f.makerA, w.book, d.destination_id, amounts);
+    const approved = async (amounts: string[]) => {
+      const p = await propose(amounts);
+      await approveBatch(f.checkerB, p);
+      return p;
+    };
+    const commit = (k: typeof w.ops, p: BatchProposal) => commitBatch(k, p.proposal_id, p.payload_digest);
+
+    // A batch names the epoch in force when it was proposed, and no other proposal names one, whoever writes it.
+    const before = await epoch();
+    const undecided = await propose(['300']);
+    const batch = await approved(['600', '400']);
+    assert.deepEqual((await w.api.pool.query(
+      `SELECT action, authorization_epoch::int AS epoch FROM vr.approval_proposal ORDER BY created_at`)).rows,
+      [{ action: 'SETTLEMENT_DESTINATION', epoch: null }, { action: 'SETTLEMENT_BATCH', epoch: before },
+       { action: 'SETTLEMENT_BATCH', epoch: before }]);
+    for (const [action, value] of [['SETTLEMENT_BATCH', 'NULL'], ['SETTLEMENT_DESTINATION', String(before)]]) {
+      await rejectsWith(admin.query(
+        `INSERT INTO vr.approval_proposal
+         SELECT (jsonb_populate_record(p, jsonb_build_object('proposal_id', gen_random_uuid(),
+                                                             'authorization_epoch', ${value}::bigint))).*
+           FROM vr.approval_proposal p WHERE p.tenant_id = $1 AND p.action = $2 LIMIT 1`, [w.tenant, action]), '23514',
+        /violates check constraint "approval_proposal_epoch"/);
+    }
+
+    // After an advance neither the approval nor the commit of an older batch goes through.
+    await prov.call('prov_advance_epoch');
+    const older = new RegExp('settlement batch was proposed under authority epoch '
+      + `${before}; current epoch is ${before + 1}`);
+    await rejectsWith(approveBatch(f.checkerB, undecided), 'VR423', older);
+    await rejectsWith(commit(w.ops, batch), 'VR423', older);
+    // The epoch is part of what was approved: written into the old batch behind the triggers' back, the current one no
+    // longer digests.
+    await behindTheTriggers('UPDATE vr.approval_proposal SET authorization_epoch = $2 WHERE proposal_id = ANY ($1)',
+      [[undecided.proposal_id, batch.proposal_id], before + 1]);
+    await rejectsWith(approveBatch(f.checkerB, undecided), 'VR409', /approved digest does not match the proposal/);
+    await rejectsWith(commit(w.ops, batch), 'VR409', /does not match its approval/);
+    assert.deepEqual([await batchState(batch.proposal_id), await lineCount(batch.proposal_id)], ['APPROVED', '0']);
+    assert.deepEqual(await nonZero(w.book), { P100: 10000n, M200: 10000n });
+
+    // A commit holds the epoch until it ends: an advance at the same time waits for it, and the commit stands.
+    const first = await approved(['100']);
+    let reached!: () => void;
+    let release!: () => void;
+    const atCommit = new Promise<void>((r) => { reached = r; });
+    const gate = new Promise<void>((r) => { release = r; });
+    const slow = await bound('operations', w.tenant, await person('operations-b'),
+                             { maxAttempts: 1, beforeCommit: async () => { reached(); await gate; } });
+    try {
+      const key = `settle-${uid()}`;
+      const committing = settle([commitBatch(slow, first.proposal_id, first.payload_digest, key)]);
+      await Promise.race([atCommit, committing]);
+      const advancing = settle([prov.call<number>('prov_advance_epoch')]);
+      await waitsForLock(prov);
+      release();
+      assert.deepEqual((await committing).ok.map((c) => c.state), ['COMMITTED']);
+      assert.equal((await advancing).ok.length, 1);
+      // Its replay under the new epoch returns what was committed, and commits nothing.
+      const replay = await commitBatch(w.ops, first.proposal_id, first.payload_digest, key);
+      assert.deepEqual([replay.state, replay.replayed, await lineCount(first.proposal_id)], ['COMMITTED', true, '1']);
+    } finally {
+      release();
+    }
+    // An advance not yet committed holds it: the commit waits, and then finds the epoch moved on.
+    const second = await approved(['200']);
+    const client = await admin.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('UPDATE vr.authority_epoch SET current_epoch = current_epoch + 1, changed_at = now()');
+      const committing = settle([commit(w.ops, second)]);
+      await waitsForLock(w.ops);
+      await client.query('COMMIT');
+      assert.deepEqual((await committing).errors.map((e) => e.code), ['VR423']);
+    } finally {
+      client.release(true);
+    }
+    assert.deepEqual([await batchState(second.proposal_id), await lineCount(second.proposal_id)], ['APPROVED', '0']);
+    assert.deepEqual(await nonZero(w.book), { P100: 9900n, P140: 100n, M200: 9900n, M240: 100n });
     await assertBookIntegrity(w.book);
   });
 });

@@ -12,7 +12,7 @@ import {
   admin, approveBatch, approveResume, approveUnfreeze, assertBookIntegrity, bound, contradictedPrefund, executed,
   financeFor, journals, merchantWorld, nonZero, person, platformWorld, prefund, proposeBatch, proposeDestination,
   proposeResume, proposeUnfreeze, rejectsWith, row, scalar, settle, settlementDestination, settlementFinance, sha,
-  sleep, uid, uuid, type MerchantWorld,
+  sleep, uid, uuid, waitsForLock, type MerchantWorld,
 } from './harness.ts';
 
 interface Proposed { proposal_id: string; payload_digest: string }
@@ -86,16 +86,6 @@ const events = async (ps: Proposed[]) => (await admin.query(
 const announced = (p: Proposed, action: string, book: string | null) => ({
   events: ['approval.proposed', 'approval.withdrawn'], withdrawn: { proposal_id: p.proposal_id, action, book_id: book },
 });
-/** Until a login of `k` waits for a lock that another transaction holds. */
-async function waitsForLock(k: Kernel): Promise<void> {
-  for (let i = 0; i < 250; i++) {
-    const waiting = await scalar<number>(
-      `SELECT count(*)::int FROM pg_stat_activity WHERE usename = $1 AND wait_event_type = 'Lock'`, [k.login]);
-    if (waiting > 0) return;
-    await sleep(20);
-  }
-  throw new Error(`${k.login} never waited for a lock`);
-}
 
 describe('withdrawal by the maker', () => {
   test('a maker withdraws their own proposal with a reason and its exact digest, in any of their logins of the '

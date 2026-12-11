@@ -1,6 +1,6 @@
 {
   "$comment": "P0 lifecycle transitions. Anything not listed is forbidden and refused by the database (VR412). Source: Master Foundation v1.2.0, system architecture §4-§6 and durable contracts §3-§4. P0 runs one attempt per order (generation = 1).",
-  "version": "p0-2026-12-09",
+  "version": "p0-2026-12-11",
   "machines": {
     "order": {
       "initial": "RESERVED",
@@ -46,8 +46,8 @@
     },
     "settlement_batch": {
       "initial": "APPROVED",
-      "terminal": ["RECEIVED"],
-      "transitions": [["APPROVED", "COMMITTED"], ["COMMITTED", "PARTIAL"], ["COMMITTED", "RECEIVED"], ["PARTIAL", "RECEIVED"]]
+      "terminal": ["CANCELLED", "RECEIVED"],
+      "transitions": [["APPROVED", "CANCELLED"], ["APPROVED", "COMMITTED"], ["COMMITTED", "PARTIAL"], ["COMMITTED", "RECEIVED"], ["PARTIAL", "RECEIVED"]]
     },
     "invoice": {
       "initial": "ISSUED",

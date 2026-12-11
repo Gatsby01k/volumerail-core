@@ -8,8 +8,9 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import { deliverOnce } from '../../modules/notifications/worker.ts';
 import {
-  admin, approveDestination, bound, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL, merchantWorld,
-  notificationChannel, payout, person, proposeBatch, rejectsWith, resume, scalar, settleBatch, uid, type MerchantWorld,
+  admin, approveBatch, approveDestination, bound, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL,
+  merchantWorld, notificationChannel, payout, person, proposeBatch, rejectsWith, resume, scalar, settleBatch, uid,
+  type MerchantWorld,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -27,7 +28,7 @@ interface Identity { table: string; column: string }
 
 const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'notification_channel',
                   'observation', 'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
-                  'settlement_destination'];
+                  'settlement_batch', 'settlement_destination'];
 /** Service logins read delivery attempts too, which the merchant-facing group does not read at all. */
 const SERVICE_NARROWED = [...NARROWED, 'notification_attempt'].sort();
 
@@ -74,11 +75,13 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
 
 /** A merchant tenant after two people allowlist a destination and correct a prefund, a payout that a
  *  merchant's checker approved goes out through the gateway and one the checker rejected is released, two
- *  people approve a settlement batch that operations commits, a finance checker rejects another, operations
- *  revokes the destination, the tenant is paused and resumed by two people, two people raise the book's
- *  payout limits, the notifications worker delivers the tenant's events, and operations disables a channel. */
+ *  people approve a settlement batch that operations commits, a finance checker rejects another, a third
+ *  finance person cancels one that two people approved, operations revokes the destination, the tenant is
+ *  paused and resumed by two people, two people raise the book's payout limits, the notifications worker
+ *  delivers the tenant's events, and operations disables a channel. */
 async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>>;
-                                       checker: { login: string; person: string } }> {
+                                       checker: { login: string; person: string };
+                                       canceller: { login: string; person: string } }> {
   const w = await merchantWorld({ payoutReview: 'default' });
   const fin = await financeFor(w.tenant);
   const checkerPerson = await person('merchant-checker');
@@ -101,6 +104,12 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   const wrong = await proposeBatch(fin.makerA, w.book, d.destination_id, ['300']);
   await fin.checkerB.call('reject_settlement_batch', [wrong.proposal_id, wrong.payload_digest,
                                                       'the lines do not match the payable statement']);
+  const dropped = await proposeBatch(fin.makerA, w.book, d.destination_id, ['200']);
+  await approveBatch(fin.checkerB, dropped);
+  const cancellerPerson = await person('finance-c');
+  const canceller = await bound('finance', w.tenant, cancellerPerson);
+  await canceller.call('cancel_settlement_batch', [dropped.proposal_id, dropped.payload_digest,
+                                                   'the merchant disputes the statement behind it']);
   await w.ops.call('revoke_settlement_destination', [w.book, 'the merchant reported a compromised account']);
   await w.ops.call('pause_tenant', ['the merchant reported a compromised account']);
   await resume(w, fin);
@@ -114,7 +123,8 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   const sent = await deliverOnce(w.recon, { send: async () => ({ status: 200 }) }, new Map([['key-2026-12', randomBytes(32)]]));
   assert.ok(sent.length > 0 && sent.every((s) => s.state === 'DELIVERED'));
   await w.ops.call('disable_notification_channel', [hooks.channel_id, 'the merchant moved to a new endpoint']);
-  return { w, fin, checker: { login: checker.login, person: checkerPerson } };
+  return { w, fin, checker: { login: checker.login, person: checkerPerson },
+           canceller: { login: canceller.login, person: cancellerPerson } };
 }
 
 describe('staff identities', () => {
@@ -182,14 +192,15 @@ describe('staff identities', () => {
     }
   });
 
-  test('after approvals, rejections, a correction, a payout, a settlement, a resume and notifications, nothing a merchant '
-     + 'or service login can read names a login or a person', async () => {
-    const { w, fin, checker } = await busyTenant();
+  test('after approvals, rejections, a cancellation, a correction, a payout, a settlement, a resume and notifications, '
+     + 'nothing a merchant or service login can read names a login or a person', async () => {
+    const { w, fin, checker, canceller } = await busyTenant();
     const { all, recorded } = await identitiesOf(w.tenant);
 
     // The tenant's rows did record staff, service and merchant logins and persons.
     for (const id of [fin.makerA.login, fin.personA, fin.checkerB.login, fin.personB, w.ops.login, w.gateway.login,
-                      w.evidence.login, w.recon.login, w.api.login, checker.login, checker.person]) {
+                      w.evidence.login, w.recon.login, w.api.login, checker.login, checker.person, canceller.login,
+                      canceller.person]) {
       assert.ok(recorded.has(id), `${id} is recorded in the tenant's rows`);
     }
     // A finance login, which reads whole rows, finds every one of them: the search works.

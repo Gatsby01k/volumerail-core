@@ -624,6 +624,43 @@ export async function dispatchReceipt(db: pg.Pool, instructionId: string): Promi
     p_payload_digest: i.payload_digest, p_authorization_epoch: i.authorization_epoch,
   };
 }
+/** What the merchant's own records hold of an order and its receipt does not, named as the parameters of its
+ *  reconstruction (0035). */
+export type OrderFacts = {
+  p_direction: string; p_merchant_ref: string; p_fee_cap: string; p_method: string | null;
+  p_beneficiary_digest: string | null; p_original_movement_ref: string | null;
+};
+export const orderFacts = (db: pg.Pool, orderId: string): Promise<OrderFacts> => row<OrderFacts>(
+  `SELECT o.direction AS p_direction, o.merchant_ref AS p_merchant_ref, o.fee_cap::text AS p_fee_cap, b.method AS p_method,
+          b.destination_digest AS p_beneficiary_digest, c.movement_ref AS p_original_movement_ref
+     FROM vr.payment_order o LEFT JOIN vr.beneficiary_version b USING (beneficiary_version_id)
+     LEFT JOIN vr.collection c ON c.collection_id = o.refund_of_collection_id
+    WHERE o.order_id = $1`, [orderId], db);
+export interface ReconstructionProposal extends Proposed { order_id: string; amount: string; fee_cap: string }
+export interface Reconstructed {
+  order_id: string; instruction_id: string; state: string; reserve_journal_id: string; dispatch_journal_id: string;
+}
+export const proposeReconstruction = (k: Kernel, receiptId: string, facts: OrderFacts, ttlSeconds = 600) =>
+  k.call<ReconstructionProposal>('propose_order_reconstruction', {
+    p_receipt_id: receiptId, ...facts, p_reason: 'the backup lacks this order', p_evidence_ref: `merchant-record-${uid()}`,
+    p_ttl_seconds: ttlSeconds,
+  });
+export const approveReconstruction = (k: Kernel, p: Proposed) =>
+  k.call<Reconstructed>('approve_order_reconstruction', [p.proposal_id, p.payload_digest]);
+
+/** An order's journals as the ledger identifies them: kind, recognition key, payload. */
+export async function journalsOf(db: pg.Pool, orderId: string): Promise<string[]> {
+  const r = await db.query<{ j: string }>(
+    `SELECT journal_kind || ' ' || recognition_key || ' ' || payload_hash AS j FROM vr.journal
+      WHERE order_id = $1 ORDER BY db_seq`, [orderId]);
+  return r.rows.map((x) => x.j);
+}
+/** The states of an order, its instruction and its principal. */
+export const orderStates = (db: pg.Pool, orderId: string) => row<Record<string, string>>(
+  `SELECT o.state AS "order", i.state AS instruction, r.principal_state AS principal
+     FROM vr.payment_order o JOIN vr.execution_instruction i USING (order_id) JOIN vr.reservation r USING (order_id)
+    WHERE o.order_id = $1`, [orderId], db);
+
 /** What it holds of a settlement: written before the committed batch leaves for the processor. */
 export type SettlementReceipt = {
   p_receipt_ref: string; p_perimeter_id: string; p_batch_id: string; p_payload_digest: string;

@@ -8,10 +8,10 @@
 //   - nothing restored is released, dispatched or sent while the receipt inventory is open, and
 //     no tenant resumes, although a resume may be proposed;
 //   - the order accepted after the backup is missing. Its receipt and its debit fail closed
-//     (frozen perimeter, incident, exception) pending an approved reconstruction;
+//     (frozen perimeter, incident) until two people reconstruct it (0035);
 //   - once the inventory is complete, holds without a receipt are released and tenants resume
 //     one by one, each on two people's approval (0013). Old instructions stay fenced by the epoch.
-//     The perimeter with the gap stays frozen: an approval cannot unfreeze it.
+//     The perimeter with the gap stays frozen until the missing order and its debit are in the ledger.
 // A settlement batch names the epoch it was proposed under (0030), so a restored one settles nothing either: the
 // primary may have committed it, or finance cancelled it there, after the backup. Every other proposal names it too
 // (0031), so one that was rejected or withdrawn after the backup is not approved now. The backup also brings back a
@@ -21,6 +21,7 @@
 // login are announced, as that of a channel is, so a receiver outside the lost database knows what had been stopped.
 //
 // A settlement that did go out after the backup has a receipt too (0032): tests/postgres/settlement-receipts.test.ts.
+// The reconstruction of a missing order in detail: tests/postgres/order-reconstruction.test.ts.
 //
 // Receipts are controlled test inputs that stand in for the independent receipt store. Nothing
 // here proves real storage, signatures, a provider or an infrastructure restore. The primary is
@@ -33,27 +34,14 @@ import { migrate } from '../../db/migrate.ts';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import type { Claimed } from '../../modules/notifications/worker.ts';
 import {
-  adminFor, apiKey, approveBatch, approveDestination, approveResume, assertBookIntegrity, commitBatch, copyDatabase,
-  dispatch, dispatchReceipt, dropDatabase, executed, financeFor, invoiceState, limitsOf, limitsWorld, loginId, lowerLimits,
-  merchantWorld, nonZero, notificationChannel, observe, payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch,
-  proposeCorrection, proposeDestination, proposeLimits, proposeResume, proposeReversal, proposeUnfreeze, provisioner,
+  adminFor, apiKey, approveBatch, approveDestination, approveReconstruction, approveResume, approveUnfreeze,
+  assertBookIntegrity, commitBatch, copyDatabase, dispatch, dispatchReceipt, dropDatabase, executed, financeFor,
+  invoiceState, journalsOf, limitsOf, limitsWorld, loginId, lowerLimits, merchantWorld, nonZero, notificationChannel,
+  observe, orderFacts, orderStates, payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeCorrection,
+  proposeDestination, proposeLimits, proposeReconstruction, proposeResume, proposeReversal, proposeUnfreeze, provisioner,
   rejectsWith, resume, row, scalar, sleep, state, stopsAtCommit, uid, waitsForLock, worldIn, type BatchProposal,
   type ControlProposal, type DispatchReceipt, type MerchantWorld, type Proposed, type TenantExposure,
 } from './harness.ts';
-
-/** An order's journals as the ledger identifies them: kind, recognition key, payload. */
-async function journalsOf(db: pg.Pool, orderId: string): Promise<string[]> {
-  const r = await db.query<{ j: string }>(
-    `SELECT journal_kind || ' ' || recognition_key || ' ' || payload_hash AS j FROM vr.journal
-      WHERE order_id = $1 ORDER BY db_seq`, [orderId]);
-  return r.rows.map((x) => x.j);
-}
-
-async function states(db: pg.Pool, orderId: string): Promise<Record<string, string>> {
-  return row<Record<string, string>>(`SELECT o.state AS "order", i.state AS instruction, r.principal_state AS principal
-                FROM vr.payment_order o JOIN vr.execution_instruction i USING (order_id) JOIN vr.reservation r USING (order_id)
-               WHERE o.order_id = $1`, [orderId], db);
-}
 
 async function untilExpired(db: pg.Pool, reservationId: string): Promise<void> {
   for (let i = 0; i < 100; i++) {
@@ -128,8 +116,11 @@ describe('restore from backup', () => {
     store.push(await dispatchReceipt(adminFor(primary), b.instruction_id));
     await dispatch(m1, b.instruction_id, 'UNKNOWN');                               // its result comes after the loss
     const [receiptA, receiptB] = store as [DispatchReceipt, DispatchReceipt];
+    const factsOfB = await orderFacts(adminFor(primary), b.order_id);              // the merchant's own record of B
     const primaryJournalsOfA = await journalsOf(adminFor(primary), a.order_id);
     assert.equal(primaryJournalsOfA.length, 3, 'reserve, dispatch and execution');
+    const primaryJournalsOfB = await journalsOf(adminFor(primary), b.order_id);
+    assert.equal(primaryJournalsOfB.length, 2, 'reserve and dispatch');
     await dropDatabase(primary);
 
     // --- Restore: migrations, journals, and what the backup holds --------------------------------
@@ -137,7 +128,7 @@ describe('restore from backup', () => {
     const db = adminFor(backup);
     await assertBookIntegrity(m1.book, db);
     await assertBookIntegrity(m2.book, db);
-    assert.deepEqual(await states(db, a.order_id), { order: 'RESERVED', instruction: 'PREPARED', principal: 'HELD' },
+    assert.deepEqual(await orderStates(db, a.order_id), { order: 'RESERVED', instruction: 'PREPARED', principal: 'HELD' },
       'A survives the snapshot; its dispatch and result do not');
     assert.equal(await scalar<number>('SELECT count(*)::int FROM vr.payment_order WHERE order_id = $1', [b.order_id], db), 0,
       'B was accepted after the backup');
@@ -170,12 +161,12 @@ describe('restore from backup', () => {
       source: 'STATUS_QUERY',
     });
     await rejectsWith(r1.recon.call('recognize_execution', [obsA]), 'VR412', /receipt is reconstructed first/);
-    assert.deepEqual(await states(db, a.order_id), { order: 'RESERVED', instruction: 'PREPARED', principal: 'HELD' });
+    assert.deepEqual(await orderStates(db, a.order_id), { order: 'RESERVED', instruction: 'PREPARED', principal: 'HELD' });
 
     // --- A's receipt: the dispatch is rebuilt under the original identity ------------------------
     const outA = await r1.recon.call<{ outcome: string; order_id: string; replayed: boolean }>('reconstruct_dispatch', receiptA);
     assert.deepEqual([outA.outcome, outA.order_id, outA.replayed], ['RECONSTRUCTED', a.order_id, false]);
-    assert.deepEqual(await states(db, a.order_id), { order: 'UNKNOWN', instruction: 'UNKNOWN', principal: 'IN_FLIGHT' },
+    assert.deepEqual(await orderStates(db, a.order_id), { order: 'UNKNOWN', instruction: 'UNKNOWN', principal: 'IN_FLIGHT' },
       'possibly sent: held in flight until external evidence');
     assert.equal((await r1.recon.call<{ replayed: boolean }>('reconstruct_dispatch', receiptA)).replayed, true);
     await rejectsWith(r1.recon.call('reconstruct_dispatch', { ...receiptA, p_amount: '1499' }), 'VR409');
@@ -188,15 +179,20 @@ describe('restore from backup', () => {
     assert.deepEqual(await journalsOf(db, a.order_id), primaryJournalsOfA);
 
     // --- B's receipt and debit: the backup does not hold B, so both fail closed ------------------
-    const outB = await r1.recon.call<{ outcome: string; book_frozen: boolean }>('reconstruct_dispatch', receiptB);
+    const outB = await r1.recon.call<{ outcome: string; receipt_id: string; book_frozen: boolean }>('reconstruct_dispatch',
+      receiptB);
     assert.deepEqual([outB.outcome, outB.book_frozen], ['MISSING_IDENTITY', true]);
     assert.deepEqual(await row('SELECT restriction_state, restriction_reason FROM vr.book WHERE book_id = $1', [m1.book], db),
       { restriction_state: 'FROZEN', restriction_reason: 'RECOVERY_MISSING_IDENTITY' });
     assert.equal(await scalar(
       `SELECT amount::text FROM vr.financial_incident WHERE book_id = $1 AND kind = 'RECOVERY_MISSING_IDENTITY'`, [m1.book], db),
       '900');
-    const debitB = await executed(r1, b.provider_execution_id, '900', { source: 'STATEMENT' });
-    assert.equal(debitB.outcome, 'UNKNOWN_IDENTITY_DEBIT', 'recorded as an exception, never as a reinvented order');
+    const obsB = await observe(r1, {
+      assertion: 'EXECUTED', amount: '900', providerExecutionId: b.provider_execution_id, movementRef: `exec-${uid()}`,
+      source: 'STATEMENT',
+    });
+    const debitB = () => r1.recon.call<{ outcome: string }>('recognize_execution', [obsB]);
+    assert.equal((await debitB()).outcome, 'PENDING_RECONSTRUCTION', 'it waits for B: no exception, no reinvented order');
     assert.equal(await scalar<number>('SELECT count(*)::int FROM vr.payment_order WHERE order_id = $1', [b.order_id], db), 0);
 
     // Each tenant sees its own receipts; the recovery authority sees them all.
@@ -222,18 +218,27 @@ describe('restore from backup', () => {
     assert.equal((await r2.api.call<{ state: string }>('cancel_order', [e.order_id])).state, 'CANCELLED');
     const f = await payout(r2, { amount: '250', feeCap: '5' });
     await dispatch(r2, f.instruction_id, 'ACKNOWLEDGED');
-    // m1 resumes too, but its perimeter stays frozen until B gets an approved reconstruction, which
-    // P0 does not implement: two people cannot unfreeze it.
+    // m1 resumes too, but its perimeter stays frozen: two people cannot unfreeze it while B is missing.
     await approveResume(f1.checkerB, await proposeResume(r1));
     await rejectsWith(payout(r1, { amount: '100' }), 'VR423', /frozen/);
-    await rejectsWith(proposeUnfreeze(r1), 'VR423', /RECOVERY_MISSING_IDENTITY.*approved reconstruction/);
+    await rejectsWith(proposeUnfreeze(r1), 'VR423', new RegExp(`missing from the ledger \\(order ${b.order_id} of receipt`));
+
+    // --- B comes back by two people in finance, from its receipt and the merchant's record --------
+    await approveReconstruction(f1.checkerB, await proposeReconstruction(f1.makerA, outB.receipt_id, factsOfB));
+    assert.deepEqual(await orderStates(db, b.order_id), { order: 'UNKNOWN', instruction: 'UNKNOWN', principal: 'IN_FLIGHT' });
+    assert.deepEqual(await journalsOf(db, b.order_id), primaryJournalsOfB, 'the journals of the lost primary');
+    await rejectsWith(r1.gateway.call('authorize_send', [b.instruction_id]), 'VR412', /not UNKNOWN/);
+    // Its debit is still not in the ledger, so the perimeter stays frozen until that evidence is presented again.
+    await rejectsWith(proposeUnfreeze(r1), 'VR423', /a debit that waited for its order is not in the ledger yet/);
+    assert.equal((await debitB()).outcome, 'EXECUTED');
+    await approveUnfreeze(f1.checkerB, await proposeUnfreeze(r1));
+    await payout(r1, { amount: '100' });
 
     // --- The restored books ----------------------------------------------------------------------
     await assertBookIntegrity(m1.book, db);
     await assertBookIntegrity(m2.book, db);
-    // m1: A executed (1500); A's fee cap still held (20); C released; B's 900 debit held as an
-    // exception (X900) against cash, while the merchant's claim (M200) survives as disputed.
-    assert.deepEqual(await nonZero(m1.book, db), { P100: 7580n, P120: 20n, M200: 8480n, M220: 20n, X900: 900n });
+    // m1: A and B executed (1500 and 900), their fee caps still held (20 and 15); C released; the new payout's 100 held.
+    assert.deepEqual(await nonZero(m1.book, db), { P100: 7465n, P120: 135n, M200: 7465n, M220: 135n });
     // m2: E released; F (250 + 5) reserved and in flight under the new epoch.
     assert.deepEqual(await nonZero(m2.book, db), { P100: 4745n, P120: 5n, P130: 250n, M200: 4745n, M220: 5n, M230: 250n });
   });
@@ -263,7 +268,7 @@ describe('restore from backup', () => {
     assert.equal(await scalar(
       `SELECT order_id::text FROM vr.financial_incident WHERE book_id = $1 AND kind = 'RECOVERY_CONFLICT'`, [w.book], db),
       g.order_id);
-    assert.deepEqual(await states(db, g.order_id), { order: 'RESERVED', instruction: 'PREPARED', principal: 'HELD' },
+    assert.deepEqual(await orderStates(db, g.order_id), { order: 'RESERVED', instruction: 'PREPARED', principal: 'HELD' },
       'a contradicting receipt changes nothing but the freeze');
 
     // The genuine receipt still reconstructs G (recording continues in a frozen perimeter).

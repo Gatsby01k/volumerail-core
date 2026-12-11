@@ -72,7 +72,7 @@ export function normalise(text: string): string {
     .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::\d{2})?)?/g, '<time>')
     .replace(/\b[0-9a-f]{24,}\b/g, '<hex>')
     .replace(/\b(t_[a-z]+_)[0-9a-f]{12}\b/g, '$1<id>')
-    .replace(/\b((?:idem|ref|exec|msg|prefund|collection|bank|al|s|f|k|r|m)-)[0-9a-f]{12}\b/g, '$1<id>');
+    .replace(/\b((?:idem|ref|refund|exec|executed|fee|receipt|record|msg|prefund|collection|bank|al|s|f|k|r|m)-)[0-9a-f]{12}\b/g, '$1<id>');
 }
 
 /** The failing assertion of one test from spec-reporter output: message lines up to the stack. */

@@ -86,6 +86,7 @@ const T = {
   withdrawal: 'tests/postgres/withdrawal.test.ts',
   cancellation: 'tests/postgres/cancellation.test.ts',
   epochs: 'tests/postgres/epochs.test.ts',
+  settlementReceipts: 'tests/postgres/settlement-receipts.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -161,6 +162,15 @@ const BATCH_EPOCH = { file: T.batches, test: 'the authority epoch fences a batch
 const BATCH_RESTORED = { file: T.recovery, test: 'a settlement batch proposed before the recovery settles nothing after it' };
 const RESTORED_MONEY = 'Boundary between a restore and external money: "No fresh submission before gap reconstructed"';
 const STOPS_LOST = { file: T.recovery, test: 'a stop recorded after the backup is lost with the primary' };
+const RECONSTRUCT_SETTLEMENT = 'vr_api.reconstruct_settlement(text,uuid,uuid,text,uuid[],text[],bigint)';
+const SETTLEMENT_REBUILT = { file: T.settlementReceipts, test: 'a settlement committed after the backup is rebuilt from its receipt' };
+const RECEIPT_UNFUNDED = { file: T.settlementReceipts, test: 'a receipt the restored book cannot pay for yet is counted' };
+const RECEIPT_CHECKED = { file: T.settlementReceipts, test: 'a receipt is checked against the backup' };
+const CANCEL_RECOVERY_RACE = { file: T.settlementReceipts, test: 'a cancellation of a batch and a recovery declared at the same time' };
+const ORIGINAL_KEYS = 'RB05: "Reconstruct missing identities and journals with original recognition keys"';
+const POTENTIALLY_SENT = 'Recovery targets: "After restore, all post-backup receipts are treated as potentially sent"';
+const NO_INVENTED_IDENTITY = 'Validation strategy: "Missing order/config … remain fail-closed pending approved reconstruction"';
+const EVERY_POSITION = 'RB05: "Reconcile every affected funding/obligation position"';
 const PROPOSAL_EPOCH = { file: T.epochs, test: 'after an advance no proposal made before it is approved' };
 const PROPOSAL_EPOCH_RACE = { file: T.epochs, test: 'an approval and an advance at the same time cannot miss each other' };
 const RECHECKED = 'Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created"';
@@ -2167,6 +2177,226 @@ const LISTED: UnsafeVariant[] = [
       replace: 'WHERE false)) -- UNSAFE: the batches are not shown',
     }],
     probes: [EXPOSURE_NAMES],
+    expect: 'killed',
+  },
+  {
+    id: 'U164',
+    title: 'A settlement rebuilt from its receipt gets new obligations',
+    property: 'Reconstruction keeps the original obligations and recognition keys of a settlement, so the bank evidence '
+            + 'of the lost one still finds what it discharges',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: '    FOR i IN 1 .. cardinality(v_lines) LOOP',
+      replace: '    FOR i IN 1 .. cardinality(v_lines) LOOP\n'
+             + '      p_obligation_ids[i] := gen_random_uuid(); -- UNSAFE: a new identity for the lost settlement',
+    }],
+    probes: [SETTLEMENT_REBUILT],
+    expect: 'killed',
+  },
+  {
+    id: 'U165',
+    title: 'A receipt that names another digest than the approved batch settles it',
+    property: 'A receipt settles only the batch two people approved: its digest is the batch\'s, and the stored proposal '
+            + 'still digests to it',
+    foundation: 'Settlement: "distinct approval and immutable instruction hash"',
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: '        OR b.payload_digest <> p_payload_digest OR vr.settlement_batch_digest(p) <> b.payload_digest',
+      replace: '        -- UNSAFE: the digest is not compared',
+    }],
+    probes: [RECEIPT_CHECKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U166',
+    title: 'A receipt whose lines are not the approved ones is not a contradiction',
+    property: 'A receipt whose lines differ from the approved batch is recorded as a conflict and freezes the perimeter',
+    foundation: TAMPERING,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: '        OR p.settlement_lines <> v_lines',
+      replace: '        -- UNSAFE: the lines are not compared',
+    }],
+    probes: [RECEIPT_CHECKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U167',
+    title: 'A receipt of another authority epoch settles the batch',
+    property: 'A receipt settles a batch only under the epoch it was proposed under: one approved since the recovery '
+            + 'began waits for the resume and for operations',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: '        OR p.authorization_epoch IS DISTINCT FROM p_authorization_epoch',
+      replace: '        -- UNSAFE: the epoch is not compared',
+    }],
+    probes: [RECEIPT_CHECKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U168',
+    title: 'A receipt with other obligations than the recorded ones is not a contradiction',
+    property: 'One batch settles once: a receipt with other obligations, or for a cancelled batch, is a conflict and '
+            + 'freezes the perimeter',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: "        OR v_recorded <> (CASE b.state WHEN 'APPROVED' THEN ARRAY[]::uuid[] ELSE p_obligation_ids END)",
+      replace: '        -- UNSAFE: the recorded obligations are not compared',
+    }],
+    probes: [RECEIPT_CHECKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U169',
+    title: 'A receipt for a settlement missing from the backup leaves the perimeter open',
+    property: 'A settlement the backup does not hold as approved fails closed pending an approved reconstruction',
+    foundation: NO_INVENTED_IDENTITY,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: "    PERFORM vr.freeze_book(v_book.book_id, 'RECOVERY_' || v_outcome);",
+      replace: '    -- UNSAFE: the money of a settlement nobody can rebuild stays available',
+    }],
+    probes: [SETTLEMENT_REBUILT],
+    expect: 'killed',
+  },
+  {
+    id: 'U170',
+    title: 'The receipt inventory counts only the receipts of payments',
+    property: 'Releases and resume wait for every receipt the store listed, of payments and settlements alike',
+    foundation: 'RB05: "If receipt completeness or provider history is unavailable, remain paused"',
+    edits: [{
+      kind: 'function', fn: 'vr_api.prov_complete_recovery_inventory(uuid,integer)',
+      find: '  SELECT count(*)::integer INTO v_presented FROM vr.recovery_receipt WHERE recovery_id = p_recovery_id;',
+      replace: '  SELECT count(*)::integer INTO v_presented FROM vr.recovery_receipt WHERE recovery_id = p_recovery_id\n'
+             + "     AND kind = 'DISPATCH'; -- UNSAFE: the receipts of settlements are not counted",
+    }],
+    probes: [SETTLEMENT_REBUILT],
+    expect: 'killed',
+  },
+  {
+    id: 'U171',
+    title: 'A restored settlement batch is cancelled while its receipt may be outstanding',
+    property: 'After a restore, a batch that may have settled is not taken back before the receipt inventory completes',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: CANCEL_BATCH,
+      find: '  IF vr.restored_pending_inventory(v_epoch) THEN',
+      replace: '  IF false THEN -- UNSAFE: a restored batch is cancelled like any other',
+    }],
+    probes: [SETTLEMENT_REBUILT],
+    expect: 'killed',
+  },
+  {
+    id: 'U172',
+    title: 'A settlement batch is cancelled although its receipt shows that it settled',
+    property: 'A batch whose receipt waits for its money is rebuilt from the receipt and never cancelled',
+    foundation: EVERY_POSITION,
+    edits: [{
+      kind: 'function', fn: CANCEL_BATCH,
+      find: '  IF vr.unfunded_receipt(b) THEN',
+      replace: '  IF false THEN -- UNSAFE: the receipt of the batch is ignored',
+    }],
+    probes: [RECEIPT_UNFUNDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U173',
+    title: 'A cancellation of a settlement batch does not hold the authority epoch',
+    property: 'A cancellation and a recovery declared at the same time wait for each other: no batch that may have '
+            + 'settled is cancelled because its recovery was not seen yet',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: CANCEL_BATCH,
+      find: '  PERFORM vr.lock_epoch();',
+      replace: '  -- UNSAFE: a recovery being declared is neither waited for nor seen',
+    }],
+    probes: [CANCEL_RECOVERY_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U174',
+    title: 'A receipt the restored book cannot pay for is refused instead of counted',
+    property: 'The money one merchant still lacks keeps neither the inventory open nor every other tenant paused: the '
+            + 'receipt is counted and freezes the merchant\'s own perimeter',
+    foundation: 'Failure table, recovery from a backup: "account-by-account release"',
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: '  ELSIF v_available < v_total THEN',
+      replace: '  ELSIF v_available < v_total THEN\n'
+             + "    RAISE EXCEPTION USING ERRCODE = 'VR402', MESSAGE = 'insufficient balance'; -- UNSAFE: the receipt is never counted",
+    }],
+    probes: [RECEIPT_UNFUNDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U175',
+    title: 'Two people unfreeze a perimeter whose settlement is still to be rebuilt',
+    property: 'A perimeter stays frozen while a receipt shows a settlement that its ledger does not hold yet',
+    foundation: EVERY_POSITION,
+    edits: [{
+      kind: 'function', fn: UNFREEZABLE,
+      find: '  IF v_unfunded IS NOT NULL THEN',
+      replace: '  IF false THEN -- UNSAFE: an approval lifts a freeze over a settlement to be rebuilt',
+    }],
+    probes: [RECEIPT_UNFUNDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U176',
+    title: 'A receipt of the authority epoch in force is taken',
+    property: 'Receipts are of authority from before the recovery: what is approved since then is committed by operations, '
+            + 'after the resume',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: '    IF p_authorization_epoch >= v_recovery.recovery_epoch THEN',
+      replace: '    IF false THEN -- UNSAFE: the receipt may name the epoch in force',
+    }],
+    probes: [RECEIPT_CHECKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U177',
+    title: 'A receipt reference presented with different content is answered as the first one',
+    property: 'One reference names one receipt: presented with other content, or as a receipt of the other kind, it is '
+            + 'refused',
+    foundation: 'Recovery targets: "Retrying receipt persistence is idempotent by instruction ID and digest"',
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: '  ELSIF v_prior.payload_hash <> v_hash THEN',
+      replace: '  ELSIF false THEN -- UNSAFE: the content of a known reference is not compared',
+    }],
+    probes: [SETTLEMENT_REBUILT],
+    expect: 'killed',
+  },
+  {
+    id: 'U178',
+    title: 'A settlement missing from the backup freezes the perimeter without an incident',
+    property: 'No two people lift a freeze over a settlement the backup lacks: the incident that forbids it is on record',
+    foundation: NO_INVENTED_IDENTITY,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: "    VALUES (c.tenant_id, v_book.book_id, 'RECOVERY_' || v_outcome, v_total);",
+      replace: "    SELECT c.tenant_id, v_book.book_id, 'RECOVERY_' || v_outcome, v_total WHERE false; -- UNSAFE: not recorded",
+    }],
+    probes: [SETTLEMENT_REBUILT],
+    expect: 'killed',
+  },
+  {
+    id: 'U179',
+    title: 'Two receipts contradict each other while one of them waits for its money, and both are taken',
+    property: 'One batch settled once, with its own obligations: a receipt that contradicts an earlier one is a '
+            + 'conflict, also before the earlier one is rebuilt',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
+      find: '                      AND (r.batch_id <> p_batch_id OR r.obligation_ids <> p_obligation_ids)) THEN',
+      replace: '                      AND false) THEN -- UNSAFE: two receipts are not compared with each other',
+    }],
+    probes: [RECEIPT_CHECKED],
     expect: 'killed',
   },
 ];

@@ -84,6 +84,7 @@ const T = {
   batches: 'tests/postgres/batches.test.ts',
   rejection: 'tests/postgres/rejection.test.ts',
   withdrawal: 'tests/postgres/withdrawal.test.ts',
+  cancellation: 'tests/postgres/cancellation.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -141,6 +142,19 @@ const NO_AUTHORITY = { file: T.withdrawal, test: 'a withdrawal gives no authorit
 const NO_DEADLOCK = { file: T.withdrawal, test: 'a rejection or a withdrawal of a resume and its approval at the same time' };
 const RESUME_RACE = 'Decisions on one proposal at the same time wait for each other: none is aborted as a deadlock, and the '
                   + 'second finds the proposal decided';
+const CANCEL_BATCH = 'vr_api.cancel_settlement_batch(uuid,text,text)';
+const BATCH_CANCELLED = { file: T.cancellation, test: 'any one person in finance cancels an approved batch before its commit' };
+const CANCELLED_ANYWAY = { file: T.cancellation, test: 'a cancellation gives no authority' };
+const CANCEL_RACE = { file: T.cancellation, test: 'a commit and a cancellation of one batch at the same time' };
+const CANCELLED_WHOLE = { file: T.cancellation, test: 'the table keeps a cancellation whole and final' };
+const REVOKED_AUTHORITY = 'Runbook of a pause and suspension (RB01): "Revoke undispatched authority"';
+const NO_EARLY_PROMISE = 'Safe retry and authority table, a payment a merchant cancels after its commitment, forbidden action: '
+                       + '"Promise cancellation or refund reserved principal early"';
+const COMMITS_CANCELLED: FunctionEdit = {
+  kind: 'function', fn: COMMIT_SETTLEMENT,
+  find: "  IF b.state <> 'APPROVED' THEN",
+  replace: "  IF b.state NOT IN ('APPROVED', 'CANCELLED') THEN -- UNSAFE: a cancelled batch commits",
+};
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -1909,6 +1923,140 @@ const LISTED: UnsafeVariant[] = [
       replace: '  -- UNSAFE: the proposal is locked before the tenant',
     }],
     probes: [NO_DEADLOCK],
+    expect: 'killed',
+  },
+  {
+    id: 'U136',
+    title: 'A cancelled settlement batch commits',
+    property: 'Nothing commits from a cancelled batch: the authority its approval gave is gone',
+    foundation: REVOKED_AUTHORITY,
+    edits: [COMMITS_CANCELLED],
+    probes: [CANCEL_RACE],
+    expect: 'held',
+    heldBy: 'the batch\'s state machine: the guard on vr.settlement_batch refuses CANCELLED → COMMITTED (VR412), and the '
+          + 'commit is rolled back whole, its journals and obligations with it',
+  },
+  {
+    id: 'U137',
+    title: 'A cancelled settlement batch commits, and nothing guards its row',
+    property: 'Nothing commits from a cancelled batch: the authority its approval gave is gone',
+    foundation: REVOKED_AUTHORITY,
+    edits: [COMMITS_CANCELLED, {
+      kind: 'function', fn: COMMIT_SETTLEMENT,
+      find: "  UPDATE vr.settlement_batch SET state = 'COMMITTED', committed_at = now(), updated_at = now()",
+      replace: "  UPDATE vr.settlement_batch SET state = 'COMMITTED', committed_at = now(), updated_at = now(),\n"
+             + '         cancelled_at = NULL, cancelled_by_login = NULL, cancelled_by_person_id = NULL,\n'
+             + '         cancellation_reason = NULL -- UNSAFE: the commit undoes the cancellation',
+    }, {
+      kind: 'function', fn: 'vr.guard_update()',
+      find: "  IF TG_OP = 'DELETE' THEN",
+      replace: "  IF TG_TABLE_NAME = 'settlement_batch' THEN RETURN NEW; END IF; -- UNSAFE: nothing guards a batch's row\n"
+             + "  IF TG_OP = 'DELETE' THEN",
+    }],
+    probes: [CANCEL_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U138',
+    title: 'A committed settlement batch is cancelled',
+    property: 'A batch is cancelled before its commit or not at all: what operations committed stays owed',
+    foundation: NO_EARLY_PROMISE,
+    edits: [{
+      kind: 'function', fn: CANCEL_BATCH,
+      find: "  IF b.state <> 'APPROVED' THEN",
+      replace: '  IF false THEN -- UNSAFE: a committed batch is cancelled',
+    }],
+    probes: [CANCEL_RACE],
+    expect: 'held',
+    heldBy: 'the batch\'s state machine: the guard on vr.settlement_batch refuses COMMITTED → CANCELLED (VR412). Behind it, a '
+          + 'cancelled batch has no commit time (settlement_batch_state) and no obligation (the recomputation at the end '
+          + 'of the transaction)',
+  },
+  {
+    id: 'U139',
+    title: 'A cancellation does not lock the batch or its book',
+    property: 'A cancellation and a commit at the same time leave one outcome',
+    foundation: 'Runbook of a pause and suspension (RB01): "Acquire the same scope lock used by dispatch commitment"',
+    edits: [{
+      kind: 'function', fn: CANCEL_BATCH,
+      find: '  PERFORM vr.lock_servicing_book(c.tenant_id, v_book_id);',
+      replace: '  -- UNSAFE: a commit in flight is not waited for',
+    }, {
+      kind: 'function', fn: CANCEL_BATCH,
+      find: '  SELECT * INTO STRICT b FROM vr.settlement_batch WHERE batch_id = p_batch_id FOR UPDATE;',
+      replace: '  SELECT * INTO STRICT b FROM vr.settlement_batch WHERE batch_id = p_batch_id; -- UNSAFE: the batch is not locked',
+    }],
+    probes: [CANCEL_RACE],
+    expect: 'held',
+    heldBy: 'the cancellation\'s own UPDATE waits for the batch\'s row, which the commit has written, and the batch\'s state '
+          + 'machine then refuses COMMITTED → CANCELLED (VR412)',
+  },
+  {
+    id: 'U140',
+    title: 'A cancellation names any digest',
+    property: 'A batch is cancelled by its exact digest, as it was approved',
+    foundation: 'Domain model, approval record: "Maker/checker identities, canonical action digest, expiry, references, '
+              + 'reason and irreversible audit sequence"',
+    edits: [{
+      kind: 'function', fn: CANCEL_BATCH,
+      find: '  IF p_payload_digest IS DISTINCT FROM b.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: a cancellation names any digest',
+    }],
+    probes: [BATCH_CANCELLED],
+    expect: 'killed',
+  },
+  {
+    id: 'U141',
+    title: 'A finance login of another tenant cancels a batch',
+    property: 'A batch is cancelled only through a login of its own tenant',
+    foundation: 'Core entities: "each authenticated runtime login is bound privately to one tenant and purpose '
+              + '(API/egress/evidence/reconciliation)"',
+    edits: [{
+      kind: 'function', fn: CANCEL_BATCH,
+      find: '  SELECT book_id INTO v_book_id FROM vr.settlement_batch WHERE batch_id = p_batch_id AND tenant_id = c.tenant_id;',
+      replace: '  SELECT book_id INTO v_book_id FROM vr.settlement_batch WHERE batch_id = p_batch_id; -- UNSAFE: any tenant',
+    }],
+    probes: [BATCH_CANCELLED],
+    expect: 'held',
+    heldBy: 'row-level security on vr.settlement_batch, forced on the kernel\'s owner, still shows a login only its own '
+          + 'tenant\'s batches: the command finds none of another tenant\'s and answers VR403',
+  },
+  {
+    id: 'U142',
+    title: 'A batch is cancelled only while its tenant and its book are open',
+    property: 'An approved batch is taken back while the tenant is paused or the book is frozen, before anything could commit '
+            + 'from it again',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: CANCEL_BATCH,
+      find: '  PERFORM vr.lock_servicing_book(c.tenant_id, v_book_id);',
+      replace: '  PERFORM vr.require_execution_open(vr.lock_tenant(c.tenant_id),\n'
+             + '                                    vr.lock_servicing_book(c.tenant_id, v_book_id)); -- UNSAFE: only when open',
+    }],
+    probes: [CANCELLED_ANYWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U143',
+    title: 'An obligation is written into a cancelled batch',
+    property: 'A cancelled batch owes nothing: it is recomputed at the end of every transaction that writes an obligation',
+    foundation: 'Settlement: "Batch totals are independently recomputed; one partial line cannot mark the whole batch complete."',
+    edits: [{
+      kind: 'function', fn: 'vr.check_settlement_batch()',
+      find: "  IF (CASE WHEN b.state IN ('APPROVED', 'CANCELLED') THEN cardinality(v_amounts) <> 0",
+      replace: "  IF (CASE WHEN b.state = 'CANCELLED' THEN false /* UNSAFE: a cancelled batch is not recomputed */\n"
+             + "           WHEN b.state = 'APPROVED' THEN cardinality(v_amounts) <> 0",
+    }],
+    probes: [CANCELLED_WHOLE],
+    expect: 'killed',
+  },
+  {
+    id: 'U144',
+    title: 'A merchant login reads who cancelled its settlement batch',
+    property: 'The mapping of logins to persons stays private to staff',
+    foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
+    edits: [{ kind: 'grant', table: 'vr.settlement_batch', role: 'vr_rt_api' }],
+    probes: [NO_IDENTITY_READ],
     expect: 'killed',
   },
 ];

@@ -10,7 +10,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, assertBookIntegrity, beneficiary, bound, dispatch, executed, merchantWorld, notExecuted, payout, person,
-  prefund, provisioner, rejectsWith, row, scalar, sleep, uid, type Accepted, type MerchantWorld,
+  prefund, provisioner, rejectsWith, row, scalar, sleep, uid, waitsForLock, type Accepted, type MerchantWorld,
 } from './harness.ts';
 
 interface Headroom {
@@ -38,16 +38,6 @@ async function approve(k: Kernel, a: Accepted): Promise<void> {
   const digest = await scalar<string>('SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1',
     [a.instruction_id], k.pool);
   await k.call('approve_payout', [a.instruction_id, digest]);
-}
-/** Until a login of `k` waits for a lock that another transaction holds. */
-async function waitsForLock(k: Kernel): Promise<void> {
-  for (let i = 0; i < 250; i++) {
-    const waiting = await scalar<number>(
-      `SELECT count(*)::int FROM pg_stat_activity WHERE usename = $1 AND wait_event_type = 'Lock'`, [k.login]);
-    if (waiting > 0) return;
-    await sleep(20);
-  }
-  throw new Error('the second payout never waited for the first');
 }
 
 describe('payout velocity caps', () => {

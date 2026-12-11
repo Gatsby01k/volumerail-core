@@ -11,7 +11,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, beneficiary, bound, executed, financeFor, merchantWorld, outboxTypes, payout, prefund, proposeDestination,
-  rejectsWith, resume, row, scalar, sleep, uid, uuid, type MerchantWorld,
+  rejectsWith, resume, row, scalar, sleep, uid, uuid, waitsForLock, type MerchantWorld,
 } from './harness.ts';
 
 interface Limits {
@@ -59,16 +59,6 @@ const limitsOf = (w: MerchantWorld) => row<{ limits: Limits; version: number }>(
 /** The person behind the world's operations login. */
 const opsPerson = (w: MerchantWorld) =>
   scalar<string>('SELECT person_id::text FROM vr.login_binding WHERE login_name = $1', [w.ops.login]);
-/** Until a login of `k` waits for a lock that another transaction holds. */
-async function waitsForLock(k: Kernel): Promise<void> {
-  for (let i = 0; i < 250; i++) {
-    const waiting = await scalar<number>(
-      `SELECT count(*)::int FROM pg_stat_activity WHERE usename = $1 AND wait_event_type = 'Lock'`, [k.login]);
-    if (waiting > 0) return;
-    await sleep(20);
-  }
-  throw new Error('the payout never waited for the change');
-}
 
 describe('payout limit changes', () => {
   test('a raise needs two people: operations proposes the exact new limits, a different person in finance approves '

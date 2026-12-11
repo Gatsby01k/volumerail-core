@@ -7,8 +7,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, apiKey, assertBookIntegrity, beneficiary, collect, createLogin, dispatch, executed, merchantWorld, payout,
-  person, prefund, provisioner, rejectsWith, row, scalar, SERVICE_SCOPES, sha, uid, waitsForLock, type MerchantWorld,
+  admin, apiKey, assertBookIntegrity, beneficiary, collect, createLogin, dispatch, executed, loginId, merchantWorld,
+  payout, person, prefund, provisioner, rejectsWith, row, scalar, SERVICE_SCOPES, sha, uid, waitsForLock,
+  type MerchantWorld,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -24,8 +25,9 @@ const refund = (k: Kernel, collectionId: string, amount: string) =>
     [`idem-${uid()}`, `refund-${uid()}`, collectionId, amount, '0']);
 const register = (k: Kernel) =>
   k.call<{ beneficiary_version_id: string }>('register_beneficiary', ['MTN_MOMO_GH', sha(`dest-${uid()}`)]);
+interface Scopes { login: string; login_id: string; scopes: string[] | null }
 const narrow = async (login: string, scopes: unknown) =>
-  (await provisioner()).call<{ login: string; scopes: string[]; previous_scopes?: string[]; replayed: boolean }>(
+  (await provisioner()).call<Scopes & { previous_scopes?: string[]; replayed: boolean }>(
     'prov_narrow_login_scopes', [login, scopes]);
 const orders = (w: MerchantWorld) => scalar<number>('SELECT count(*)::int FROM vr.payment_order WHERE tenant_id = $1', [w.tenant]);
 /** How many rows of `table` the login reads directly, through one column it may read. */
@@ -103,8 +105,8 @@ describe('api key scopes', () => {
     assert.equal((await key.pool.query('SELECT order_id FROM vr.payment_order')).rowCount, 0);
 
     // Pause and revoke: provisioning narrows it to no scopes, and it can do nothing more.
-    assert.deepEqual(await narrow(key.login, []), { login: key.login, scopes: [], previous_scopes: ['collection'],
-                                                    replayed: false });
+    assert.deepEqual(await narrow(key.login, []), { login: key.login, login_id: await loginId(key), scopes: [],
+                                                    previous_scopes: ['collection'], replayed: false });
     await rejectsWith(refund(key, c.collectionId, '100'), 'VR403', /scopes do not include collection/);
     assert.equal(await scalar<string>('SELECT refund_allocated::text FROM vr.collection WHERE collection_id = $1',
                                       [c.collectionId]), '0');
@@ -159,7 +161,7 @@ describe('api key scopes', () => {
     const prov = await provisioner();
     const bind = async (scopes: unknown, purpose: 'api' | 'gateway' = 'api') => {
       const l = await createLogin(purpose);
-      await prov.call('prov_bind_login', [l.name, w.tenant, purpose, null, scopes]);
+      return prov.call<Scopes>('prov_bind_login', [l.name, w.tenant, purpose, null, scopes]);
     };
 
     // Binding names known scopes, at least one, and only for an api login.
@@ -170,12 +172,20 @@ describe('api key scopes', () => {
     const k = await apiKey(w.tenant, ['read', 'payout', 'read', 'collection']);
     assert.deepEqual(await scopesOf(k), SERVICE_SCOPES);
 
+    // Provisioning learns the id that stands for the login elsewhere (0033), each login's its own.
+    const [one, two] = [await bind(['read', 'payout']), await bind(null, 'gateway')];
+    assert.deepEqual([one.scopes, two.scopes], [['payout', 'read'], null]);
+    assert.notEqual(one.login_id, two.login_id);
+    assert.deepEqual(await narrow(one.login, ['payout', 'read']), { ...one, replayed: true });
+
     // Narrowing takes effect at once; a repeat returns it; widening or swapping is refused.
+    const id = await loginId(k);
     assert.deepEqual(await narrow(k.login, ['read', 'collection']),
-                     { login: k.login, scopes: ['collection', 'read'], previous_scopes: SERVICE_SCOPES, replayed: false });
+                     { login: k.login, login_id: id, scopes: ['collection', 'read'], previous_scopes: SERVICE_SCOPES,
+                       replayed: false });
     await rejectsWith(register(k), 'VR403', /scopes do not include payout/);
     assert.deepEqual(await narrow(k.login, ['collection', 'read']),
-                     { login: k.login, scopes: ['collection', 'read'], replayed: true });
+                     { login: k.login, login_id: id, scopes: ['collection', 'read'], replayed: true });
     await rejectsWith(narrow(k.login, SERVICE_SCOPES), 'VR412', /only be narrowed; a wider key is a new login/);
     await rejectsWith(narrow(k.login, ['payout']), 'VR412', /only be narrowed/);
     await rejectsWith(narrow(k.login, ['read', 'admin']), 'VR422', /read, collection, payout and checker/);
@@ -195,6 +205,8 @@ describe('api key scopes', () => {
     await rejectsWith(admin.query('UPDATE vr.login_binding SET scopes = $2 WHERE login_name = $1', [w.gateway.login, ['read']]),
       'VR412', /only be narrowed/);
     await rejectsWith(admin.query('UPDATE vr.login_binding SET tenant_id = $2 WHERE login_name = $1', [k.login, other.tenant]),
+      'VR500', /immutable columns/);
+    await rejectsWith(admin.query('UPDATE vr.login_binding SET login_id = gen_random_uuid() WHERE login_name = $1', [k.login]),
       'VR500', /immutable columns/);
     await rejectsWith(admin.query('DELETE FROM vr.login_binding WHERE login_name = $1', [k.login]), 'VR500');
 

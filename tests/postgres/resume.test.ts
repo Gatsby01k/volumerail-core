@@ -2,16 +2,19 @@
 // opens again, only when an operations person proposes it and a different person in finance
 // approves that exact proposal while what it describes still holds: the control version, the
 // exposure (pause, epoch, incidents, disputed debit, deficit, unresolved instructions, held
-// principal; since 0031 also the settlement destination, the payout limits and the approved batches)
-// and no open recovery. A deficit and a gap found by a recovery are not lifted by an approval.
+// principal; since 0031 also the settlement destination, the payout limits and the approved batches;
+// since 0033 the party roles and, for a tenant, its api logins and notification channels) and no open
+// recovery. A deficit and a gap found by a recovery are not lifted by an approval.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, approveBatch, approveDestination, approveResume, approveUnfreeze, assertBookIntegrity, bound,
+  admin, adminFor, apiKey, approveBatch, approveDestination, approveResume, approveUnfreeze, assertBookIntegrity, bound,
   copyDatabase, dropDatabase, executed, financeFor, limitsOf, limitsWorld, lowerLimits, merchantWorld, nonZero,
-  outboxTypes, payout, PAYOUT_LIMITS, prefund, proposeBatch, proposeResume, proposeUnfreeze, provisioner, rejectsWith,
-  row, scalar, sleep, uid, uuid, type ControlProposal, type MerchantWorld, type TenantExposure,
+  notificationChannel, outboxTypes, payout, PAYOUT_LIMITS, prefund, proposeBatch, proposeResume, proposeUnfreeze,
+  provisioner, rejectsWith, row, scalar, SERVICE_SCOPES, sleep, stopsAtCommit, uid, uuid, type ControlProposal,
+  type MerchantWorld, type TenantExposure,
 } from './harness.ts';
 
 const REASON = 'the incident is resolved; exposure reviewed';
@@ -22,11 +25,27 @@ const opsPerson = (w: MerchantWorld) =>
 
 const epoch = () => scalar<string>('SELECT current_epoch::text FROM vr.authority_epoch');
 
-/** What a book's exposure says since 0031 while the book has no destination and no approved batch. */
-const nothingSettles = async (w: MerchantWorld) => {
+/** One version of a party's role as the exposure shows it (0033). */
+const roleVersion = (party: string, role: 'MERCHANT' | 'FUND_HOLDER', version: number) =>
+  row('SELECT version, status, jurisdiction, vr.utc_text(valid_from) AS valid_from, vr.utc_text(valid_until) AS valid_until '
+    + 'FROM vr.party_role WHERE party_id = $1 AND role = $2 AND version = $3', [party, role, version]);
+
+/** What a book's exposure says of the roles, the settlements and the limits (0031, 0033) while both parties hold the role
+ *  they were first granted and the book has no destination and no approved batch. */
+const standing = async (w: MerchantWorld) => {
   const { limits, version } = await limitsOf(w.book);
-  return { settlement_destination: null, payout_limits: { ...limits, version }, approved_batches: [] };
+  return {
+    merchant_role: { party_id: w.merchantParty, in_force: 1, versions: [await roleVersion(w.merchantParty, 'MERCHANT', 1)] },
+    fund_holder_role: { party_id: w.processorParty, in_force: 1,
+                        versions: [await roleVersion(w.processorParty, 'FUND_HOLDER', 1)] },
+    settlement_destination: null, payout_limits: { ...limits, version }, approved_batches: [],
+  };
 };
+
+/** An api login as the exposure shows it (0033): by the id of its binding. */
+const apiLogin = (k: Kernel) =>
+  row('SELECT login_id::text, scopes, vr.utc_text(created_at) AS bound_at FROM vr.login_binding WHERE login_name = $1',
+    [k.login]);
 
 describe('two-person resume and unfreeze', () => {
   test('a paused tenant resumes only when operations proposes and a different person in finance approves '
@@ -55,8 +74,9 @@ describe('two-person resume and unfreeze', () => {
         disputed: '0', deficit: '0', held_principal: '400', unfrozen_before: 0,
         committed_unresolved: [{ instruction_id: inflight.instruction_id, order_id: inflight.order_id,
                                  state: 'DISPATCH_COMMITTED', amount: '1000' }],
-        ...(await nothingSettles(w)),
+        ...(await standing(w)),
       }],
+      api_logins: [await apiLogin(w.api)], notification_channels: [],
     });
 
     // Operations cannot approve, and neither can the proposer's own person through a finance login.
@@ -205,6 +225,61 @@ describe('two-person resume and unfreeze', () => {
     await assertBookIntegrity(w.book);
   });
 
+  test('the exposure names the party roles, the api logins and the notification channels: a change of any of them since '
+     + 'the proposal refuses a resume, and a change of a role an unfreeze', async () => {
+    const w = await merchantWorld();
+    const f = await financeFor(w.tenant);
+    const prov = await provisioner();
+    // The checker's sessions keep another time zone than the maker's.
+    await admin.query(`ALTER ROLE ${f.checkerB.login} SET TimeZone = 'Asia/Kolkata'`);
+    await prefund(w, '1000');
+    const key = await apiKey(w.tenant, ['payout', 'read']);
+    const hooks = await notificationChannel(w.tenant, 'merchant-hooks', ['order.executed', 'order.reserved'], {
+      endpoint: 'https://hooks.merchant.example:8443/t/a-token-of-the-merchant', keyIds: ['key-2026-11', 'key-2026-12'],
+    });
+    await w.ops.call('pause_tenant', ['incident 14: a merchant session was stolen']);
+    let current = await proposeResume(w);
+    assert.deepEqual(current.exposure.api_logins, [await apiLogin(w.api), await apiLogin(key)]);
+    assert.deepEqual(current.exposure.notification_channels, [{
+      channel_id: hooks.channel_id, name: 'merchant-hooks', endpoint_host: 'hooks.merchant.example:8443',
+      signing_key_ids: ['key-2026-11', 'key-2026-12'], event_types: ['order.executed', 'order.reserved'],
+    }]);
+
+    // Whatever changes after the proposal, the checker does not approve the tenant as it was.
+    const inAnHour = new Date(Date.now() + 3_600_000).toISOString();
+    const changes: (() => Promise<unknown>)[] = [
+      () => prov.call('prov_narrow_login_scopes', [key.login, ['read']]),
+      () => apiKey(w.tenant, ['collection']),
+      () => w.ops.call('disable_notification_channel', [hooks.channel_id, 'the endpoint was taken over']),
+      () => prov.call('prov_grant_party_role',
+                      [w.processorParty, 'FUND_HOLDER', w.asset, 'GH', `agreement-${uid()}`, inAnHour, null]),
+      () => prov.call('prov_revoke_party_role', [w.merchantParty, 'MERCHANT', w.asset, 'the service agreement ended']),
+    ];
+    for (const change of changes) {
+      await change();
+      await rejectsWith(approveResume(f.checkerB, current), 'VR412', /exposure changed/);
+      current = await proposeResume(w);
+    }
+    const { books: [book], api_logins: logins, notification_channels: channels } = current.exposure;
+    assert.deepEqual([logins.map((l) => l.scopes), channels], [[SERVICE_SCOPES, ['read'], ['collection']], []]);
+    // A revocation is in effect and leaves no role in force; a version scheduled for later is shown beside the one in force.
+    const merchant = [await roleVersion(w.merchantParty, 'MERCHANT', 2)];
+    const holder = [await roleVersion(w.processorParty, 'FUND_HOLDER', 1), await roleVersion(w.processorParty, 'FUND_HOLDER', 2)];
+    assert.deepEqual([merchant[0]!.status, holder[1]!.valid_from], ['REVOKED', inAnHour]);
+    assert.deepEqual([book!.merchant_role, book!.fund_holder_role],
+      [{ party_id: w.merchantParty, in_force: null, versions: merchant },
+       { party_id: w.processorParty, in_force: 1, versions: holder }]);
+    await approveResume(f.checkerB, current);
+
+    // An unfreeze covers the roles of its book.
+    assert.equal((await executed(w, uuid(), '50')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
+    const unfreeze = await proposeUnfreeze(w);
+    await prov.call('prov_revoke_party_role', [w.processorParty, 'FUND_HOLDER', w.asset, 'the licence was suspended']);
+    await rejectsWith(approveUnfreeze(f.checkerB, unfreeze), 'VR412', /exposure changed/);
+    assert.equal((await approveUnfreeze(f.checkerB, await proposeUnfreeze(w))).restriction_state, 'OPEN');
+    await assertBookIntegrity(w.book);
+  });
+
   test('a frozen perimeter is unfrozen by two people over its exposure; a deficit keeps it frozen', async () => {
     const w = await merchantWorld();
     const f = await financeFor(w.tenant);
@@ -222,7 +297,7 @@ describe('two-person resume and unfreeze', () => {
     assert.deepEqual(facts, {
       authority_epoch: await epoch(), book_id: w.book, asset_id: w.asset, restriction_state: 'FROZEN',
       restriction_reason: 'UNKNOWN_IDENTITY_DEBIT', disputed: '50', deficit: '0', committed_unresolved: [],
-      held_principal: '0', unfrozen_before: 0, ...(await nothingSettles(w)),
+      held_principal: '0', unfrozen_before: 0, ...(await standing(w)),
     });
     assert.deepEqual(incidents.map((i) => [i.kind, i.amount]), [['UNKNOWN_IDENTITY_DEBIT', '50']]);
 
@@ -307,21 +382,11 @@ describe('two-person resume and unfreeze', () => {
     await executed(w, uuid(), '50');
     const executionState = () => scalar<string>('SELECT execution_state FROM vr.tenant WHERE tenant_id = $1', [w.tenant],
                                                 adminFor(db));
-    /** A login of the given purpose whose commands stop just before COMMIT until released. */
-    const held = async (purpose: 'finance' | 'provisioning', personId: string | null) => {
-      let reached!: () => void;
-      let release!: () => void;
-      const atCommit = new Promise<void>((r) => { reached = r; });
-      const gate = new Promise<void>((r) => { release = r; });
-      const k = await bound(purpose, purpose === 'finance' ? w.tenant : null, personId,
-                            { beforeCommit: async () => { reached(); await gate; } }, 10, db);
-      return { k, atCommit, release };
-    };
 
     // The resume is in flight when the recovery is declared: the declaration waits for it, then
     // pauses the tenant again.
     await w.ops.call('pause_tenant', ['incident: provider outage']);
-    const first = await held('finance', f.personB);
+    const first = await stopsAtCommit('finance', w.tenant, f.personB, db);
     let declared = false;
     let declaring: Promise<{ recovery_id: string }> | undefined;
     try {
@@ -344,7 +409,7 @@ describe('two-person resume and unfreeze', () => {
     // The recovery is being declared when a resume and an unfreeze are approved: each approval waits
     // for it, then sees it.
     const [resumeProposal, unfreezeProposal] = [await proposeResume(w), await proposeUnfreeze(w)];
-    const second = await held('provisioning', null);
+    const second = await stopsAtCommit('provisioning', null, null, db);
     let settled = 0;
     let approvals: Promise<unknown>[] = [];
     try {

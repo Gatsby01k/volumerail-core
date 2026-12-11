@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030, 0031).
+// rows written before them (0030 to 0032).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -12,9 +12,9 @@ import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '..
 import { COMMANDS } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveDestination, approveResume, assertBookIntegrity, commitBatch, conn, databaseAt,
-  financeFor, IDENTITY_COLUMNS_SQL, limitsWorld, merchantWorld, nonZero, PAYOUT_LIMITS, platformWorld, prefund,
-  proposeBatch, proposeCorrection, proposeDestination, proposeLimits, proposeResume, proposeReversal, rejectsWith,
-  state,
+  dispatchReceipt, financeFor, IDENTITY_COLUMNS_SQL, limitsWorld, merchantWorld, nonZero, payout, PAYOUT_LIMITS,
+  platformWorld, prefund, proposeBatch, proposeCorrection, proposeDestination, proposeLimits, proposeResume,
+  proposeReversal, provisioner, rejectsWith, row, state, uid, uuid,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -100,7 +100,7 @@ describe('migrations', () => {
     await w.ops.call('pause_tenant', ['maintenance: release cut-over']);
     const resumal = await proposeResume(w);
 
-    assert.deepEqual((await migrate({ ...migrator, database: db })).applied, ['0031_proposal_epoch']);
+    assert.equal((await migrate({ ...migrator, database: db })).applied[0], '0031_proposal_epoch');
     for (const [checker, command, p] of before) {
       await rejectsWith(checker.call(command, [p.proposal_id, p.payload_digest]), 'VR423',
         /the proposal was made under authority epoch none; current epoch is 1; propose again/);
@@ -111,6 +111,39 @@ describe('migrations', () => {
     for (const [checker, command, p] of await propose()) await checker.call(command, [p.proposal_id, p.payload_digest]);
     await assertBookIntegrity(w.book, adminFor(db));
     await assertBookIntegrity(pw.book, adminFor(db));
+  });
+
+  test('0032 applies over receipts presented before it: each is a payment\'s, and the same recovery then takes and counts '
+     + 'the receipt of a settlement', async () => {
+    const db = await databaseAt('vr_upgrade', '0031');
+    const w = await merchantWorld({ database: db });
+    const f = await financeFor(w.tenant, db);
+    await prefund(w, '1000');
+    const d = await approveDestination(w, f);
+    const sent = await payout(w, { amount: '100', feeCap: '0' });
+    const batch = await proposeBatch(f.makerA, w.book, d.destination_id, ['600']);
+    await approveBatch(f.checkerB, batch);
+    const payment = await dispatchReceipt(adminFor(db), sent.instruction_id);
+    const prov = await provisioner(db);
+    const recovery = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['restore drill']);
+    assert.equal((await w.recon.call('reconstruct_dispatch', payment)).outcome, 'RECONSTRUCTED');
+
+    assert.deepEqual((await migrate({ ...migrator, database: db })).applied, ['0032_settlement_receipts']);
+    assert.deepEqual(await row('SELECT kind, outcome, batch_id FROM vr.recovery_receipt WHERE receipt_ref = $1',
+                               [payment.p_receipt_ref], adminFor(db)),
+      { kind: 'DISPATCH', outcome: 'RECONSTRUCTED', batch_id: null });
+    assert.equal((await w.recon.call('reconstruct_dispatch', payment)).replayed, true);
+    const settled = await w.recon.call('reconstruct_settlement', {
+      p_receipt_ref: `receipt-${uid()}`, p_perimeter_id: w.perimeter, p_batch_id: batch.proposal_id,
+      p_payload_digest: batch.payload_digest, p_obligation_ids: [uuid()], p_amounts: ['600'],
+      p_authorization_epoch: payment.p_authorization_epoch,
+    });
+    assert.equal(settled.outcome, 'RECONSTRUCTED');
+    assert.deepEqual((await prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 2])).outcomes,
+      { RECONSTRUCTED: 2 });
+    assert.deepEqual(await nonZero(w.book, adminFor(db)),
+      { P100: 300n, P130: 100n, P140: 600n, M200: 300n, M230: 100n, M240: 600n });
+    await assertBookIntegrity(w.book, adminFor(db));
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

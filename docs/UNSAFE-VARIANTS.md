@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 134 killed, 29 held, 163 in total.**
+**Result: every variant behaved as expected — 150 killed, 29 held, 179 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -178,6 +178,22 @@ These variants show that these particular defects are detected. They do not show
 | U161 | The exposure leaves out the settlement destination | The two people who resume a tenant approve where its settlements go: a destination that a restore brought back in force is shown, and a change of it since the proposal refuses the approval | KILLED | **KILLED** |
 | U162 | The exposure leaves out the payout limits | The two people who resume a tenant approve what pays out without a second person: limits that a restore raised back are shown, and a change of them since the proposal refuses the approval | KILLED | **KILLED** |
 | U163 | The exposure leaves out the approved batches | The two people who resume a tenant see which settlement batches are approved and not yet committed, and a change of them since the proposal refuses the approval | KILLED | **KILLED** |
+| U164 | A settlement rebuilt from its receipt gets new obligations | Reconstruction keeps the original obligations and recognition keys of a settlement, so the bank evidence of the lost one still finds what it discharges | KILLED | **KILLED** |
+| U165 | A receipt that names another digest than the approved batch settles it | A receipt settles only the batch two people approved: its digest is the batch's, and the stored proposal still digests to it | KILLED | **KILLED** |
+| U166 | A receipt whose lines are not the approved ones is not a contradiction | A receipt whose lines differ from the approved batch is recorded as a conflict and freezes the perimeter | KILLED | **KILLED** |
+| U167 | A receipt of another authority epoch settles the batch | A receipt settles a batch only under the epoch it was proposed under: one approved since the recovery began waits for the resume and for operations | KILLED | **KILLED** |
+| U168 | A receipt with other obligations than the recorded ones is not a contradiction | One batch settles once: a receipt with other obligations, or for a cancelled batch, is a conflict and freezes the perimeter | KILLED | **KILLED** |
+| U169 | A receipt for a settlement missing from the backup leaves the perimeter open | A settlement the backup does not hold as approved fails closed pending an approved reconstruction | KILLED | **KILLED** |
+| U170 | The receipt inventory counts only the receipts of payments | Releases and resume wait for every receipt the store listed, of payments and settlements alike | KILLED | **KILLED** |
+| U171 | A restored settlement batch is cancelled while its receipt may be outstanding | After a restore, a batch that may have settled is not taken back before the receipt inventory completes | KILLED | **KILLED** |
+| U172 | A settlement batch is cancelled although its receipt shows that it settled | A batch whose receipt waits for its money is rebuilt from the receipt and never cancelled | KILLED | **KILLED** |
+| U173 | A cancellation of a settlement batch does not hold the authority epoch | A cancellation and a recovery declared at the same time wait for each other: no batch that may have settled is cancelled because its recovery was not seen yet | KILLED | **KILLED** |
+| U174 | A receipt the restored book cannot pay for is refused instead of counted | The money one merchant still lacks keeps neither the inventory open nor every other tenant paused: the receipt is counted and freezes the merchant's own perimeter | KILLED | **KILLED** |
+| U175 | Two people unfreeze a perimeter whose settlement is still to be rebuilt | A perimeter stays frozen while a receipt shows a settlement that its ledger does not hold yet | KILLED | **KILLED** |
+| U176 | A receipt of the authority epoch in force is taken | Receipts are of authority from before the recovery: what is approved since then is committed by operations, after the resume | KILLED | **KILLED** |
+| U177 | A receipt reference presented with different content is answered as the first one | One reference names one receipt: presented with other content, or as a receipt of the other kind, it is refused | KILLED | **KILLED** |
+| U178 | A settlement missing from the backup freezes the perimeter without an incident | No two people lift a freeze over a settlement the backup lacks: the incident that forbids it is on record | KILLED | **KILLED** |
+| U179 | Two receipts contradict each other while one of them waits for its money, and both are taken | One batch settled once, with its own obligations: a receipt that contradicts an earlier one is a conflict, also before the earlier one is rebuilt | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -2737,4 +2753,270 @@ Probe `tests/postgres/resume.test.ts` › the exposure names the settlement dest
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR412 /exposure changed/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":5,"execution_state":"ACTIVE"}
+```
+
+## U164 — A settlement rebuilt from its receipt gets new obligations
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: p_obligation_ids[i] := gen_random_uuid(); -- UNSAFE: a new identity for the lost settlement`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a settlement committed after the backup is rebuilt from its receipt: **failed**
+
+```text
+Error [KernelError]: allocate_receipt: VR403 obligation is not in the same book as the receipt
+```
+
+## U165 — A receipt that names another digest than the approved batch settles it
+
+Mirrors the foundation's control: Settlement: "distinct approval and immutable instruction hash".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: -- UNSAFE: the digest is not compared`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a receipt is checked against the backup: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'another digest',
++   'RECONSTRUCTED',
++   false
+-   'CONFLICT',
+-   true
+  ]
+```
+
+## U166 — A receipt whose lines are not the approved ones is not a contradiction
+
+Mirrors the foundation's control: Threat model, settlement instruction tampering: "Allowlisted verified bank; batch digest; distinct reviewer".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: -- UNSAFE: the lines are not compared`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a receipt is checked against the backup: **failed**
+
+```text
+Error [KernelError]: reconstruct_settlement: VR500 settlement batch <uuid> does not match its approved lines and their discharges
+```
+
+## U167 — A receipt of another authority epoch settles the batch
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: -- UNSAFE: the epoch is not compared`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a receipt is checked against the backup: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'an older epoch',
++   'RECONSTRUCTED',
+-   'CONFLICT',
+    true
+  ]
+```
+
+## U168 — A receipt with other obligations than the recorded ones is not a contradiction
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: -- UNSAFE: the recorded obligations are not compared`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a receipt is checked against the backup: **failed**
+
+```text
+Error [KernelError]: reconstruct_settlement: VR409 recognition key settlement:<uuid> was already used for a different journal
+```
+
+## U169 — A receipt for a settlement missing from the backup leaves the perimeter open
+
+Mirrors the foundation's control: Validation strategy: "Missing order/config … remain fail-closed pending approved reconstruction".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: -- UNSAFE: the money of a settlement nobody can rebuild stays available`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a settlement committed after the backup is rebuilt from its receipt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   reason: null,
++   state: 'OPEN'
+-   reason: 'RECOVERY_MISSING_IDENTITY',
+-   state: 'FROZEN'
+  }
+```
+
+## U170 — The receipt inventory counts only the receipts of payments
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused".
+
+Edits:
+
+- `vr_api.prov_complete_recovery_inventory: AND kind = 'DISPATCH'; -- UNSAFE: the receipts of settlements are not counted`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a settlement committed after the backup is rebuilt from its receipt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /listed 3 receipts for the gap and 2 were presented/, got VR412: prov_complete_recovery_inventory: VR412 the receipt store listed 3 receipts for the gap and 1 were presented; the inventory stays open
+```
+
+## U171 — A restored settlement batch is cancelled while its receipt may be outstanding
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr_api.cancel_settlement_batch: IF false THEN -- UNSAFE: a restored batch is cancelled like any other`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a settlement committed after the backup is rebuilt from its receipt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /restored from a backup and may have been committed after it/, but the command succeeded: {"state":"CANCELLED","total":"1000","batch_id":"<uuid>","cancelled_at":"<time>","cancellation_reason":"approved before the recovery"}
+```
+
+## U172 — A settlement batch is cancelled although its receipt shows that it settled
+
+Mirrors the foundation's control: RB05: "Reconcile every affected funding/obligation position".
+
+Edits:
+
+- `vr_api.cancel_settlement_batch: IF false THEN -- UNSAFE: the receipt of the batch is ignored`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a receipt the restored book cannot pay for yet is counted: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /rebuilt from the receipt, not cancelled/, but the command succeeded: {"state":"CANCELLED","total":"1100","batch_id":"<uuid>","cancelled_at":"<time>","cancellation_reason":"approved before the recovery"}
+```
+
+## U173 — A cancellation of a settlement batch does not hold the authority epoch
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr_api.cancel_settlement_batch: -- UNSAFE: a recovery being declared is neither waited for nor seen`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a cancellation of a batch and a recovery declared at the same time: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U174 — A receipt the restored book cannot pay for is refused instead of counted
+
+Mirrors the foundation's control: Failure table, recovery from a backup: "account-by-account release".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: RAISE EXCEPTION USING ERRCODE = 'VR402', MESSAGE = 'insufficient balance'; -- UNSAFE: the receipt is never counted`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a receipt the restored book cannot pay for yet is counted: **failed**
+
+```text
+Error [KernelError]: reconstruct_settlement: VR402 insufficient balance
+```
+
+## U175 — Two people unfreeze a perimeter whose settlement is still to be rebuilt
+
+Mirrors the foundation's control: RB05: "Reconcile every affected funding/obligation position".
+
+Edits:
+
+- `vr.require_unfreezable: IF false THEN -- UNSAFE: an approval lifts a freeze over a settlement to be rebuilt`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a receipt the restored book cannot pay for yet is counted: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /a settlement committed after the backup is not in the ledger yet \(batch <uuid>\)/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_UNFUNDED","amount":"1100","order_id":null,"incident_id":"<uuid>"}],"payout_limits":{"version":0,"payout_review_from":"<hex>","payout_velocity_count":1000000000,"payout_velocity_amount":"<uuid>
+```
+
+## U176 — A receipt of the authority epoch in force is taken
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: IF false THEN -- UNSAFE: the receipt may name the epoch in force`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a receipt is checked against the backup: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /names an older authority epoch/, but the command succeeded: {"total":"1000","outcome":"CONFLICT","batch_id":"<uuid>","replayed":false,"receipt_id":"<uuid>","book_frozen":true,"missing_funds":null}
+```
+
+## U177 — A receipt reference presented with different content is answered as the first one
+
+Mirrors the foundation's control: Recovery targets: "Retrying receipt persistence is idempotent by instruction ID and digest".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: ELSIF false THEN -- UNSAFE: the content of a known reference is not compared`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a settlement committed after the backup is rebuilt from its receipt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /different content/, but the command succeeded: {"total":"1001","outcome":"RECONSTRUCTED","batch_id":"<uuid>","replayed":true,"receipt_id":"<uuid>"}
+```
+
+## U178 — A settlement missing from the backup freezes the perimeter without an incident
+
+Mirrors the foundation's control: Validation strategy: "Missing order/config … remain fail-closed pending approved reconstruction".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: SELECT c.tenant_id, v_book.book_id, 'RECOVERY_' || v_outcome, v_total WHERE false; -- UNSAFE: not recorded`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a settlement committed after the backup is rebuilt from its receipt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   {
+-     amount: '500',
+-     kind: 'RECOVERY_MISSING_IDENTITY'
+-   }
+- ]
+```
+
+## U179 — Two receipts contradict each other while one of them waits for its money, and both are taken
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr_api.reconstruct_settlement: AND false) THEN -- UNSAFE: two receipts are not compared with each other`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a receipt is checked against the backup: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'UNFUNDED',
++   '300'
+-   'CONFLICT',
+-   null
+  ]
 ```

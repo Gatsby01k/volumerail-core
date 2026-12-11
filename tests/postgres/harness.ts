@@ -576,6 +576,42 @@ export const approveBatch = (k: Kernel, p: BatchProposal) =>
 export const commitBatch = (k: Kernel, batch: string, digest: string, key = `settle-${uid()}`) =>
   k.call<CommittedBatch>('commit_settlement', [key, batch, digest]);
 
+/** What the independent store holds of a payment: the gateway writes it before it sends. */
+export type DispatchReceipt = {
+  p_receipt_ref: string; p_perimeter_id: string; p_order_id: string; p_instruction_id: string;
+  p_provider_execution_id: string; p_amount: string; p_payload_digest: string; p_authorization_epoch: string;
+};
+export async function dispatchReceipt(db: pg.Pool, instructionId: string): Promise<DispatchReceipt> {
+  const i = await row<{ order_id: string; perimeter_id: string; provider_execution_id: string; amount: string;
+                        payload_digest: string; authorization_epoch: string }>(
+    `SELECT order_id, perimeter_id, provider_execution_id, amount::text AS amount, payload_digest,
+            authorization_epoch::text AS authorization_epoch
+       FROM vr.execution_instruction WHERE instruction_id = $1`, [instructionId], db);
+  return {
+    p_receipt_ref: `receipt-${uid()}`, p_perimeter_id: i.perimeter_id, p_order_id: i.order_id,
+    p_instruction_id: instructionId, p_provider_execution_id: i.provider_execution_id, p_amount: i.amount,
+    p_payload_digest: i.payload_digest, p_authorization_epoch: i.authorization_epoch,
+  };
+}
+/** What it holds of a settlement: written before the committed batch leaves for the processor. */
+export type SettlementReceipt = {
+  p_receipt_ref: string; p_perimeter_id: string; p_batch_id: string; p_payload_digest: string;
+  p_obligation_ids: string[]; p_amounts: string[]; p_authorization_epoch: string;
+};
+export async function settlementReceipt(db: pg.Pool, batchId: string): Promise<SettlementReceipt> {
+  const s = await row<{ perimeter_id: string; payload_digest: string; epoch: string; ids: string[]; amounts: string[] }>(
+    `SELECT k.perimeter_id, s.payload_digest, p.authorization_epoch::text AS epoch,
+            array_agg(o.obligation_id::text ORDER BY o.batch_line) AS ids,
+            array_agg(o.amount::text ORDER BY o.batch_line) AS amounts
+       FROM vr.settlement_batch s JOIN vr.book k USING (book_id) JOIN vr.approval_proposal p ON p.proposal_id = s.batch_id
+       JOIN vr.obligation o ON o.settlement_batch_id = s.batch_id
+      WHERE s.batch_id = $1 GROUP BY k.perimeter_id, s.payload_digest, p.authorization_epoch`, [batchId], db);
+  return {
+    p_receipt_ref: `receipt-${uid()}`, p_perimeter_id: s.perimeter_id, p_batch_id: batchId,
+    p_payload_digest: s.payload_digest, p_obligation_ids: s.ids, p_amounts: s.amounts, p_authorization_epoch: s.epoch,
+  };
+}
+
 const settlers = new WeakMap<MerchantWorld, Promise<FinancePair>>();
 /** The finance people who propose and approve the world's settlement batches, made once per world. */
 export function settlementFinance(w: MerchantWorld): Promise<FinancePair> {
@@ -840,8 +876,8 @@ export async function settle<T>(tasks: Promise<T>[]): Promise<{ ok: T[]; errors:
 }
 
 /** A superuser's write that no trigger sees. */
-export async function behindTheTriggers(sql: string, params: unknown[]): Promise<void> {
-  const client = await admin.connect();
+export async function behindTheTriggers(sql: string, params: unknown[], db: pg.Pool = admin): Promise<void> {
+  const client = await db.connect();
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL session_replication_role = replica');

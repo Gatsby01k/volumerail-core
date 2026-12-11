@@ -17,6 +17,8 @@
 // (0031), so one that was rejected or withdrawn after the backup is not approved now. The backup also brings back a
 // destination revoked since and limits lowered since; the resume shows both to the two people who approve it.
 //
+// A settlement that did go out after the backup has a receipt too (0032): tests/postgres/settlement-receipts.test.ts.
+//
 // Receipts are controlled test inputs that stand in for the independent receipt store. Nothing
 // here proves real storage, signatures, a provider or an infrastructure restore. The primary is
 // a copy of the database under test, so an unsafe variant's edit is present here as well.
@@ -28,36 +30,11 @@ import { migrate } from '../../db/migrate.ts';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import {
   adminFor, approveBatch, approveDestination, approveResume, assertBookIntegrity, commitBatch, copyDatabase, dispatch,
-  dropDatabase, executed, financeFor, invoiceState, limitsOf, limitsWorld, lowerLimits, merchantWorld, nonZero, observe,
-  payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeCorrection, proposeDestination, proposeLimits,
-  proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, row, scalar, sleep, state, uid, worldIn,
-  type BatchProposal, type ControlProposal, type Proposed, type TenantExposure,
+  dispatchReceipt, dropDatabase, executed, financeFor, invoiceState, limitsOf, limitsWorld, lowerLimits, merchantWorld,
+  nonZero, observe, payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeCorrection, proposeDestination,
+  proposeLimits, proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, row, scalar, sleep, state,
+  uid, worldIn, type BatchProposal, type ControlProposal, type DispatchReceipt, type Proposed, type TenantExposure,
 } from './harness.ts';
-
-/** What the gateway writes to the independent receipt store before it sends. */
-type Receipt = {
-  p_receipt_ref: string;
-  p_perimeter_id: string;
-  p_order_id: string;
-  p_instruction_id: string;
-  p_provider_execution_id: string;
-  p_amount: string;
-  p_payload_digest: string;
-  p_authorization_epoch: string;
-};
-
-async function receiptFor(db: pg.Pool, instructionId: string): Promise<Receipt> {
-  const i = await row<{ order_id: string; perimeter_id: string; provider_execution_id: string; amount: string;
-                        payload_digest: string; authorization_epoch: string }>(
-    `SELECT order_id, perimeter_id, provider_execution_id, amount::text AS amount, payload_digest,
-            authorization_epoch::text AS authorization_epoch
-       FROM vr.execution_instruction WHERE instruction_id = $1`, [instructionId], db);
-  return {
-    p_receipt_ref: `receipt-${uid()}`, p_perimeter_id: i.perimeter_id, p_order_id: i.order_id,
-    p_instruction_id: instructionId, p_provider_execution_id: i.provider_execution_id, p_amount: i.amount,
-    p_payload_digest: i.payload_digest, p_authorization_epoch: i.authorization_epoch,
-  };
-}
 
 /** An order's journals as the ledger identifies them: kind, recognition key, payload. */
 async function journalsOf(db: pg.Pool, orderId: string): Promise<string[]> {
@@ -104,15 +81,15 @@ describe('restore from backup', () => {
     const backup = await copyDatabase('vr_backup', primary);
 
     // --- After the backup the primary moves on, and is then lost --------------------------------
-    const store: Receipt[] = []; // the independent receipt store: written before every send
-    store.push(await receiptFor(adminFor(primary), a.instruction_id));
+    const store: DispatchReceipt[] = []; // the independent receipt store: written before every send
+    store.push(await dispatchReceipt(adminFor(primary), a.instruction_id));
     await dispatch(m1, a.instruction_id, 'ACKNOWLEDGED');
     const execA = `exec-${uid()}`;
     assert.equal((await executed(m1, a.provider_execution_id, '1500', { movementRef: execA })).outcome, 'EXECUTED');
     const b = await payout(m1, { amount: '900', feeCap: '15' });                   // accepted after the backup
-    store.push(await receiptFor(adminFor(primary), b.instruction_id));
+    store.push(await dispatchReceipt(adminFor(primary), b.instruction_id));
     await dispatch(m1, b.instruction_id, 'UNKNOWN');                               // its result comes after the loss
-    const [receiptA, receiptB] = store as [Receipt, Receipt];
+    const [receiptA, receiptB] = store as [DispatchReceipt, DispatchReceipt];
     const primaryJournalsOfA = await journalsOf(adminFor(primary), a.order_id);
     assert.equal(primaryJournalsOfA.length, 3, 'reserve, dispatch and execution');
     await dropDatabase(primary);
@@ -231,7 +208,7 @@ describe('restore from backup', () => {
     const g = await payout(w, { amount: '300', feeCap: '3' });
     const h = await payout(w, { amount: '200', feeCap: '2' });
     const db = adminFor(restored);
-    const [receiptG, receiptH] = [await receiptFor(db, g.instruction_id), await receiptFor(db, h.instruction_id)];
+    const [receiptG, receiptH] = [await dispatchReceipt(db, g.instruction_id), await dispatchReceipt(db, h.instruction_id)];
     const prov = await provisioner(restored);
 
     await rejectsWith(w.recon.call('reconstruct_dispatch', receiptG), 'VR412', /no recovery is open/);
@@ -283,7 +260,8 @@ describe('restore from backup', () => {
     await approveBatch(f.checkerB, b);
     const backup = await copyDatabase('vr_backup', primary);
 
-    // After the backup A is committed, B cancelled, and C approved and committed; then the primary is lost.
+    // After the backup A is committed, B cancelled, and C approved and committed; then the primary is lost before any
+    // instruction left for the processor, so the store holds no receipt: what was not sent is still owed.
     await commit(w.ops, a);
     await cancel(f.checkerB, b, 'the statement behind the batch was wrong');
     await approveBatch(f.checkerB, c);
@@ -307,8 +285,8 @@ describe('restore from backup', () => {
     const recovery = await prov.call<{ recovery_id: string; recovery_epoch: number }>('prov_begin_recovery',
       ['primary lost; restored from the last backup']);
 
-    // While the recovery keeps the tenant paused, finance proposes anew what the processor's statement shows was never
-    // settled, here B's line. Nothing is committed yet, neither the restored batches nor the new one.
+    // While the recovery keeps the tenant paused, finance proposes anew what it still wants to settle, here B's line.
+    // Nothing is committed yet, neither the restored batches nor the new one.
     const anew = await propose(g.makerA, ['300']);
     await approveBatch(g.checkerB, anew);
     for (const p of [a, b, anew]) await rejectsWith(commit(r.ops, p), 'VR423', /paused/);

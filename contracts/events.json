@@ -2,6 +2,8 @@
   "$comment": "Every event the kernel records (vr.event_type, migration 0019): the type of resource it is about and the version of its schema. The outbox refuses any other. A notification channel subscribes to these types and receives, for each event, this envelope: event_id, event_type, schema_version, tenant_id, resource {type, id}, sequence (the event's position in the outbox), recorded_at (UTC), payload and payload_hash. The body is signed with HMAC-SHA256 under the channel's key IDs (modules/notifications/signature.ts). Source: Master Foundation v1.2.0, system architecture §9.",
   "version": "p0-2026-12-11",
   "events": {
+    "api_login.bound": { "resource": "api_login", "schema_version": 1 },
+    "api_login.narrowed": { "resource": "api_login", "schema_version": 1 },
     "approval.proposed": { "resource": "approval_proposal", "schema_version": 1 },
     "approval.rejected": { "resource": "approval_proposal", "schema_version": 1 },
     "approval.withdrawn": { "resource": "approval_proposal", "schema_version": 1 },
@@ -33,6 +35,8 @@
     "order.reserved": { "resource": "payment_order", "schema_version": 1 },
     "order.send_authorized": { "resource": "payment_order", "schema_version": 1 },
     "order.unknown": { "resource": "payment_order", "schema_version": 1 },
+    "party_role.granted": { "resource": "party_role", "schema_version": 1 },
+    "party_role.revoked": { "resource": "party_role", "schema_version": 1 },
     "payout.approved": { "resource": "payment_order", "schema_version": 1 },
     "payout.rejected": { "resource": "payment_order", "schema_version": 1 },
     "payout.review_required": { "resource": "payment_order", "schema_version": 1 },

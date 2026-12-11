@@ -83,9 +83,11 @@ describe('registry', () => {
     ]) {
       await rejectsWith(admin.query(sql), 'VR500');
     }
-    const history = await admin.query<{ version: number; status: string }>(
-      'SELECT version, status FROM vr.party_role WHERE party_id = $1 ORDER BY version', [processor]);
+    const history = await admin.query<{ version: number; status: string; recorded_by: string }>(
+      'SELECT version, status, recorded_by FROM vr.party_role WHERE party_id = $1 ORDER BY version', [processor]);
     assert.deepEqual(history.rows.map((r) => `${r.version}:${r.status}`), ['1:GRANTED', '2:GRANTED', '3:GRANTED', '4:REVOKED']);
+    // Each names the provisioning login that recorded it (0034).
+    assert.ok(history.rows.every((r) => r.recorded_by === prov.login));
   });
 
   test('provisioning a perimeter or a servicing book needs the parties\' roles in force', async () => {

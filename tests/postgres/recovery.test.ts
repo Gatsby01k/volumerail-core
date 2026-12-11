@@ -17,7 +17,8 @@
 // (0031), so one that was rejected or withdrawn after the backup is not approved now. The backup also brings back a
 // destination revoked since and limits lowered since; the resume shows both to the two people who approve it. Since
 // 0033 it shows them a party role revoked since, an api login narrowed since and a notification channel disabled since,
-// and nothing goes out to the tenant's channels before they have approved it.
+// and nothing goes out to the tenant's channels before they have approved it. Since 0034 the stops of a role and of a
+// login are announced, as that of a channel is, so a receiver outside the lost database knows what had been stopped.
 //
 // A settlement that did go out after the backup has a receipt too (0032): tests/postgres/settlement-receipts.test.ts.
 //
@@ -76,6 +77,30 @@ async function claimed(w: MerchantWorld, db: pg.Pool): Promise<string[]> {
   return got.map((c) => `${names.get(c.channel_id)}: ${(JSON.parse(c.body) as { event_type: string }).event_type}`).sort();
 }
 const NOT_RESUMED = /has not resumed since a recovery/;
+
+/** An announced stop, as a channel's receiver keeps it outside the database: a role revoked, a login narrowed or a channel
+ *  disabled. */
+interface Announced {
+  event_type: string;
+  payload: { party_id?: string; role?: string; asset_id?: string; login_id?: string; scopes?: string[]; channel_id?: string };
+}
+/** The announced stops that an exposure contradicts, those the restore has undone: the role is shown in force, the login
+ *  with a scope it had lost, the channel as active. */
+const undone = (announced: Announced[], e: TenantExposure): string[] => announced.filter(({ event_type: type, payload: p }) => {
+  switch (type) {
+    case 'party_role.revoked':
+      return e.books.some((b) => {
+        const role = p.role === 'MERCHANT' ? b.merchant_role : b.fund_holder_role;
+        return b.asset_id === p.asset_id && role?.party_id === p.party_id && role?.in_force !== null;
+      });
+    case 'api_login.narrowed':
+      return e.api_logins.some((l) => l.login_id === p.login_id && !l.scopes.every((x) => p.scopes!.includes(x)));
+    case 'notification_channel.disabled':
+      return e.notification_channels.some((c) => c.channel_id === p.channel_id);
+    default:
+      assert.fail(`no stop: ${type}`);
+  }
+}).map((a) => a.event_type).sort();
 
 describe('restore from backup', () => {
   test('receipts rebuild surviving orders under their original identities; a missing order fails closed; '
@@ -398,7 +423,7 @@ describe('restore from backup', () => {
 
   test('a restored tenant sends no notification before it resumes, and the resume shows the role, the api login and the '
      + 'channel whose stop was lost with the primary', async () => {
-    // --- The primary: one tenant with a second key and two channels, another one paused, and a backup --------------
+    // --- The primary: one tenant with a second key and three channels, another one paused, and a backup ------------
     const primary = await copyDatabase('vr_primary');
     const w = await merchantWorld({ database: primary });
     const idle = await merchantWorld({ database: primary });
@@ -407,6 +432,8 @@ describe('restore from backup', () => {
       notificationChannel(o.tenant, name, ['order.reserved', 'tenant.paused'], { database });
     const audit = await channel(w, 'audit');
     await channel(w, 'orders');
+    const stops = ['api_login.narrowed', 'notification_channel.disabled', 'party_role.revoked'];
+    const security = await notificationChannel(w.tenant, 'security', stops, { database: primary });
     await channel(idle, 'orders');
     await prefund(w, '1000');
     await payout(w, { amount: '100' });
@@ -414,13 +441,16 @@ describe('restore from backup', () => {
     const backup = await copyDatabase('vr_backup', primary);
 
     // After the backup the key is stolen, the service agreement ends and the audit endpoint is taken over. People stop
-    // each of them; then the primary is lost.
+    // each of them, and the security channel's receiver hears of it; then the primary is lost.
     const stop = async (prov: Kernel, ops: Kernel) => {
       await prov.call('prov_narrow_login_scopes', [key.login, []]);
       await prov.call('prov_revoke_party_role', [w.merchantParty, 'MERCHANT', w.asset, 'the service agreement ended']);
       await ops.call('disable_notification_channel', [audit.channel_id, 'the endpoint was taken over']);
     };
     await stop(await provisioner(primary), w.ops);
+    const announced = (await w.recon.call<Claimed[]>('claim_notifications', [100, 60]))
+      .filter((c) => c.channel_id === security.channel_id).map((c) => JSON.parse(c.body) as Announced);
+    assert.deepEqual(announced.map((a) => a.event_type).sort(), stops);
     await dropDatabase(primary);
 
     // --- Restore: nothing goes out before the resume, nor for the tenant that the recovery found paused -------------
@@ -437,7 +467,8 @@ describe('restore from backup', () => {
     await prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 0]);
     await waits();
 
-    // --- What the backup brought back: the two people see it, and it is stopped again before the resume -------------
+    // --- What the backup brought back: the two people see it, and the announcements say what of it had been stopped. It
+    // is stopped again before the resume ----------------------------------------------------------------------------
     const stolen = await loginId(key, db);
     const shown = ({ exposure }: ControlProposal<TenantExposure>) => ({
       role: exposure.books[0]!.merchant_role?.in_force,
@@ -445,16 +476,20 @@ describe('restore from backup', () => {
       channels: exposure.notification_channels.map((c) => c.name),
     });
     const asRestored = await proposeResume(r);
-    assert.deepEqual(shown(asRestored), { role: 1, key: ['payout', 'read'], channels: ['audit', 'orders'] });
+    assert.deepEqual(shown(asRestored), { role: 1, key: ['payout', 'read'], channels: ['audit', 'orders', 'security'] });
+    assert.deepEqual(undone(announced, asRestored.exposure), stops);
     await stop(prov, r.ops);
     await rejectsWith(approveResume(f.checkerB, asRestored), 'VR412', /exposure changed/);
     const repeated = await proposeResume(r);
-    assert.deepEqual(shown(repeated), { role: null, key: undefined, channels: ['orders'] });
+    assert.deepEqual(shown(repeated), { role: null, key: undefined, channels: ['orders', 'security'] });
+    assert.deepEqual(undone(announced, repeated.exposure), []);
     await waits();
     await approveResume(f.checkerB, repeated);
 
-    // What the backup held and what the recovery recorded go out, to the channel that is left. The role stays revoked.
-    assert.deepEqual(await claimed(r, db), ['orders: order.reserved', 'orders: tenant.paused']);
+    // What the backup held and what was recorded since the restore go out, to the channels that are left. The role stays
+    // revoked.
+    assert.deepEqual(await claimed(r, db),
+      ['orders: order.reserved', 'orders: tenant.paused', ...stops.map((type) => `security: ${type}`)]);
     await rejectsWith(payout(r, { amount: '1' }), 'VR423', /no MERCHANT role in force/);
     // A pause after that holds nothing back, and neither does one of a tenant created after the recovery.
     const fresh = await merchantWorld({ database: backup });

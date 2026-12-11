@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 165 killed, 29 held, 194 in total.**
+**Result: every variant behaved as expected — 179 killed, 29 held, 208 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -209,6 +209,20 @@ These variants show that these particular defects are detected. They do not show
 | U192 | The exposure leaves out a version of a role that is scheduled for later | The two people see what takes effect after the resume as well: a version scheduled since the proposal refuses the approval | KILLED | **KILLED** |
 | U193 | The exposure names the api logins | The merchant and the service logins read an exposure, so a login appears in it by an id that only provisioning can resolve | KILLED | **KILLED** |
 | U194 | The exposure shows the whole address of a notification channel | An exposure is copied into a proposal and shown to the people who decide on it: it names the endpoint by its host, because the path may hold a token | KILLED | **KILLED** |
+| U195 | A change of a party role is announced to nobody | Every version of a role is announced to the tenants it concerns: after a restore the people who resume them know from the announcements that the role shown in force had been revoked | KILLED | **KILLED** |
+| U196 | A change of a fund holder's role is announced to nobody | A merchant hears that its processor's role was revoked, because its payouts are refused from then on | KILLED | **KILLED** |
+| U197 | A fund holder's role is announced to every tenant with money there, whatever its asset | A role is held for one asset: a tenant hears only of the asset in which it has a perimeter at the fund holder | KILLED | **KILLED** |
+| U198 | A merchant's role is announced to every merchant | A tenant hears of no other merchant: its agreement with the platform, and when it ended, are its own | KILLED | **KILLED** |
+| U199 | A tenant is told of a change once for each of its perimeters | One change is one event for a tenant, however many accounts it has at the fund holder | KILLED | **KILLED** |
+| U200 | The event of a revoked role carries the reason | The merchants of a processor read the event of its role: why the platform revoked it, and under which agreement it was held, is not theirs | KILLED | **KILLED** |
+| U201 | The registry records the owner of the function as who changed a role | Each version names the provisioning login that recorded it, not the role its command runs as | KILLED | **KILLED** |
+| U202 | An api login is bound to a tenant without a word to it | A merchant hears of every new key to its tenant, also of one nobody there asked for | KILLED | **KILLED** |
+| U203 | A narrowing of an api login is announced to nobody | Every narrowing is announced to the login's tenant: after a restore the people who resume it know from the announcements that the scopes shown had been taken away | KILLED | **KILLED** |
+| U204 | The event of a narrowing carries the scopes as they were | The event names the scopes the login keeps: compared with the old ones, what a restore shows would look unchanged | KILLED | **KILLED** |
+| U205 | Naming the scopes a login already holds is announced as a narrowing | An event says that something changed, and a repeat changes nothing | KILLED | **KILLED** |
+| U206 | The event of a binding names the api login | The merchant and the service logins read the events, so a login appears in them by an id that only provisioning can resolve | KILLED | **KILLED** |
+| U207 | A perimeter is created without holding its fund holder | A change of the fund holder's role tells every tenant with money there, also one whose perimeter was in creation when the role changed | KILLED | **KILLED** |
+| U208 | A tenant is created without holding its merchant | A change of the merchant's role tells every tenant of the merchant, also one that was in creation when the role changed | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -3178,14 +3192,14 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
   {
     channels: [
       'audit',
-      'orders'
+      'orders',
+      'security'
     ],
 +   key: undefined,
 -   key: [
 -     'payout',
 -     'read'
 -   ],
-    role: 1
 ```
 
 ## U189 — The exposure leaves out the notification channels
@@ -3225,13 +3239,13 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 +   channels: [],
 -   channels: [
 -     'audit',
--     'orders'
+-     'orders',
+-     'security'
 -   ],
     key: [
       'payout',
       'read'
     ],
-    role: 1
 ```
 
 ## U190 — The exposure leaves out the merchant's role
@@ -3258,8 +3272,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
   {
     channels: [
       'audit',
-      'orders'
-    ],
+      'orders',
+      'security'
 ...
     ],
 +   role: undefined
@@ -3357,4 +3371,377 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
         'order.reserved'
       ],
       name: 'merchant-hooks',
+```
+
+## U195 — A change of a party role is announced to nobody
+
+Mirrors the foundation's control: Threat model, merchant account takeover: "change alerts".
+
+Edits:
+
+- `vr.append_role_version: FROM vr.role_tenants(p_party, p_role, p_asset) AS r WHERE false LOOP -- UNSAFE: nobody is told`
+
+Probe `tests/postgres/access-events.test.ts` › a change of a party role is told once to each tenant it concerns: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'a: party_role.revoked',
+-   'b: party_role.revoked'
+- ]
+```
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'api_login.narrowed',
+    'notification_channel.disabled',
+-   'party_role.revoked'
+  ]
+```
+
+## U196 — A change of a fund holder's role is announced to nobody
+
+Mirrors the foundation's control: Threat model, merchant account takeover: "change alerts".
+
+Edits:
+
+- `vr.role_tenants: WHERE false AND -- UNSAFE: only a merchant's own role is announced`
+
+Probe `tests/postgres/access-events.test.ts` › a change of a party role is told once to each tenant it concerns: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'a: party_role.revoked',
+-   'b: party_role.revoked'
+- ]
+```
+
+## U197 — A fund holder's role is announced to every tenant with money there, whatever its asset
+
+Edits:
+
+- `vr.role_tenants: -- UNSAFE: in whatever asset`
+
+Probe `tests/postgres/access-events.test.ts` › a change of a party role is told once to each tenant it concerns: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ [
++   'a: party_role.granted',
++   'b: party_role.granted'
++ ]
+- []
+```
+
+## U198 — A merchant's role is announced to every merchant
+
+Edits:
+
+- `vr.role_tenants: AND t.merchant_party_id IS NOT NULL -- UNSAFE: every merchant is told`
+
+Probe `tests/postgres/access-events.test.ts` › a change of a party role is told once to each tenant it concerns: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    "a's second: party_role.revoked",
+    'a: party_role.revoked',
++   'b: party_role.revoked',
++   'c: party_role.revoked'
+  ]
+```
+
+## U199 — A tenant is told of a change once for each of its perimeters
+
+Edits:
+
+- `vr.role_tenants: UNION ALL -- UNSAFE: a tenant counts once for each perimeter`
+
+Probe `tests/postgres/access-events.test.ts` › a change of a party role is told once to each tenant it concerns: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'a: party_role.revoked',
+    'b: party_role.revoked',
++   'b: party_role.revoked'
+  ]
+```
+
+## U200 — The event of a revoked role carries the reason
+
+Edits:
+
+- `vr.append_role_version: 'reason', v_row.reason, -- UNSAFE: the platform's own reason`
+
+Probe `tests/postgres/access-events.test.ts` › a change of a party role is told once to each tenant it concerns: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'party_role.revoked',
+      {
+        id: '<uuid>',
+...
+        party_id: '<uuid>',
++       reason: 'the licence was suspended',
+        role: 'FUND_HOLDER',
+        status: 'REVOKED',
+```
+
+## U201 — The registry records the owner of the function as who changed a role
+
+Mirrors the foundation's control: Major workflows, team/roles: "Granting payout/checker/admin rights requires step-up and audit".
+
+Edits:
+
+- `vr.append_role_version: valid_from, valid_until, recorded_by) -- UNSAFE: not the login`
+- `vr.append_role_version: p_reason, v_from, p_until, current_user) -- UNSAFE: the owner`
+
+Probe `tests/postgres/registry.test.ts` › party roles are explicit versions: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+
+  assert.ok(history.rows.every((r) => r.recorded_by === prov.login))
+```
+
+## U202 — An api login is bound to a tenant without a word to it
+
+Mirrors the foundation's control: Threat model, merchant account takeover: "change alerts".
+
+Edits:
+
+- `vr_api.prov_bind_login: IF false THEN -- UNSAFE: the binding is not announced`
+
+Probe `tests/postgres/access-events.test.ts` › an api login bound to a tenant and each narrowing of its scopes is told: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+-     'api_login.bound',
+-     {
+-       id: '<uuid>',
+-       type: 'api_login'
+-     },
+-     {
+-       login_id: '<uuid>',
+-       scopes: [
+-         'payout',
+```
+
+## U203 — A narrowing of an api login is announced to nobody
+
+Mirrors the foundation's control: Threat model, merchant account takeover: "change alerts".
+
+Edits:
+
+- `vr_api.prov_narrow_login_scopes: -- UNSAFE: the narrowing is recorded and not announced`
+
+Probe `tests/postgres/access-events.test.ts` › an api login bound to a tenant and each narrowing of its scopes is told: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'api_login.bound',
+      {
+        id: '<uuid>',
+...
+    ],
+-   [
+-     'api_login.narrowed',
+-     {
+```
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'api_login.narrowed',
+    'notification_channel.disabled',
+    'party_role.revoked'
+  ]
+```
+
+## U204 — The event of a narrowing carries the scopes as they were
+
+Edits:
+
+- `vr_api.prov_narrow_login_scopes: jsonb_build_object('login_id', b.login_id, 'scopes', to_jsonb(b.scopes), -- UNSAFE: as they were`
+
+Probe `tests/postgres/access-events.test.ts` › an api login bound to a tenant and each narrowing of its scopes is told: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'api_login.bound',
+      {
+        id: '<uuid>',
+...
+        scopes: [
++         'payout',
+          'read'
+        ]
+```
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'api_login.narrowed',
+    'notification_channel.disabled',
+    'party_role.revoked'
+  ]
+```
+
+## U205 — Naming the scopes a login already holds is announced as a narrowing
+
+Edits:
+
+- `vr_api.prov_narrow_login_scopes: PERFORM vr.emit(b.tenant_id, 'api_login.narrowed', 'api_login', b.login_id, -- UNSAFE: nothing has changed`
+
+Probe `tests/postgres/access-events.test.ts` › an api login bound to a tenant and each narrowing of its scopes is told: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'api_login.bound',
+      {
+        id: '<uuid>',
+...
+        ],
++       scopes: [
++         'read'
++       ]
+```
+
+## U206 — The event of a binding names the api login
+
+Mirrors the foundation's control: Roles: "Service principals are distinct from human sessions."; corrections: "Identity mapping is private.".
+
+Edits:
+
+- `vr_api.prov_bind_login: jsonb_build_object('login', b.login_name, 'login_id', b.login_id, -- UNSAFE: its name`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a merchant login can read
++ actual - expected
+
++ [
++   'outbox: t_api_<id>',
++   'outbox: t_api_<id>'
++ ]
+- []
+```
+
+Probe `tests/postgres/access-events.test.ts` › an api login bound to a tenant and each narrowing of its scopes is told: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'api_login.bound',
+      {
+        id: '<uuid>',
+...
+      {
++       login: 't_api_<id>',
+        login_id: '<uuid>',
+        scopes: [
+```
+
+## U207 — A perimeter is created without holding its fund holder
+
+Mirrors the foundation's control: Threat model, merchant account takeover: "change alerts".
+
+Edits:
+
+- `vr_api.prov_create_perimeter: AND p.kind = 'PROCESSOR'; -- UNSAFE: the fund holder is not held`
+
+Probe `tests/postgres/access-events.test.ts` › a tenant or a perimeter in creation and a role change at the same time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'w: party_role.revoked',
+-     'x: party_role.revoked'
+    ],
++   false
+-   true
+  ]
+```
+
+## U208 — A tenant is created without holding its merchant
+
+Mirrors the foundation's control: Threat model, merchant account takeover: "change alerts".
+
+Edits:
+
+- `vr_api.prov_create_tenant: AND p.kind = 'MERCHANT'; -- UNSAFE: the merchant is not held`
+
+Probe `tests/postgres/access-events.test.ts` › a tenant or a perimeter in creation and a role change at the same time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+-     'created before: party_role.revoked',
+      'w: party_role.revoked'
+    ],
++   false
+-   true
+  ]
 ```

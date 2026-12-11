@@ -87,6 +87,7 @@ const T = {
   cancellation: 'tests/postgres/cancellation.test.ts',
   epochs: 'tests/postgres/epochs.test.ts',
   settlementReceipts: 'tests/postgres/settlement-receipts.test.ts',
+  accessEvents: 'tests/postgres/access-events.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -189,6 +190,15 @@ const CLAIM_RACE = { file: T.recovery, test: 'a claim of notifications or a new 
 const ONE_BY_ONE = 'Failure table, recovery from a backup: "New epoch, disabled execution, external replay/reconciliation, '
                  + 'account-by-account release"';
 const PER_ACCOUNT = 'RB05: "Obtain finance/security check and per-account resume"';
+const CREATE_TENANT = 'vr_api.prov_create_tenant(text,text,uuid)';
+const APPEND_ROLE = 'vr.append_role_version(uuid,text,text,text,timestamp with time zone,timestamp with time zone,text,text,text)';
+const ROLE_TENANTS = 'vr.role_tenants(uuid,text,text)';
+const BIND_LOGIN = 'vr_api.prov_bind_login(name,uuid,text,uuid,text[])';
+const NARROW_LOGIN = 'vr_api.prov_narrow_login_scopes(name,text[])';
+const CHANGE_ALERTS = 'Threat model, merchant account takeover: "change alerts"';
+const ROLE_TOLD = { file: T.accessEvents, test: 'a change of a party role is told once to each tenant it concerns' };
+const LOGIN_TOLD = { file: T.accessEvents, test: 'an api login bound to a tenant and each narrowing of its scopes is told' };
+const CREATION_RACE = { file: T.accessEvents, test: 'a tenant or a perimeter in creation and a role change at the same time' };
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -2508,7 +2518,7 @@ const LISTED: UnsafeVariant[] = [
             + 'flight when it was declared',
     foundation: ONE_BY_ONE,
     edits: [{
-      kind: 'function', fn: 'vr_api.prov_create_tenant(text,text,uuid)',
+      kind: 'function', fn: CREATE_TENANT,
       find: '  v_epoch := vr.lock_epoch();',
       replace: '  SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held',
     }],
@@ -2611,6 +2621,200 @@ const LISTED: UnsafeVariant[] = [
       replace: 'k.endpoint -- UNSAFE: with its path\n',
     }],
     probes: [ACCESS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U195',
+    title: 'A change of a party role is announced to nobody',
+    property: 'Every version of a role is announced to the tenants it concerns: after a restore the people who resume them '
+            + 'know from the announcements that the role shown in force had been revoked',
+    foundation: CHANGE_ALERTS,
+    edits: [{
+      kind: 'function', fn: APPEND_ROLE,
+      find: 'FROM vr.role_tenants(p_party, p_role, p_asset) AS r ORDER BY r LOOP',
+      replace: 'FROM vr.role_tenants(p_party, p_role, p_asset) AS r WHERE false LOOP -- UNSAFE: nobody is told',
+    }],
+    probes: [ROLE_TOLD, NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U196',
+    title: 'A change of a fund holder\'s role is announced to nobody',
+    property: 'A merchant hears that its processor\'s role was revoked, because its payouts are refused from then on',
+    foundation: CHANGE_ALERTS,
+    edits: [{
+      kind: 'function', fn: ROLE_TENANTS,
+      find: "   WHERE p_role = 'FUND_HOLDER' AND",
+      replace: '   WHERE false AND -- UNSAFE: only a merchant\'s own role is announced\n        ',
+    }],
+    probes: [ROLE_TOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U197',
+    title: 'A fund holder\'s role is announced to every tenant with money there, whatever its asset',
+    property: 'A role is held for one asset: a tenant hears only of the asset in which it has a perimeter at the fund holder',
+    edits: [{
+      kind: 'function', fn: ROLE_TENANTS,
+      find: ' AND h.asset_id = p_asset',
+      replace: ' -- UNSAFE: in whatever asset\n',
+    }],
+    probes: [ROLE_TOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U198',
+    title: 'A merchant\'s role is announced to every merchant',
+    property: 'A tenant hears of no other merchant: its agreement with the platform, and when it ended, are its own',
+    edits: [{
+      kind: 'function', fn: ROLE_TENANTS,
+      find: ' AND t.merchant_party_id = p_party',
+      replace: ' AND t.merchant_party_id IS NOT NULL -- UNSAFE: every merchant is told\n',
+    }],
+    probes: [ROLE_TOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U199',
+    title: 'A tenant is told of a change once for each of its perimeters',
+    property: 'One change is one event for a tenant, however many accounts it has at the fund holder',
+    edits: [{
+      kind: 'function', fn: ROLE_TENANTS,
+      find: '  UNION\n',
+      replace: '  UNION ALL -- UNSAFE: a tenant counts once for each perimeter\n',
+    }],
+    probes: [ROLE_TOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U200',
+    title: 'The event of a revoked role carries the reason',
+    property: 'The merchants of a processor read the event of its role: why the platform revoked it, and under which '
+            + 'agreement it was held, is not theirs',
+    edits: [{
+      kind: 'function', fn: APPEND_ROLE,
+      find: "                                       'jurisdiction', v_row.jurisdiction,",
+      replace: "                                       'reason', v_row.reason, -- UNSAFE: the platform's own reason\n"
+             + "                                       'jurisdiction', v_row.jurisdiction,",
+    }],
+    probes: [ROLE_TOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U201',
+    title: 'The registry records the owner of the function as who changed a role',
+    property: 'Each version names the provisioning login that recorded it, not the role its command runs as',
+    foundation: 'Major workflows, team/roles: "Granting payout/checker/admin rights requires step-up and audit"',
+    edits: [{
+      kind: 'function', fn: APPEND_ROLE,
+      find: '                               valid_from, valid_until)',
+      replace: '                               valid_from, valid_until, recorded_by) -- UNSAFE: not the login',
+    }, {
+      kind: 'function', fn: APPEND_ROLE,
+      find: '            p_reason, v_from, p_until)',
+      replace: '            p_reason, v_from, p_until, current_user) -- UNSAFE: the owner',
+    }],
+    probes: [{ file: T.registry, test: 'party roles are explicit versions' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U202',
+    title: 'An api login is bound to a tenant without a word to it',
+    property: 'A merchant hears of every new key to its tenant, also of one nobody there asked for',
+    foundation: CHANGE_ALERTS,
+    edits: [{
+      kind: 'function', fn: BIND_LOGIN,
+      find: "  IF b.purpose = 'api' THEN",
+      replace: '  IF false THEN -- UNSAFE: the binding is not announced',
+    }],
+    probes: [LOGIN_TOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U203',
+    title: 'A narrowing of an api login is announced to nobody',
+    property: 'Every narrowing is announced to the login\'s tenant: after a restore the people who resume it know from the '
+            + 'announcements that the scopes shown had been taken away',
+    foundation: CHANGE_ALERTS,
+    edits: [{
+      kind: 'function', fn: NARROW_LOGIN,
+      find: "  PERFORM vr.emit(b.tenant_id, 'api_login.narrowed', 'api_login', b.login_id,\n"
+          + "                  jsonb_build_object('login_id', b.login_id, 'scopes', to_jsonb(v_scopes),\n"
+          + "                                     'previous_scopes', to_jsonb(b.scopes)));",
+      replace: '  -- UNSAFE: the narrowing is recorded and not announced',
+    }],
+    probes: [LOGIN_TOLD, NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U204',
+    title: 'The event of a narrowing carries the scopes as they were',
+    property: 'The event names the scopes the login keeps: compared with the old ones, what a restore shows would look '
+            + 'unchanged',
+    edits: [{
+      kind: 'function', fn: NARROW_LOGIN,
+      find: "                  jsonb_build_object('login_id', b.login_id, 'scopes', to_jsonb(v_scopes),",
+      replace: "                  jsonb_build_object('login_id', b.login_id, 'scopes', to_jsonb(b.scopes), -- UNSAFE: as they were",
+    }],
+    probes: [LOGIN_TOLD, NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U205',
+    title: 'Naming the scopes a login already holds is announced as a narrowing',
+    property: 'An event says that something changed, and a repeat changes nothing',
+    edits: [{
+      kind: 'function', fn: NARROW_LOGIN,
+      find: '  IF v_scopes = b.scopes THEN',
+      replace: "  IF v_scopes = b.scopes THEN\n"
+             + "    PERFORM vr.emit(b.tenant_id, 'api_login.narrowed', 'api_login', b.login_id, -- UNSAFE: nothing has changed\n"
+             + "                    jsonb_build_object('login_id', b.login_id, 'scopes', to_jsonb(b.scopes),\n"
+             + "                                       'previous_scopes', to_jsonb(b.scopes)));",
+    }],
+    probes: [LOGIN_TOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U206',
+    title: 'The event of a binding names the api login',
+    property: 'The merchant and the service logins read the events, so a login appears in them by an id that only '
+            + 'provisioning can resolve',
+    foundation: SERVICE_PRINCIPALS,
+    edits: [{
+      kind: 'function', fn: BIND_LOGIN,
+      find: "                    jsonb_build_object('login_id', b.login_id,",
+      replace: "                    jsonb_build_object('login', b.login_name, 'login_id', b.login_id, -- UNSAFE: its name\n"
+             + '                                      ',
+    }],
+    probes: [NO_IDENTITY_READ, LOGIN_TOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U207',
+    title: 'A perimeter is created without holding its fund holder',
+    property: 'A change of the fund holder\'s role tells every tenant with money there, also one whose perimeter was in '
+            + 'creation when the role changed',
+    foundation: CHANGE_ALERTS,
+    edits: [{
+      kind: 'function', fn: CREATE_PERIMETER,
+      find: "AND p.kind = 'PROCESSOR' FOR SHARE;",
+      replace: "AND p.kind = 'PROCESSOR'; -- UNSAFE: the fund holder is not held",
+    }],
+    probes: [CREATION_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U208',
+    title: 'A tenant is created without holding its merchant',
+    property: 'A change of the merchant\'s role tells every tenant of the merchant, also one that was in creation when the '
+            + 'role changed',
+    foundation: CHANGE_ALERTS,
+    edits: [{
+      kind: 'function', fn: CREATE_TENANT,
+      find: "AND p.kind = 'MERCHANT' FOR SHARE;",
+      replace: "AND p.kind = 'MERCHANT'; -- UNSAFE: the merchant is not held",
+    }],
+    probes: [CREATION_RACE],
     expect: 'killed',
   },
 ];

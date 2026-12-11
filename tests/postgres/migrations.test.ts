@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0033).
+// rows written before them (0030 to 0034).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -160,7 +160,7 @@ describe('migrations', () => {
     const before = await proposeResume(w);
     const claim = () => w.recon.call<{ delivery_id: string }[]>('claim_notifications', [10, 60]);
 
-    assert.deepEqual((await migrate({ ...migrator, database: db })).applied, ['0033_resume_shows_access']);
+    assert.equal((await migrate({ ...migrator, database: db })).applied[0], '0033_resume_shows_access');
     await rejectsWith(claim(), 'VR423', /has not resumed since a recovery/);
     await rejectsWith(approveResume(f.checkerB, before), 'VR412', /exposure changed after the proposal; propose again/);
     // A login bound before it has an id too, which provisioning learns by naming the scopes the login holds.
@@ -170,6 +170,22 @@ describe('migrations', () => {
     await approveResume(f.checkerB, anew);
     assert.equal((await claim()).length, 1);
     await assertBookIntegrity(w.book, adminFor(db));
+  });
+
+  test('0034 applies over party roles recorded before it: nobody is named for them, and the next change names its login '
+     + 'and is told to the tenant', async () => {
+    const db = await databaseAt('vr_upgrade', '0033');
+    const w = await merchantWorld({ database: db });
+    const prov = await provisioner(db);
+    const roles = async () => (await adminFor(db).query<{ version: number; recorded_by: string | null }>(
+      'SELECT version, recorded_by FROM vr.party_role WHERE party_id = $1 ORDER BY version', [w.processorParty])).rows;
+
+    assert.deepEqual((await migrate({ ...migrator, database: db })).applied, ['0034_access_events']);
+    const channel = await notificationChannel(w.tenant, 'security', ['party_role.revoked'], { database: db });
+    await prov.call('prov_revoke_party_role', [w.processorParty, 'FUND_HOLDER', w.asset, 'the licence was suspended']);
+    assert.deepEqual(await roles(), [{ version: 1, recorded_by: null }, { version: 2, recorded_by: prov.login }]);
+    assert.deepEqual((await w.recon.call<{ channel_id: string }[]>('claim_notifications', [10, 60])).map((c) => c.channel_id),
+      [channel.channel_id]);
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

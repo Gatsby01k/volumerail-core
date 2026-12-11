@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 150 killed, 29 held, 179 in total.**
+**Result: every variant behaved as expected — 165 killed, 29 held, 194 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -194,6 +194,21 @@ These variants show that these particular defects are detected. They do not show
 | U177 | A receipt reference presented with different content is answered as the first one | One reference names one receipt: presented with other content, or as a receipt of the other kind, it is refused | KILLED | **KILLED** |
 | U178 | A settlement missing from the backup freezes the perimeter without an incident | No two people lift a freeze over a settlement the backup lacks: the incident that forbids it is on record | KILLED | **KILLED** |
 | U179 | Two receipts contradict each other while one of them waits for its money, and both are taken | One batch settled once, with its own obligations: a receipt that contradicts an earlier one is a conflict, also before the earlier one is rebuilt | KILLED | **KILLED** |
+| U180 | A worker on the restored database sends the pending notifications at once | After a recovery nothing goes out to a tenant's channels before two people have resumed it: a channel disabled since the backup is active again | KILLED | **KILLED** |
+| U181 | The notifications go out as soon as the receipt inventory is complete | A complete inventory releases no tenant: the notifications of each wait for its own two people | KILLED | **KILLED** |
+| U182 | Only the notifications of a tenant that the recovery itself paused wait | A tenant that was paused before the backup came from it like every other, and the recovery leaves its pause as it is | KILLED | **KILLED** |
+| U183 | Every pause holds the notifications back | The merchant learns of an ordinary pause while it lasts | KILLED | **KILLED** |
+| U184 | A tenant created after the recovery is taken for a restored one | A recovery holds back what came from the backup, and a tenant created after it did not | KILLED | **KILLED** |
+| U185 | A pause after the resume holds the notifications back again | The approval of the resume ends the wait: a later pause does not start it anew | KILLED | **KILLED** |
+| U186 | A claim of notifications does not hold the authority epoch | A claim and a recovery declared at the same time wait for each other: once the recovery is declared, no claim that missed it goes through | KILLED | **KILLED** |
+| U187 | A tenant is created without holding the authority epoch | A recovery finds and pauses every tenant created under an older epoch, also one whose creation was in flight when it was declared | KILLED | **KILLED** |
+| U188 | The exposure leaves out the api logins | The two people who resume a tenant approve who can act for the merchant: a login whose scopes a restore brought back is shown, and a change of it since the proposal refuses the approval | KILLED | **KILLED** |
+| U189 | The exposure leaves out the notification channels | The two people who resume a tenant approve where its events go: a channel that a restore brought back is shown, and a change of it since the proposal refuses the approval | KILLED | **KILLED** |
+| U190 | The exposure leaves out the merchant's role | The two people who resume a tenant or unfreeze a book approve under which roles it pays: a role that a restore brought back in force is shown, and a change of it since the proposal refuses the approval | KILLED | **KILLED** |
+| U191 | The exposure leaves out the fund holder's role | The two people who resume a tenant or unfreeze a book see whether the holder of its money still has the role to hold it, and a change of it since the proposal refuses the approval | KILLED | **KILLED** |
+| U192 | The exposure leaves out a version of a role that is scheduled for later | The two people see what takes effect after the resume as well: a version scheduled since the proposal refuses the approval | KILLED | **KILLED** |
+| U193 | The exposure names the api logins | The merchant and the service logins read an exposure, so a login appears in it by an id that only provisioning can resolve | KILLED | **KILLED** |
+| U194 | The exposure shows the whole address of a notification channel | An exposure is copied into a proposal and shown to the people who decide on it: it names the endpoint by its host, because the path may hold a token | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -763,7 +778,7 @@ Edits:
 Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /RECOVERY_MISSING_IDENTITY.*approved reconstruction/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"900","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"900","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"900","order_id":null,"incident_id":"<uuid>"}],"payout_limits":{"version":0,"pa
+AssertionError [ERR_ASSERTION]: expected VR423 /RECOVERY_MISSING_IDENTITY.*approved reconstruction/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"900","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"900","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"900","order_id":null,"incident_id":"<uuid>"}],"merchant_role":{"in_force":1,"p
 ```
 
 ## U38 — An unfreeze is approved after the perimeter's exposure changed
@@ -1795,7 +1810,7 @@ Edits:
 Probe `tests/postgres/scopes.test.ts` › scopes are named at binding and only narrowed afterwards: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /only be narrowed; a wider key is a new login/, but the command succeeded: {"login":"t_api_<id>","scopes":["collection","payout","read"],"replayed":false,"previous_scopes":["collection","read"]}
+AssertionError [ERR_ASSERTION]: expected VR412 /only be narrowed; a wider key is a new login/, but the command succeeded: {"login":"t_api_<id>","scopes":["collection","payout","read"],"login_id":"<uuid>","replayed":false,"previous_scopes":["collection","read"]}
 ```
 
 ## U98 — A narrowing does not wait for the login's commands in flight
@@ -2945,7 +2960,7 @@ Edits:
 Probe `tests/postgres/settlement-receipts.test.ts` › a receipt the restored book cannot pay for yet is counted: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /a settlement committed after the backup is not in the ledger yet \(batch <uuid>\)/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_UNFUNDED","amount":"1100","order_id":null,"incident_id":"<uuid>"}],"payout_limits":{"version":0,"payout_review_from":"<hex>","payout_velocity_count":1000000000,"payout_velocity_amount":"<uuid>
+AssertionError [ERR_ASSERTION]: expected VR423 /a settlement committed after the backup is not in the ledger yet \(batch <uuid>\)/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_UNFUNDED","amount":"1100","order_id":null,"incident_id":"<uuid>"}],"merchant_role":{"in_force":1,"party_id":"<uuid>","versions":[{"status":"GRANTED","version":1,"valid_from":"<time>
 ```
 
 ## U176 — A receipt of the authority epoch in force is taken
@@ -3019,4 +3034,327 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   'CONFLICT',
 -   null
   ]
+```
+
+## U180 — A worker on the restored database sends the pending notifications at once
+
+Mirrors the foundation's control: Failure table, recovery from a backup: "New epoch, disabled execution, external replay/reconciliation, account-by-account release".
+
+Edits:
+
+- `vr_api.claim_notifications: IF false THEN -- UNSAFE: nobody asks whether the tenant has resumed since a recovery`
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery/, but the command succeeded: ["audit: order.reserved","audit: tenant.paused","orders: order.reserved","orders: tenant.paused"]
+```
+
+## U181 — The notifications go out as soon as the receipt inventory is complete
+
+Mirrors the foundation's control: RB05: "Obtain finance/security check and per-account resume".
+
+Edits:
+
+- `vr.awaits_recovery_resume: (SELECT max(r.recovery_epoch) FROM vr.recovery r WHERE r.completed_at IS NULL) -- UNSAFE: an open recovery only`
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery/, but the command succeeded: ["audit: order.reserved","audit: tenant.paused","orders: order.reserved","orders: tenant.paused"]
+```
+
+## U182 — Only the notifications of a tenant that the recovery itself paused wait
+
+Mirrors the foundation's control: Failure table, recovery from a backup: "New epoch, disabled execution, external replay/reconciliation, account-by-account release".
+
+Edits:
+
+- `vr.awaits_recovery_resume: SELECT t.paused_reason LIKE 'recovery: %' -- UNSAFE: an earlier pause is not counted`
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery/, but the command succeeded: ["orders: tenant.paused"]
+```
+
+## U183 — Every pause holds the notifications back
+
+Edits:
+
+- `vr.awaits_recovery_resume: -- UNSAFE: a pause is enough`
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+Error [KernelError]: claim_notifications: VR423 the tenant has not resumed since a recovery: its notifications wait until two people approve the resume
+```
+
+## U184 — A tenant created after the recovery is taken for a restored one
+
+Edits:
+
+- `vr.awaits_recovery_resume: greatest(0, -- UNSAFE: the epoch it was created under is ignored`
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+Error [KernelError]: claim_notifications: VR423 the tenant has not resumed since a recovery: its notifications wait until two people approve the resume
+```
+
+## U185 — A pause after the resume holds the notifications back again
+
+Edits:
+
+- `vr.awaits_recovery_resume: false -- UNSAFE: the resume is not counted`
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+Error [KernelError]: claim_notifications: VR423 the tenant has not resumed since a recovery: its notifications wait until two people approve the resume
+```
+
+## U186 — A claim of notifications does not hold the authority epoch
+
+Mirrors the foundation's control: Failure table, recovery from a backup: "New epoch, disabled execution, external replay/reconciliation, account-by-account release".
+
+Edits:
+
+- `vr_api.claim_notifications: -- UNSAFE: a recovery being declared is neither waited for nor seen`
+
+Probe `tests/postgres/recovery.test.ts` › a claim of notifications or a new tenant and a recovery declared at the same time: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U187 — A tenant is created without holding the authority epoch
+
+Mirrors the foundation's control: Failure table, recovery from a backup: "New epoch, disabled execution, external replay/reconciliation, account-by-account release".
+
+Edits:
+
+- `vr_api.prov_create_tenant: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/recovery.test.ts` › a claim of notifications or a new tenant and a recovery declared at the same time: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U188 — The exposure leaves out the api logins
+
+Mirrors the foundation's control: Runbook of a compromise (RB06): "replace credentials and verify scope/limits and reconciliation before resuming".
+
+Edits:
+
+- `vr.tenant_exposure: AND false), -- UNSAFE: the api logins are not shown`
+
+Probe `tests/postgres/resume.test.ts` › the exposure names the party roles, the api logins and the notification channels: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   {
+-     bound_at: '<time>',
+-     login_id: '<uuid>',
+-     scopes: [
+-       'collection',
+-       'payout',
+-       'read'
+-     ]
+-   },
+```
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    channels: [
+      'audit',
+      'orders'
+    ],
++   key: undefined,
+-   key: [
+-     'payout',
+-     'read'
+-   ],
+    role: 1
+```
+
+## U189 — The exposure leaves out the notification channels
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr.tenant_exposure: WHERE false)) -- UNSAFE: the channels are not shown`
+
+Probe `tests/postgres/resume.test.ts` › the exposure names the party roles, the api logins and the notification channels: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   {
+-     channel_id: '<uuid>',
+-     endpoint_host: 'hooks.merchant.example:8443',
+-     event_types: [
+-       'order.executed',
+-       'order.reserved'
+-     ],
+-     name: 'merchant-hooks',
+-     signing_key_ids: [
+```
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   channels: [],
+-   channels: [
+-     'audit',
+-     'orders'
+-   ],
+    key: [
+      'payout',
+      'read'
+    ],
+    role: 1
+```
+
+## U190 — The exposure leaves out the merchant's role
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr.book_exposure: 'merchant_role', CASE b.book_class WHEN 'NONE' -- UNSAFE: the role is not shown`
+
+Probe `tests/postgres/resume.test.ts` › the exposure names the party roles, the api logins and the notification channels: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /exposure changed/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
+```
+
+Probe `tests/postgres/recovery.test.ts` › a restored tenant sends no notification before it resumes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    channels: [
+      'audit',
+      'orders'
+    ],
+...
+    ],
++   role: undefined
+-   role: 1
+  }
+```
+
+## U191 — The exposure leaves out the fund holder's role
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr.book_exposure: FROM vr.funding_perimeter h WHERE false), -- UNSAFE: the role is not shown`
+
+Probe `tests/postgres/resume.test.ts` › the exposure names the party roles, the api logins and the notification channels: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /exposure changed/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
+```
+
+## U192 — The exposure leaves out a version of a role that is scheduled for later
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.role_exposure: AND r.valid_from <= p_at -- UNSAFE: only what is in effect is shown`
+
+Probe `tests/postgres/resume.test.ts` › the exposure names the party roles, the api logins and the notification channels: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /exposure changed/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
+```
+
+## U193 — The exposure names the api logins
+
+Mirrors the foundation's control: Roles: "Service principals are distinct from human sessions."; corrections: "Identity mapping is private.".
+
+Edits:
+
+- `vr.tenant_exposure: 'login_id', l.login_name -- UNSAFE: the login's name`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a merchant login can read
++ actual - expected
+
++ [
++   'approval_proposal: t_api_<id>',
++   'approval_proposal: t_api_<id>'
++ ]
+- []
+```
+
+Probe `tests/postgres/resume.test.ts` › the exposure names the party roles, the api logins and the notification channels: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      bound_at: '<time>',
++     login_id: 't_api_<id>',
+-     login_id: '<uuid>',
+      scopes: [
+        'collection',
+        'payout',
+        'read'
+      ]
+```
+
+## U194 — The exposure shows the whole address of a notification channel
+
+Edits:
+
+- `vr.tenant_exposure: k.endpoint -- UNSAFE: with its path`
+
+Probe `tests/postgres/resume.test.ts` › the exposure names the party roles, the api logins and the notification channels: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+      channel_id: '<uuid>',
++     endpoint_host: 'https://hooks.merchant.example:8443/t/a-token-of-the-merchant',
+-     endpoint_host: 'hooks.merchant.example:8443',
+      event_types: [
+        'order.executed',
+        'order.reserved'
+      ],
+      name: 'merchant-hooks',
 ```

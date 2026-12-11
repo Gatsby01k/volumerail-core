@@ -15,7 +15,9 @@
 // A settlement batch names the epoch it was proposed under (0030), so a restored one settles nothing either: the
 // primary may have committed it, or finance cancelled it there, after the backup. Every other proposal names it too
 // (0031), so one that was rejected or withdrawn after the backup is not approved now. The backup also brings back a
-// destination revoked since and limits lowered since; the resume shows both to the two people who approve it.
+// destination revoked since and limits lowered since; the resume shows both to the two people who approve it. Since
+// 0033 it shows them a party role revoked since, an api login narrowed since and a notification channel disabled since,
+// and nothing goes out to the tenant's channels before they have approved it.
 //
 // A settlement that did go out after the backup has a receipt too (0032): tests/postgres/settlement-receipts.test.ts.
 //
@@ -28,12 +30,14 @@ import { describe, test } from 'node:test';
 import type pg from 'pg';
 import { migrate } from '../../db/migrate.ts';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
+import type { Claimed } from '../../modules/notifications/worker.ts';
 import {
-  adminFor, approveBatch, approveDestination, approveResume, assertBookIntegrity, commitBatch, copyDatabase, dispatch,
-  dispatchReceipt, dropDatabase, executed, financeFor, invoiceState, limitsOf, limitsWorld, lowerLimits, merchantWorld,
-  nonZero, observe, payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeCorrection, proposeDestination,
-  proposeLimits, proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, row, scalar, sleep, state,
-  uid, worldIn, type BatchProposal, type ControlProposal, type DispatchReceipt, type Proposed, type TenantExposure,
+  adminFor, apiKey, approveBatch, approveDestination, approveResume, assertBookIntegrity, commitBatch, copyDatabase,
+  dispatch, dispatchReceipt, dropDatabase, executed, financeFor, invoiceState, limitsOf, limitsWorld, loginId, lowerLimits,
+  merchantWorld, nonZero, notificationChannel, observe, payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch,
+  proposeCorrection, proposeDestination, proposeLimits, proposeResume, proposeReversal, proposeUnfreeze, provisioner,
+  rejectsWith, resume, row, scalar, sleep, state, stopsAtCommit, uid, waitsForLock, worldIn, type BatchProposal,
+  type ControlProposal, type DispatchReceipt, type MerchantWorld, type Proposed, type TenantExposure,
 } from './harness.ts';
 
 /** An order's journals as the ledger identifies them: kind, recognition key, payload. */
@@ -63,6 +67,15 @@ async function untilExpired(db: pg.Pool, reservationId: string): Promise<void> {
 const migrator = (database: string) => ({
   host: state.host, port: state.port, database, user: 'vr_migrator', password: state.migratorPassword,
 });
+
+/** What the worker of a tenant claims and would send, as "channel: event type". */
+async function claimed(w: MerchantWorld, db: pg.Pool): Promise<string[]> {
+  const got = await w.recon.call<Claimed[]>('claim_notifications', [100, 60]);
+  const names = new Map((await db.query<{ channel_id: string; name: string }>(
+    'SELECT channel_id, name FROM vr.notification_channel')).rows.map((c) => [c.channel_id, c.name]));
+  return got.map((c) => `${names.get(c.channel_id)}: ${(JSON.parse(c.body) as { event_type: string }).event_type}`).sort();
+}
+const NOT_RESUMED = /has not resumed since a recovery/;
 
 describe('restore from backup', () => {
   test('receipts rebuild surviving orders under their original identities; a missing order fails closed; '
@@ -381,5 +394,143 @@ describe('restore from backup', () => {
       /no approved settlement destination in force/);
     await assertBookIntegrity(w.book, db);
     await assertBookIntegrity(pw.book, db);
+  });
+
+  test('a restored tenant sends no notification before it resumes, and the resume shows the role, the api login and the '
+     + 'channel whose stop was lost with the primary', async () => {
+    // --- The primary: one tenant with a second key and two channels, another one paused, and a backup --------------
+    const primary = await copyDatabase('vr_primary');
+    const w = await merchantWorld({ database: primary });
+    const idle = await merchantWorld({ database: primary });
+    const key = await apiKey(w.tenant, ['payout', 'read'], null, {}, primary);
+    const channel = (o: MerchantWorld, name: string, database = primary) =>
+      notificationChannel(o.tenant, name, ['order.reserved', 'tenant.paused'], { database });
+    const audit = await channel(w, 'audit');
+    await channel(w, 'orders');
+    await channel(idle, 'orders');
+    await prefund(w, '1000');
+    await payout(w, { amount: '100' });
+    await idle.ops.call('pause_tenant', ['a payout key leaked']);
+    const backup = await copyDatabase('vr_backup', primary);
+
+    // After the backup the key is stolen, the service agreement ends and the audit endpoint is taken over. People stop
+    // each of them; then the primary is lost.
+    const stop = async (prov: Kernel, ops: Kernel) => {
+      await prov.call('prov_narrow_login_scopes', [key.login, []]);
+      await prov.call('prov_revoke_party_role', [w.merchantParty, 'MERCHANT', w.asset, 'the service agreement ended']);
+      await ops.call('disable_notification_channel', [audit.channel_id, 'the endpoint was taken over']);
+    };
+    await stop(await provisioner(primary), w.ops);
+    await dropDatabase(primary);
+
+    // --- Restore: nothing goes out before the resume, nor for the tenant that the recovery found paused -------------
+    const db = adminFor(backup);
+    const [r, q] = [await worldIn(w, backup), await worldIn(idle, backup)];
+    const f = await financeFor(w.tenant, backup);
+    const prov = await provisioner(backup);
+    const waits = async () => {
+      for (const o of [r, q]) await rejectsWith(claimed(o, db), 'VR423', NOT_RESUMED);
+    };
+    const recovery = await prov.call<{ recovery_id: string }>('prov_begin_recovery',
+      ['primary lost; restored from the last backup']);
+    await waits();
+    await prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 0]);
+    await waits();
+
+    // --- What the backup brought back: the two people see it, and it is stopped again before the resume -------------
+    const stolen = await loginId(key, db);
+    const shown = ({ exposure }: ControlProposal<TenantExposure>) => ({
+      role: exposure.books[0]!.merchant_role?.in_force,
+      key: exposure.api_logins.find((l) => l.login_id === stolen)?.scopes,
+      channels: exposure.notification_channels.map((c) => c.name),
+    });
+    const asRestored = await proposeResume(r);
+    assert.deepEqual(shown(asRestored), { role: 1, key: ['payout', 'read'], channels: ['audit', 'orders'] });
+    await stop(prov, r.ops);
+    await rejectsWith(approveResume(f.checkerB, asRestored), 'VR412', /exposure changed/);
+    const repeated = await proposeResume(r);
+    assert.deepEqual(shown(repeated), { role: null, key: undefined, channels: ['orders'] });
+    await waits();
+    await approveResume(f.checkerB, repeated);
+
+    // What the backup held and what the recovery recorded go out, to the channel that is left. The role stays revoked.
+    assert.deepEqual(await claimed(r, db), ['orders: order.reserved', 'orders: tenant.paused']);
+    await rejectsWith(payout(r, { amount: '1' }), 'VR423', /no MERCHANT role in force/);
+    // A pause after that holds nothing back, and neither does one of a tenant created after the recovery.
+    const fresh = await merchantWorld({ database: backup });
+    await channel(fresh, 'orders', backup);
+    for (const o of [r, fresh]) {
+      await o.ops.call('pause_tenant', ['maintenance']);
+      assert.deepEqual(await claimed(o, db), ['orders: tenant.paused']);
+    }
+    // The tenant that was paused before the backup waits for its own two people.
+    await rejectsWith(claimed(q, db), 'VR423', NOT_RESUMED);
+    await resume(q, await financeFor(q.tenant, backup));
+    assert.deepEqual(await claimed(q, db), ['orders: tenant.paused']);
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('a claim of notifications or a new tenant and a recovery declared at the same time cannot miss each other', async () => {
+    const database = await copyDatabase('vr_claiming');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const f = await financeFor(w.tenant, database);
+    const prov = await provisioner(database);
+    await notificationChannel(w.tenant, 'orders', ['order.reserved'], { database });
+    await prefund(w, '1000');
+    for (const amount of ['100', '200']) await payout(w, { amount });
+    const claimOne = (k: Kernel) => k.call<Claimed[]>('claim_notifications', [1, 60]);
+    const newTenant = (k: Kernel) => k.call<string>('prov_create_tenant', ['PLATFORM', `platform-${uid()}`, null]);
+    const begin = (k: Kernel) => k.call<{ recovery_id: string; recovery_epoch: number }>('prov_begin_recovery', ['restore drill']);
+    const complete = (recovery: { recovery_id: string }) =>
+      prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 0]);
+    const tenantIs = (tenant: string) =>
+      row('SELECT execution_state AS state, created_epoch::int AS epoch FROM vr.tenant WHERE tenant_id = $1', [tenant], db);
+    /** Declares a recovery while `k` holds a command back before its commit: the declaration waits for it. */
+    const declaredDuring = async <T>(held: { k: Kernel; atCommit: Promise<void>; release: () => void },
+                                     command: (k: Kernel) => Promise<T>) => {
+      try {
+        const running = command(held.k);
+        await Promise.race([held.atCommit, running]);
+        const declaring = begin(prov);
+        declaring.catch(() => undefined);
+        await waitsForLock(prov);
+        held.release();
+        return [await running, await declaring] as const;
+      } finally {
+        held.release();
+      }
+    };
+
+    // A claim in flight when the recovery is declared keeps what it took, and its outcome is still recorded. From then on
+    // nothing is claimed.
+    const [[taken], first] = await declaredDuring(await stopsAtCommit('reconciliation', w.tenant, null, database), claimOne);
+    await rejectsWith(claimOne(w.recon), 'VR423', NOT_RESUMED);
+    assert.equal((await w.recon.call('report_notification', [taken!.delivery_id, taken!.lease_token, true, 200])).state,
+      'DELIVERED');
+    await complete(first);
+    // A tenant in creation is created first: the recovery finds it, and pauses it as every other.
+    const [earlier, second] = await declaredDuring(await stopsAtCommit('provisioning', null, null, database), newTenant);
+    assert.deepEqual(await tenantIs(earlier), { state: 'PAUSED', epoch: second.recovery_epoch - 1 });
+    await complete(second);
+
+    // A claim and a new tenant that come while the recovery is being declared wait for it: the claim is refused, and the
+    // tenant is none of those restored.
+    await resume(w, f);
+    const declaring = await stopsAtCommit('provisioning', null, null, database);
+    try {
+      const recovery = begin(declaring.k);
+      await Promise.race([declaring.atCommit, recovery]);
+      const [claiming, creating] = [claimOne(w.recon), newTenant(prov)];
+      for (const p of [claiming, creating]) p.catch(() => undefined);
+      await waitsForLock(w.recon);
+      await waitsForLock(prov);
+      declaring.release();
+      const { recovery_epoch: epoch } = await recovery;
+      await rejectsWith(claiming, 'VR423', NOT_RESUMED);
+      assert.deepEqual(await tenantIs(await creating), { state: 'ACTIVE', epoch });
+    } finally {
+      declaring.release();
+    }
   });
 });

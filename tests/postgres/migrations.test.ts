@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0032).
+// rows written before them (0030 to 0033).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -12,9 +12,9 @@ import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '..
 import { COMMANDS } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveDestination, approveResume, assertBookIntegrity, commitBatch, conn, databaseAt,
-  dispatchReceipt, financeFor, IDENTITY_COLUMNS_SQL, limitsWorld, merchantWorld, nonZero, payout, PAYOUT_LIMITS,
-  platformWorld, prefund, proposeBatch, proposeCorrection, proposeDestination, proposeLimits, proposeResume,
-  proposeReversal, provisioner, rejectsWith, row, state, uid, uuid,
+  dispatchReceipt, financeFor, IDENTITY_COLUMNS_SQL, limitsWorld, merchantWorld, nonZero, notificationChannel, payout,
+  PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeCorrection, proposeDestination, proposeLimits,
+  proposeResume, proposeReversal, provisioner, rejectsWith, row, SERVICE_SCOPES, state, uid, uuid,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -128,7 +128,7 @@ describe('migrations', () => {
     const recovery = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['restore drill']);
     assert.equal((await w.recon.call('reconstruct_dispatch', payment)).outcome, 'RECONSTRUCTED');
 
-    assert.deepEqual((await migrate({ ...migrator, database: db })).applied, ['0032_settlement_receipts']);
+    assert.equal((await migrate({ ...migrator, database: db })).applied[0], '0032_settlement_receipts');
     assert.deepEqual(await row('SELECT kind, outcome, batch_id FROM vr.recovery_receipt WHERE receipt_ref = $1',
                                [payment.p_receipt_ref], adminFor(db)),
       { kind: 'DISPATCH', outcome: 'RECONSTRUCTED', batch_id: null });
@@ -143,6 +143,32 @@ describe('migrations', () => {
       { RECONSTRUCTED: 2 });
     assert.deepEqual(await nonZero(w.book, adminFor(db)),
       { P100: 300n, P130: 100n, P140: 600n, M200: 300n, M230: 100n, M240: 600n });
+    await assertBookIntegrity(w.book, adminFor(db));
+  });
+
+  test('0033 applies over a recovery declared before it: the notifications of a tenant that has not resumed since wait, '
+     + 'and a resume proposed before it shows less, so it is proposed anew', async () => {
+    const db = await databaseAt('vr_upgrade', '0032');
+    const w = await merchantWorld({ database: db });
+    const f = await financeFor(w.tenant, db);
+    await notificationChannel(w.tenant, 'orders', ['order.reserved'], { database: db });
+    await prefund(w, '1000');
+    await payout(w, { amount: '100' });
+    const prov = await provisioner(db);
+    const recovery = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['restore drill']);
+    await prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 0]);
+    const before = await proposeResume(w);
+    const claim = () => w.recon.call<{ delivery_id: string }[]>('claim_notifications', [10, 60]);
+
+    assert.deepEqual((await migrate({ ...migrator, database: db })).applied, ['0033_resume_shows_access']);
+    await rejectsWith(claim(), 'VR423', /has not resumed since a recovery/);
+    await rejectsWith(approveResume(f.checkerB, before), 'VR412', /exposure changed after the proposal; propose again/);
+    // A login bound before it has an id too, which provisioning learns by naming the scopes the login holds.
+    const { login_id } = await prov.call<{ login_id: string }>('prov_narrow_login_scopes', [w.api.login, SERVICE_SCOPES]);
+    const anew = await proposeResume(w);
+    assert.deepEqual(anew.exposure.api_logins.map((l) => [l.login_id, l.scopes]), [[login_id, SERVICE_SCOPES]]);
+    await approveResume(f.checkerB, anew);
+    assert.equal((await claim()).length, 1);
     await assertBookIntegrity(w.book, adminFor(db));
   });
 

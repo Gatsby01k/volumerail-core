@@ -102,7 +102,6 @@ export const provisioner = (database = state.database): Promise<Kernel> => {
   return p;
 };
 
-/** Every scope an api login can hold (0022). */
 /** Every scope of an api login (0022, 0023). Only a person's login holds checker. */
 export const ALL_SCOPES = ['checker', 'collection', 'payout', 'read'];
 /** Every scope of an api login without a person, a service login: all but checker. */
@@ -122,11 +121,27 @@ export async function bound(purpose: Purpose, tenant: string | null, person: str
 
 /** A fresh api login bound with exactly these scopes, or, given null, bound without naming any. */
 export async function apiKey(tenant: string, scopes: string[] | null, person: string | null = null,
-                             options: KernelOptions = {}): Promise<Kernel> {
-  const prov = await provisioner();
+                             options: KernelOptions = {}, database = state.database): Promise<Kernel> {
+  const prov = await provisioner(database);
   const l = await createLogin('api');
   await prov.call('prov_bind_login', [l.name, tenant, 'api', person, ...(scopes === null ? [] : [scopes])]);
-  return kernelFor(l, options);
+  return kernelFor(l, options, 10, state.port, database);
+}
+
+/** The id that stands for a login where its name may not be shown (0033). */
+export const loginId = (k: Kernel, db: pg.Pool = admin): Promise<string> =>
+  scalar<string>('SELECT login_id::text FROM vr.login_binding WHERE login_name = $1', [k.login], db);
+
+/** A fresh login whose commands stop just before COMMIT until released: each holds its locks, and nobody sees what it did. */
+export async function stopsAtCommit(purpose: Purpose, tenant: string | null, person: string | null = null,
+                                    database = state.database):
+  Promise<{ k: Kernel; atCommit: Promise<void>; release: () => void }> {
+  let reached!: () => void;
+  let release!: () => void;
+  const atCommit = new Promise<void>((r) => { reached = r; });
+  const gate = new Promise<void>((r) => { release = r; });
+  const k = await bound(purpose, tenant, person, { beforeCommit: async () => { reached(); await gate; } }, 10, database);
+  return { k, atCommit, release };
 }
 
 export async function person(label = 'person', database = state.database): Promise<string> {
@@ -494,6 +509,14 @@ export const lowerLimits = (k: Kernel, book: string, l: PayoutLimits): Promise<u
 export const limitsOf = (book: string, db: pg.Pool = admin) => row<{ limits: PayoutLimits; version: number }>(
   'SELECT vr.payout_limits(b) AS limits, b.payout_limits_version AS version FROM vr.book b WHERE book_id = $1', [book], db);
 
+/** A party's role as an exposure shows it (0033): the version in force, the one in effect and those scheduled for later. */
+export interface RoleExposure {
+  party_id: string;
+  in_force: number | null;
+  versions: {
+    version: number; status: string; jurisdiction: string | null; valid_from: string; valid_until: string | null;
+  }[];
+}
 /** Control proposals (0013): resume a paused tenant, or unfreeze a frozen book, by two people. */
 export interface BookExposure {
   authority_epoch?: string;
@@ -507,6 +530,9 @@ export interface BookExposure {
   committed_unresolved: { instruction_id: string; order_id: string; state: string; amount: string }[];
   held_principal: string;
   unfrozen_before: number;
+  /** Since 0033: the roles that the execution of a servicing book needs (0009), the merchant's and the fund holder's. */
+  merchant_role: RoleExposure | null;
+  fund_holder_role: RoleExposure | null;
   /** Since 0031: the latest version of the destination, the payout limits and the batches approved and not committed. */
   settlement_destination: {
     destination_id: string; version: number; status: string; destination_digest: string | null; country: string | null;
@@ -524,6 +550,11 @@ export interface TenantExposure {
   paused_reason: string | null;
   control_version: string;
   books: BookExposure[];
+  /** Since 0033: the api logins that hold a scope, none by its name, and the channels that receive the tenant's events. */
+  api_logins: { login_id: string; scopes: string[]; bound_at: string }[];
+  notification_channels: {
+    channel_id: string; name: string; endpoint_host: string; signing_key_ids: string[]; event_types: string[];
+  }[];
 }
 export interface ControlProposal<E = TenantExposure | BookExposure> {
   proposal_id: string; payload_digest: string; expires_at: string; control_version?: number; exposure: E;
@@ -809,10 +840,11 @@ export interface NotificationChannel {
 }
 
 export async function notificationChannel(tenant: string, name: string, eventTypes: string[], o: {
-  endpoint?: string; keyIds?: string[]; maxAttempts?: number; retrySeconds?: number;
+  endpoint?: string; keyIds?: string[]; maxAttempts?: number; retrySeconds?: number; database?: string;
 } = {}): Promise<NotificationChannel> {
   const endpoint = o.endpoint ?? `https://hooks.merchant-${uid()}.example/volumerail`;
-  const created = await (await provisioner()).call<Omit<NotificationChannel, 'endpoint'>>('prov_create_notification_channel', {
+  const prov = await provisioner(o.database);
+  const created = await prov.call<Omit<NotificationChannel, 'endpoint'>>('prov_create_notification_channel', {
     p_tenant_id: tenant, p_name: name, p_endpoint: endpoint, p_signing_key_ids: o.keyIds ?? ['key-2026-12'],
     p_event_types: eventTypes,
     ...(o.maxAttempts === undefined ? {} : { p_max_attempts: o.maxAttempts }),

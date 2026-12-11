@@ -178,6 +178,17 @@ const BOOK_EXPOSURE = 'vr.book_exposure(uuid)';
 const EXPOSURE_NAMES = { file: T.resume, test: 'the exposure names the settlement destination, the payout limits and the approved batches' };
 const SHOWN = 'Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague \'approve '
             + 'action\' screen"';
+const TENANT_EXPOSURE = 'vr.tenant_exposure(uuid)';
+const ROLE_EXPOSURE = 'vr.role_exposure(uuid,text,text,timestamp with time zone)';
+const ACCESS_SHOWN = { file: T.resume, test: 'the exposure names the party roles, the api logins and the notification channels' };
+const SCOPE_VERIFIED = 'Runbook of a compromise (RB06): "replace credentials and verify scope/limits and reconciliation '
+                     + 'before resuming"';
+const AWAITS_RESUME = 'vr.awaits_recovery_resume(vr.tenant)';
+const NOTHING_SENT = { file: T.recovery, test: 'a restored tenant sends no notification before it resumes' };
+const CLAIM_RACE = { file: T.recovery, test: 'a claim of notifications or a new tenant and a recovery declared at the same time' };
+const ONE_BY_ONE = 'Failure table, recovery from a backup: "New epoch, disabled execution, external replay/reconciliation, '
+                 + 'account-by-account release"';
+const PER_ACCOUNT = 'RB05: "Obtain finance/security check and per-account resume"';
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -2397,6 +2408,209 @@ const LISTED: UnsafeVariant[] = [
       replace: '                      AND false) THEN -- UNSAFE: two receipts are not compared with each other',
     }],
     probes: [RECEIPT_CHECKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U180',
+    title: 'A worker on the restored database sends the pending notifications at once',
+    property: 'After a recovery nothing goes out to a tenant\'s channels before two people have resumed it: a channel '
+            + 'disabled since the backup is active again',
+    foundation: ONE_BY_ONE,
+    edits: [{
+      kind: 'function', fn: CLAIM,
+      find: '  IF vr.awaits_recovery_resume(t) THEN',
+      replace: '  IF false THEN -- UNSAFE: nobody asks whether the tenant has resumed since a recovery',
+    }],
+    probes: [NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U181',
+    title: 'The notifications go out as soon as the receipt inventory is complete',
+    property: 'A complete inventory releases no tenant: the notifications of each wait for its own two people',
+    foundation: PER_ACCOUNT,
+    edits: [{
+      kind: 'function', fn: AWAITS_RESUME,
+      find: '(SELECT max(r.recovery_epoch) FROM vr.recovery r)',
+      replace: '(SELECT max(r.recovery_epoch) FROM vr.recovery r WHERE r.completed_at IS NULL) -- UNSAFE: an open recovery only\n',
+    }],
+    probes: [NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U182',
+    title: 'Only the notifications of a tenant that the recovery itself paused wait',
+    property: 'A tenant that was paused before the backup came from it like every other, and the recovery leaves its '
+            + 'pause as it is',
+    foundation: ONE_BY_ONE,
+    edits: [{
+      kind: 'function', fn: AWAITS_RESUME,
+      find: "  SELECT t.execution_state = 'PAUSED'",
+      replace: "  SELECT t.paused_reason LIKE 'recovery: %' -- UNSAFE: an earlier pause is not counted",
+    }],
+    probes: [NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U183',
+    title: 'Every pause holds the notifications back',
+    property: 'The merchant learns of an ordinary pause while it lasts',
+    edits: [{
+      kind: 'function', fn: AWAITS_RESUME,
+      find: '     AND coalesce((SELECT max(r.recovery_epoch) FROM vr.recovery r)',
+      replace: '     -- UNSAFE: a pause is enough\n      OR coalesce((SELECT max(r.recovery_epoch) FROM vr.recovery r)',
+    }],
+    probes: [NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U184',
+    title: 'A tenant created after the recovery is taken for a restored one',
+    property: 'A recovery holds back what came from the backup, and a tenant created after it did not',
+    edits: [{
+      kind: 'function', fn: AWAITS_RESUME,
+      find: 'greatest(t.created_epoch,',
+      replace: 'greatest(0, -- UNSAFE: the epoch it was created under is ignored\n',
+    }],
+    probes: [NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U185',
+    title: 'A pause after the resume holds the notifications back again',
+    property: 'The approval of the resume ends the wait: a later pause does not start it anew',
+    edits: [{
+      kind: 'function', fn: AWAITS_RESUME,
+      find: "x.kind = 'TENANT_RESUMED'",
+      replace: 'false -- UNSAFE: the resume is not counted\n',
+    }],
+    probes: [NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U186',
+    title: 'A claim of notifications does not hold the authority epoch',
+    property: 'A claim and a recovery declared at the same time wait for each other: once the recovery is declared, no '
+            + 'claim that missed it goes through',
+    foundation: ONE_BY_ONE,
+    edits: [{
+      kind: 'function', fn: CLAIM,
+      find: '  PERFORM vr.lock_epoch();',
+      replace: '  -- UNSAFE: a recovery being declared is neither waited for nor seen',
+    }],
+    probes: [CLAIM_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U187',
+    title: 'A tenant is created without holding the authority epoch',
+    property: 'A recovery finds and pauses every tenant created under an older epoch, also one whose creation was in '
+            + 'flight when it was declared',
+    foundation: ONE_BY_ONE,
+    edits: [{
+      kind: 'function', fn: 'vr_api.prov_create_tenant(text,text,uuid)',
+      find: '  v_epoch := vr.lock_epoch();',
+      replace: '  SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held',
+    }],
+    probes: [CLAIM_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U188',
+    title: 'The exposure leaves out the api logins',
+    property: 'The two people who resume a tenant approve who can act for the merchant: a login whose scopes a restore '
+            + 'brought back is shown, and a change of it since the proposal refuses the approval',
+    foundation: SCOPE_VERIFIED,
+    edits: [{
+      kind: 'function', fn: TENANT_EXPOSURE,
+      find: 'AND cardinality(l.scopes) > 0),',
+      replace: 'AND false), -- UNSAFE: the api logins are not shown',
+    }],
+    probes: [ACCESS_SHOWN, NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U189',
+    title: 'The exposure leaves out the notification channels',
+    property: 'The two people who resume a tenant approve where its events go: a channel that a restore brought back is '
+            + 'shown, and a change of it since the proposal refuses the approval',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: TENANT_EXPOSURE,
+      find: "WHERE k.tenant_id = t.tenant_id AND k.state = 'ACTIVE'))",
+      replace: 'WHERE false)) -- UNSAFE: the channels are not shown',
+    }],
+    probes: [ACCESS_SHOWN, NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U190',
+    title: 'The exposure leaves out the merchant\'s role',
+    property: 'The two people who resume a tenant or unfreeze a book approve under which roles it pays: a role that a '
+            + 'restore brought back in force is shown, and a change of it since the proposal refuses the approval',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: BOOK_EXPOSURE,
+      find: "    'merchant_role', CASE b.book_class WHEN 'SERVICING'",
+      replace: "    'merchant_role', CASE b.book_class WHEN 'NONE' -- UNSAFE: the role is not shown",
+    }],
+    probes: [ACCESS_SHOWN, NOTHING_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U191',
+    title: 'The exposure leaves out the fund holder\'s role',
+    property: 'The two people who resume a tenant or unfreeze a book see whether the holder of its money still has the '
+            + 'role to hold it, and a change of it since the proposal refuses the approval',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: BOOK_EXPOSURE,
+      find: 'FROM vr.funding_perimeter h WHERE h.perimeter_id = b.perimeter_id),',
+      replace: 'FROM vr.funding_perimeter h WHERE false), -- UNSAFE: the role is not shown',
+    }],
+    probes: [ACCESS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U192',
+    title: 'The exposure leaves out a version of a role that is scheduled for later',
+    property: 'The two people see what takes effect after the resume as well: a version scheduled since the proposal '
+            + 'refuses the approval',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: ROLE_EXPOSURE,
+      find: '                    AND r.version >= coalesce(',
+      replace: '                    AND r.valid_from <= p_at -- UNSAFE: only what is in effect is shown\n'
+             + '                    AND r.version >= coalesce(',
+    }],
+    probes: [ACCESS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U193',
+    title: 'The exposure names the api logins',
+    property: 'The merchant and the service logins read an exposure, so a login appears in it by an id that only '
+            + 'provisioning can resolve',
+    foundation: SERVICE_PRINCIPALS,
+    edits: [{
+      kind: 'function', fn: TENANT_EXPOSURE,
+      find: "'login_id', l.login_id",
+      replace: "'login_id', l.login_name -- UNSAFE: the login's name\n",
+    }],
+    probes: [NO_IDENTITY_READ, ACCESS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U194',
+    title: 'The exposure shows the whole address of a notification channel',
+    property: 'An exposure is copied into a proposal and shown to the people who decide on it: it names the endpoint by '
+            + 'its host, because the path may hold a token',
+    edits: [{
+      kind: 'function', fn: TENANT_EXPOSURE,
+      find: "substring(k.endpoint FROM '^https://([^/?#]*)')",
+      replace: 'k.endpoint -- UNSAFE: with its path\n',
+    }],
+    probes: [ACCESS_SHOWN],
     expect: 'killed',
   },
 ];

@@ -7,6 +7,9 @@
 // touches money, and a report says only the status and a short error class: never a response body or a
 // transport message, which may carry what the endpoint returned.
 //
+// After a recovery the claim is refused (VR423) until two people have resumed the tenant (0033). Nothing is
+// lost: the deliveries stay pending, and the worker claims them when it asks again after the resume.
+//
 // P0 has no transport of its own. The one a deployment provides must resolve the endpoint's host itself,
 // refuse private and reserved addresses at connect time, follow no redirect and use its own egress (threat
 // model: "Private/link-local address rejection including redirects/DNS rebinding; separate egress").

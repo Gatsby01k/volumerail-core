@@ -301,8 +301,11 @@ describe('reconstruction of an order the backup lacks', () => {
       `INSERT INTO vr.approval_proposal
        SELECT (jsonb_populate_record(x, $2::jsonb)).* FROM vr.approval_proposal x WHERE x.proposal_id = $1`,
       [proposal.proposal_id, JSON.stringify({ proposal_id: uuid(), ...change })]);
+    // Since 0036 a constraint of its own says that a reconstruction, and nothing else, names the receipt it answers.
+    await rejectsWith(written({ recovery_receipt_id: null }), '23514',
+      /violates check constraint "approval_proposal_receipt_named"/);
     for (const change of [
-      { recovery_receipt_id: null }, { order_direction: null }, { order_merchant_ref: null }, { order_fee_cap: null },
+      { order_direction: null }, { order_merchant_ref: null }, { order_fee_cap: null },
       { order_method: null }, { order_beneficiary_digest: null }, { order_direction: 'REFUND' },
       { order_collection_id: await scalar('SELECT collection_id FROM vr.collection WHERE movement_ref = $1', [first.movementRef], db) },
       { action: 'PREFUND_CORRECTION' },

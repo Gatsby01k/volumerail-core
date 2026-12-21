@@ -1,7 +1,8 @@
 // Receipts of settlements in a recovery (0032). A settlement committed after the backup is lost with the primary: the
 // restored ledger holds its batch as approved and its money as available. Its receipt rebuilds it under the original
 // obligations and recognition keys, so the money is not spent again and the bank's evidence finds what it discharges.
-//   - A batch the backup does not hold as approved, or a receipt that contradicts it, fails closed, as for a payment.
+//   - A batch the backup does not hold as approved, or a receipt that contradicts it, fails closed, as for a payment. Two
+//     people reconstruct such a batch (0036): batch-reconstruction.test.ts.
 //   - A receipt the restored book cannot pay for yet is counted and freezes the book until it is presented again.
 //   - While the inventory is open finance does not cancel a restored batch: it may have settled.
 //
@@ -158,9 +159,11 @@ describe('receipts of settlements in a recovery', () => {
     const over = await approved(r1, g1, d1.destination_id, ['7481']);
     await rejectsWith(commit(r1, over), 'VR402', /insufficient balance/);
     assert.equal((await commit(r1, await approved(r1, g1, d1.destination_id, ['7480']))).state, 'COMMITTED');
-    // The other stays frozen: P0 has no approved reconstruction of what the backup lacks.
+    // The other stays frozen until two people in finance reconstruct the batch (0036, batch-reconstruction.test.ts).
     await rejectsWith(commit(r2, await approved(r2, g2, d2.destination_id, ['500'])), 'VR423', /frozen/);
-    await rejectsWith(proposeUnfreeze(r2), 'VR423', /RECOVERY_MISSING_IDENTITY.*approved reconstruction/);
+    await rejectsWith(proposeUnfreeze(r2), 'VR423',
+      new RegExp(`settlement batch committed after the backup is missing from the ledger \\(batch ${c.proposal_id} .*`
+                 + 'two people in finance reconstruct the batch'));
     await assertBookIntegrity(m1.book, db);
     await assertBookIntegrity(m2.book, db);
 

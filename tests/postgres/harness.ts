@@ -680,6 +680,31 @@ export async function settlementReceipt(db: pg.Pool, batchId: string): Promise<S
   };
 }
 
+/** What finance's records hold of a batch's proposal and its receipt does not, named as the parameters of its
+ *  reconstruction (0036). */
+export type BatchFacts = {
+  p_destination_id: string; p_due_at: string; p_batch_reason: string; p_batch_evidence_ref: string;
+  p_batch_maker_person_id: string; p_batch_expires_at: string;
+};
+export const batchFacts = (db: pg.Pool, batchId: string): Promise<BatchFacts> => row<BatchFacts>(
+  `SELECT settlement_destination_id AS p_destination_id, to_json(settlement_due_at) #>> '{}' AS p_due_at,
+          reason AS p_batch_reason, evidence_ref AS p_batch_evidence_ref, maker_person_id AS p_batch_maker_person_id,
+          to_json(expires_at) #>> '{}' AS p_batch_expires_at
+     FROM vr.approval_proposal WHERE proposal_id = $1`, [batchId], db);
+export interface BatchReconstructionProposal extends Proposed {
+  expires_at: string; batch_id: string; total: string; destination_version: number;
+}
+export interface ReconstructedBatch {
+  batch_id: string; state: string; total: string; destination_id: string; destination_version: number; lines: BatchLine[];
+}
+export const proposeBatchReconstruction = (k: Kernel, receiptId: string, facts: BatchFacts, ttlSeconds = 600) =>
+  k.call<BatchReconstructionProposal>('propose_batch_reconstruction', {
+    p_receipt_id: receiptId, ...facts, p_reason: 'the backup lacks this batch', p_evidence_ref: `finance-record-${uid()}`,
+    p_ttl_seconds: ttlSeconds,
+  });
+export const approveBatchReconstruction = (k: Kernel, p: Proposed) =>
+  k.call<ReconstructedBatch>('approve_batch_reconstruction', [p.proposal_id, p.payload_digest]);
+
 const settlers = new WeakMap<MerchantWorld, Promise<FinancePair>>();
 /** The finance people who propose and approve the world's settlement batches, made once per world. */
 export function settlementFinance(w: MerchantWorld): Promise<FinancePair> {

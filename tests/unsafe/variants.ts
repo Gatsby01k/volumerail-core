@@ -89,6 +89,7 @@ const T = {
   settlementReceipts: 'tests/postgres/settlement-receipts.test.ts',
   accessEvents: 'tests/postgres/access-events.test.ts',
   orderReconstruction: 'tests/postgres/order-reconstruction.test.ts',
+  batchReconstruction: 'tests/postgres/batch-reconstruction.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -223,6 +224,21 @@ const FAIL_CLOSED = 'Validation strategy: "Missing order/config, lost receipt hi
                   + 'fail-closed pending approved reconstruction and full drill"';
 const ONE_DECISION = 'the primary key of approval_consumption, one decision per proposal, refuses the second decision, and '
                    + 'the command reports it as the same refusal (VR409)';
+const PROPOSE_BATCH_RECONSTRUCTION = 'vr_api.propose_batch_reconstruction(uuid,uuid,timestamp with time zone,text,text,uuid,'
+                                   + 'timestamp with time zone,text,text,integer)';
+const APPROVE_BATCH_RECONSTRUCTION = 'vr_api.approve_batch_reconstruction(uuid,text)';
+const BATCH_RECONSTRUCTION_DIGEST = 'vr.batch_reconstruction_digest(vr.approval_proposal)';
+const REQUIRE_MISSING_BATCH = 'vr.require_missing_batch(vr.recovery_receipt)';
+const RECEIPT_BATCH_HELD = 'vr.receipt_batch_held(vr.recovery_receipt)';
+const BATCH_DECIDABLE = 'vr.require_batch_decidable(vr.approval_proposal)';
+const REBUILD_SETTLEMENT = 'vr.rebuild_settlement(uuid,vr.book,uuid,uuid[],text,jsonb)';
+const BATCH_REBUILT = { file: T.batchReconstruction, test: 'a batch approved and committed after the backup comes back' };
+const BATCH_FACTS = { file: T.batchReconstruction, test: 'only facts that give the receipt\'s digest are taken' };
+const BATCH_ENVELOPE = { file: T.batchReconstruction, test: 'one person proposes and another approves, once' };
+const BATCH_RESTED_ON = { file: T.batchReconstruction, test: 'what the batch rested on must be in the ledger again' };
+const UNDECIDED = { file: T.batchReconstruction, test: 'a batch proposal that the backup holds is decided by nobody' };
+const DECISION_RACE = { file: T.batchReconstruction, test: 'a rejection or a withdrawal of a batch proposal and a recovery' };
+const EXACT_BATCH = { file: T.batchReconstruction, test: 'the perimeter is unfrozen only when the ledger holds exactly' };
 const COOLS_FROM_APPROVAL = { file: T.cooling, test: 'a replacement waits the book\'s cooling period from its approval' };
 const BOOK_COOLING = { file: T.cooling, test: 'the cooling period is the book\'s' };
 const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy requires checker and challenge tied to digest"';
@@ -780,8 +796,9 @@ const LISTED: UnsafeVariant[] = [
       find: '  IF v_gap IS NOT NULL THEN',
       replace: '  IF false THEN -- UNSAFE: an approval lifts a freeze over a recovery gap',
     }],
-    // Since 0035 a missing order has an approved reconstruction: what is left of a gap is a contradiction or a settlement.
-    probes: [SETTLEMENT_REBUILT, EXACT],
+    // A missing order (0035) and a missing batch (0036) have an approved reconstruction: what is left of a gap is a
+    // contradiction.
+    probes: [EXACT, EXACT_BATCH],
     expect: 'killed',
   },
   {
@@ -2231,13 +2248,14 @@ const LISTED: UnsafeVariant[] = [
     property: 'Reconstruction keeps the original obligations and recognition keys of a settlement, so the bank evidence '
             + 'of the lost one still finds what it discharges',
     foundation: ORIGINAL_KEYS,
+    // Since 0036 one function records a settlement that a receipt shows, rebuilt from it or reconstructed by approval.
     edits: [{
-      kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
-      find: '    FOR i IN 1 .. cardinality(v_lines) LOOP',
-      replace: '    FOR i IN 1 .. cardinality(v_lines) LOOP\n'
-             + '      p_obligation_ids[i] := gen_random_uuid(); -- UNSAFE: a new identity for the lost settlement',
+      kind: 'function', fn: REBUILD_SETTLEMENT,
+      find: '  FOR i IN 1 .. cardinality(q.settlement_lines) LOOP',
+      replace: '  FOR i IN 1 .. cardinality(q.settlement_lines) LOOP\n'
+             + '    p_obligation_ids[i] := gen_random_uuid(); -- UNSAFE: a new identity for the lost settlement',
     }],
-    probes: [SETTLEMENT_REBUILT],
+    probes: [SETTLEMENT_REBUILT, BATCH_REBUILT],
     expect: 'killed',
   },
   {
@@ -2421,7 +2439,7 @@ const LISTED: UnsafeVariant[] = [
   {
     id: 'U178',
     title: 'A settlement missing from the backup freezes the perimeter without an incident',
-    property: 'No two people lift a freeze over a settlement the backup lacks: the incident that forbids it is on record',
+    property: 'What a recovery found missing is on record, with its amount',
     foundation: NO_INVENTED_IDENTITY,
     edits: [{
       kind: 'function', fn: RECONSTRUCT_SETTLEMENT,
@@ -3223,6 +3241,330 @@ const LISTED: UnsafeVariant[] = [
     probes: [{ file: T.registry, test: 'an instruction records the role versions it was accepted under' }],
     expect: 'killed',
   },
+  {
+    id: 'U238',
+    title: 'A batch\'s reconstruction is proposed from any facts',
+    property: 'Only the facts of the batch that finance approved are taken: they give the digest that its receipt names',
+    foundation: TAMPERING,
+    edits: [{
+      kind: 'function', fn: PROPOSE_BATCH_RECONSTRUCTION,
+      find: '  IF (vr.reconstructed_batch(p, r)).payload_digest <> r.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: any facts are taken for the batch',
+    }],
+    probes: [BATCH_FACTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U239',
+    title: 'The approval does not compare the reconstructed batch with the receipt',
+    property: 'The batch that comes back is the one that the receipt names',
+    foundation: MISSING_FACTS,
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH_RECONSTRUCTION,
+      find: '  IF q.payload_digest <> r.payload_digest OR (vr.reconstructed_batch(p, r)).payload_digest <> r.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: the batch is not compared with its receipt again',
+    }],
+    probes: [BATCH_FACTS, BATCH_ENVELOPE, EXACT_BATCH],
+    expect: 'held',
+    heldBy: 'propose_batch_reconstruction takes only facts that give the receipt\'s payload digest (U238), the '
+          + 'reconstruction\'s own digest covers them (U245), and a batch proposal that the backup holds must already be '
+          + 'the one that the receipt names (vr.require_missing_batch, U260)',
+  },
+  {
+    id: 'U240',
+    title: 'The maker approves their own reconstruction of a batch',
+    property: 'The checker of a batch\'s reconstruction is a person other than its maker',
+    foundation: ADJUSTMENT,
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH_RECONSTRUCTION,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker approves their own reconstruction',
+    }],
+    probes: [BATCH_REBUILT, BATCH_ENVELOPE],
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
+  },
+  {
+    id: 'U242',
+    title: 'A batch\'s reconstruction proposed under an older authority epoch is approved',
+    property: 'The authority that a reconstruction was proposed under is still the one in force when it is approved',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH_RECONSTRUCTION,
+      find: '  PERFORM vr.require_proposal_epoch(p, v_epoch);',
+      replace: '  -- UNSAFE: a reconstruction proposed under an older authority is approved',
+    }],
+    probes: [BATCH_ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U243',
+    title: 'The digest of a batch\'s reconstruction leaves out its epoch',
+    property: 'The epoch is part of what the checker approves',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: BATCH_RECONSTRUCTION_DIGEST,
+      find: "    'authorization_epoch', p.authorization_epoch::text,",
+      replace: '    -- UNSAFE: the authority epoch is not approved',
+    }],
+    probes: [BATCH_ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U244',
+    title: 'The digest of a batch\'s reconstruction leaves out the batch\'s maker',
+    property: 'Each fact that the receipt does not carry is approved as the checker saw it',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: BATCH_RECONSTRUCTION_DIGEST,
+      find: "    'batch_maker_person_id', p.batch_maker_person_id,",
+      replace: "    -- UNSAFE: not the batch's maker",
+    }],
+    probes: [BATCH_FACTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U245',
+    title: 'A batch\'s reconstruction is approved under any digest',
+    property: 'The checker approves the exact reconstruction',
+    foundation: ADJUSTMENT,
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH_RECONSTRUCTION,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest OR vr.batch_reconstruction_digest(p) <> p.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: any digest is approved',
+    }],
+    probes: [BATCH_FACTS, BATCH_ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U246',
+    title: 'A batch\'s reconstruction edited in the store is approved',
+    property: 'What is approved is what was proposed: the stored facts digest to the approved digest',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH_RECONSTRUCTION,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest OR vr.batch_reconstruction_digest(p) <> p.payload_digest THEN',
+      replace: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN -- UNSAFE: the stored facts are not digested again',
+    }],
+    probes: [BATCH_FACTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U247',
+    title: 'An expired reconstruction of a batch is approved',
+    property: 'An approval is used before it expires',
+    foundation: ADJUSTMENT,
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH_RECONSTRUCTION,
+      find: '  IF now() >= p.expires_at THEN',
+      replace: '  IF false THEN -- UNSAFE: an expired approval is used',
+    }],
+    probes: [BATCH_ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U248',
+    title: 'A decided reconstruction of a batch is approved',
+    property: 'A proposal is decided once: a withdrawn, rejected or approved reconstruction is not approved afterwards',
+    foundation: 'Approval envelope: "single-use consume event"',
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH_RECONSTRUCTION,
+      find: '  IF EXISTS (SELECT 1 FROM vr.approval_consumption a WHERE a.proposal_id = p_proposal_id) THEN',
+      replace: '  IF false THEN -- UNSAFE: a decided proposal is approved',
+    }],
+    probes: [BATCH_ENVELOPE],
+    expect: 'held',
+    heldBy: ONE_DECISION,
+  },
+  {
+    id: 'U249',
+    title: 'A reconstruction is approved over a batch that the ledger holds again',
+    property: 'A batch comes back once',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH_RECONSTRUCTION,
+      find: '  PERFORM vr.require_missing_batch(r);',
+      replace: '  -- UNSAFE: the batch is not looked for again',
+    }],
+    probes: [BATCH_ENVELOPE, EXACT_BATCH],
+    expect: 'held',
+    heldBy: 'the batch takes the receipt\'s id, and the table\'s key refuses a second one, as the obligations\' key refuses '
+          + 'an id in use (vr.rebuild_settlement); the command reports either as a conflict (VR409)',
+  },
+  {
+    id: 'U250',
+    title: 'A batch\'s reconstruction is proposed over a batch that the ledger holds',
+    property: 'Only the receipt of a batch that the ledger lacks is reconstructed: one whose identities another batch '
+            + 'answers is a contradiction',
+    foundation: NO_INVENTED_IDENTITY,
+    edits: [{
+      kind: 'function', fn: REQUIRE_MISSING_BATCH,
+      find: '  IF vr.receipt_batch_held(r) IS NOT NULL THEN',
+      replace: '  IF false THEN -- UNSAFE: a batch that the ledger holds is reconstructed again',
+    }],
+    probes: [BATCH_REBUILT, EXACT_BATCH],
+    expect: 'killed',
+  },
+  {
+    id: 'U251',
+    title: 'Two people unfreeze a perimeter while a settlement batch is missing',
+    property: 'A perimeter whose receipt shows a batch that the ledger lacks stays frozen until the batch is reconstructed',
+    foundation: FAIL_CLOSED,
+    edits: [{
+      kind: 'function', fn: UNFREEZABLE,
+      find: '  IF v_batches IS NOT NULL THEN',
+      replace: '  IF false THEN -- UNSAFE: a perimeter is unfrozen while a batch is missing',
+    }],
+    probes: [BATCH_REBUILT, SETTLEMENT_REBUILT],
+    expect: 'killed',
+  },
+  {
+    id: 'U252',
+    title: 'A settlement receipt is answered by any batch under its identities',
+    property: 'The ledger answers a receipt only with the batch that it names',
+    foundation: EVERY_POSITION,
+    edits: [{
+      kind: 'function', fn: RECEIPT_BATCH_HELD,
+      find: '  SELECT bool_or(s.batch_id = r.batch_id AND s.book_id = r.book_id AND s.payload_digest = r.payload_digest',
+      replace: '  SELECT bool_or(true -- UNSAFE: any batch under one of its identities answers the receipt',
+    }],
+    probes: [EXACT_BATCH],
+    expect: 'killed',
+  },
+  {
+    id: 'U253',
+    title: 'Any proposal is stored without its maker\'s login',
+    property: 'A proposal names the login it was made through; only the batch that a receipt showed missing comes back '
+            + 'without it, as the receipt names it',
+    foundation: INDEPENDENT,
+    edits: [{
+      kind: 'function', fn: 'vr.require_maker_login()',
+      find: "     AND NOT (NEW.action = 'SETTLEMENT_BATCH' AND EXISTS (",
+      replace: "     AND false AND NOT (NEW.action = 'SETTLEMENT_BATCH' AND EXISTS ( -- UNSAFE: any proposal without a login",
+    }],
+    probes: [BATCH_ENVELOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U254',
+    title: 'A batch proposal is decided after a receipt showed that its batch settled',
+    property: 'Once a receipt shows that a batch was approved and committed after the backup, only its reconstruction '
+            + 'decides its proposal',
+    foundation: NO_INVENTED_IDENTITY,
+    edits: [{
+      kind: 'function', fn: BATCH_DECIDABLE,
+      find: '  IF EXISTS (SELECT 1 FROM vr.recovery_receipt r',
+      replace: '  IF false AND EXISTS (SELECT 1 FROM vr.recovery_receipt r -- UNSAFE: a batch that a receipt shows settled is decided',
+    }],
+    probes: [UNDECIDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U255',
+    title: 'A restored batch proposal is decided while the receipt inventory is open',
+    property: 'A batch proposal from before a recovery is decided by nobody while its batch may have settled after the '
+            + 'backup',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: BATCH_DECIDABLE,
+      find: '  IF vr.restored_pending_inventory(coalesce(p.authorization_epoch, 0)) THEN',
+      replace: '  IF false THEN -- UNSAFE: a restored batch proposal is decided while the inventory is open',
+    }],
+    probes: [UNDECIDED, DECISION_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U256',
+    title: 'A maker withdraws a batch proposal whatever its batch did',
+    property: 'A withdrawal of a batch proposal waits, as a rejection does, while its batch may have settled',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: WITHDRAW,
+      find: '  PERFORM vr.require_batch_decidable(p);',
+      replace: '  -- UNSAFE: a batch proposal is withdrawn whatever its batch did',
+    }],
+    probes: [UNDECIDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U257',
+    title: 'A checker rejects a batch proposal whatever its batch did',
+    property: 'A rejection of a batch proposal waits while its batch may have settled',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: REJECT_BATCH,
+      find: '  PERFORM vr.require_batch_decidable(p);',
+      replace: '  -- UNSAFE: a batch proposal is rejected whatever its batch did',
+    }],
+    probes: [UNDECIDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U258',
+    title: 'A rejection of a batch proposal does not take the authority epoch',
+    property: 'A rejection and a recovery declared at the same time cannot miss each other',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: REJECT_BATCH,
+      find: '  PERFORM vr.lock_epoch();',
+      replace: '  -- UNSAFE: the epoch is not taken first',
+    }],
+    probes: [DECISION_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U259',
+    title: 'A withdrawal of a batch proposal does not take the authority epoch',
+    property: 'A withdrawal and a recovery declared at the same time cannot miss each other',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: WITHDRAW,
+      find: '    PERFORM vr.lock_epoch();',
+      replace: '    NULL; -- UNSAFE: the epoch is not taken first',
+    }],
+    probes: [DECISION_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U260',
+    title: 'A batch is reconstructed over the proposal that the backup holds, whatever that says',
+    property: 'A receipt that contradicts the batch proposal that the backup holds, or one decided, is not reconstructed',
+    foundation: NO_INVENTED_IDENTITY,
+    edits: [{
+      kind: 'function', fn: REQUIRE_MISSING_BATCH,
+      find: "  IF FOUND AND (q.action <> 'SETTLEMENT_BATCH' OR q.book_id <> r.book_id OR q.payload_digest <> r.payload_digest",
+      replace: "  IF false AND (q.action <> 'SETTLEMENT_BATCH' OR q.book_id <> r.book_id OR q.payload_digest <> r.payload_digest "
+             + '-- UNSAFE: whatever proposal the backup holds under the batch\'s id',
+    }],
+    probes: [EXACT_BATCH],
+    expect: 'killed',
+  },
+  {
+    id: 'U261',
+    title: 'A batch is reconstructed from money that the restored book does not have',
+    property: 'What the batch was paid from must be in the ledger again: the approval waits for the credit to be recognised',
+    foundation: EVERY_POSITION,
+    edits: [{
+      kind: 'function', fn: APPROVE_BATCH_RECONSTRUCTION,
+      find: '  IF v_available < q.amount THEN',
+      replace: '  IF false THEN -- UNSAFE: a batch is rebuilt from money the book does not have',
+    }],
+    probes: [BATCH_RESTED_ON],
+    expect: 'killed',
+  },
+  {
+    id: 'U262',
+    title: 'Any receipt is taken for a batch\'s reconstruction',
+    property: 'Only the receipt of a settlement batch that the ledger lacks is reconstructed by approval',
+    foundation: NO_INVENTED_IDENTITY,
+    edits: [{
+      kind: 'function', fn: PROPOSE_BATCH_RECONSTRUCTION,
+      find: '  PERFORM vr.require_missing_batch(r);',
+      replace: '  -- UNSAFE: any receipt is taken',
+    }],
+    probes: [BATCH_FACTS, BATCH_REBUILT],
+    expect: 'killed',
+  },
 ];
 
 // Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).
@@ -3287,7 +3629,7 @@ function fenced(first: number, what: string, approve: string, digest: string): U
 // by the maker, and notice when nothing refuses it.
 const LAYERED: ReadonlyArray<readonly [id: string, of: string]> = [
   ['U121', 'U09'], ['U122', 'U22'], ['U123', 'U25'], ['U124', 'U31'], ['U125', 'U35'], ['U126', 'U105'],
-  ['U127', 'U113'], ['U128', 'U116'], ['U212', 'U211'],
+  ['U127', 'U113'], ['U128', 'U116'], ['U212', 'U211'], ['U241', 'U240'],
 ];
 
 function layered(id: string, of: string): UnsafeVariant {

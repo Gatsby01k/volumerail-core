@@ -21,7 +21,8 @@
 // login are announced, as that of a channel is, so a receiver outside the lost database knows what had been stopped.
 //
 // A settlement that did go out after the backup has a receipt too (0032): tests/postgres/settlement-receipts.test.ts.
-// The reconstruction of a missing order in detail: tests/postgres/order-reconstruction.test.ts.
+// The reconstruction of a missing order in detail: tests/postgres/order-reconstruction.test.ts. Of a missing settlement
+// batch (0036): tests/postgres/batch-reconstruction.test.ts.
 //
 // Receipts are controlled test inputs that stand in for the independent receipt store. Nothing
 // here proves real storage, signatures, a provider or an infrastructure restore. The primary is

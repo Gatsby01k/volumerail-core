@@ -11,12 +11,13 @@ import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { COMMANDS } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, approveBatch, approveDestination, approveReconstruction, approveResume, assertBookIntegrity,
-  commitBatch, conn, copyDatabase, databaseAt, dispatch, dispatchReceipt, dropDatabase, executed, financeFor,
+  admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
+  assertBookIntegrity, batchFacts, bound, commitBatch, conn, copyDatabase, databaseAt, dispatch, dispatchReceipt,
+  dropDatabase, executed, financeFor,
   IDENTITY_COLUMNS_SQL, limitsWorld, merchantWorld, nonZero, notificationChannel, orderFacts, orderStates, payout,
-  PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeCorrection, proposeDestination, proposeLimits,
-  proposeReconstruction, proposeResume, proposeReversal, provisioner, rejectsWith, row, SERVICE_SCOPES, state, uid, uuid,
-  worldIn,
+  PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeBatchReconstruction, proposeCorrection, proposeDestination,
+  proposeLimits, proposeReconstruction, proposeResume, proposeReversal, provisioner, rejectsWith, row, SERVICE_SCOPES,
+  settlementReceipt, state, uid, uuid, worldIn,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -225,6 +226,51 @@ describe('migrations', () => {
     // The first is in flight, and the second's debit is held as an exception while the merchant's claim survives.
     assert.deepEqual(await nonZero(w.book, db),
       { P100: 698n, P120: 2n, P130: 100n, M200: 898n, M220: 2n, M230: 100n, X900: 200n });
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0036 applies over receipts presented before it: the batches that they found missing are reconstructed from them, '
+     + 'and the batch proposal that the backup holds is decided by nobody else', async () => {
+    const primary = await databaseAt('vr_upgrade', '0035');
+    const w = await merchantWorld({ database: primary });
+    const f = await financeFor(w.tenant, primary);
+    await prefund(w, '1000');
+    const d = await approveDestination(w, f);
+    const held = await proposeBatch(f.makerA, w.book, d.destination_id, ['300']);
+    const backup = await copyDatabase('vr_backup', primary);
+    // After the backup the primary approves and commits that batch and another under the kernel of 0035, and is lost.
+    const lost = await proposeBatch(f.makerA, w.book, d.destination_id, ['200']);
+    const kept = [];
+    for (const b of [held, lost]) {
+      await approveBatch(f.checkerB, b);
+      await commitBatch(w.ops, b.proposal_id, b.payload_digest);
+      kept.push({ receipt: await settlementReceipt(adminFor(primary), b.proposal_id),
+                  facts: await batchFacts(adminFor(primary), b.proposal_id) });
+    }
+    await dropDatabase(primary);
+    // The backup is restored under 0035, and both receipts are presented: it holds neither batch.
+    const db = adminFor(backup);
+    const r = await worldIn(w, backup);
+    const prov = await provisioner(backup);
+    await prov.call('prov_begin_recovery', ['restore drill']);
+    const found = [];
+    for (const { receipt } of kept) {
+      found.push(await r.recon.call<{ outcome: string; receipt_id: string }>('reconstruct_settlement', receipt));
+    }
+    assert.deepEqual(found.map((x) => x.outcome), ['MISSING_IDENTITY', 'MISSING_IDENTITY']);
+
+    assert.equal((await migrate({ ...migrator, database: backup })).applied[0], '0036_batch_reconstruction');
+    // The receipt shows that the proposal the backup holds was approved: its checker no longer rejects it.
+    const checker = await bound('finance', w.tenant, f.personB, {}, 10, backup);
+    await rejectsWith(checker.call('reject_settlement_batch', [held.proposal_id, held.payload_digest, 'not settled']),
+      'VR423', /a receipt shows that this batch was approved and committed after the backup/);
+    // The digest that the kernel of 0035 approved is the one that 0036 builds from the same facts.
+    const g = await financeFor(w.tenant, backup);
+    for (const [i, { facts }] of kept.entries()) {
+      const p = await proposeBatchReconstruction(g.makerA, found[i]!.receipt_id, facts);
+      assert.equal((await approveBatchReconstruction(g.checkerB, p)).state, 'COMMITTED');
+    }
+    assert.deepEqual(await nonZero(w.book, db), { P100: 500n, P140: 500n, M200: 500n, M240: 500n });
     await assertBookIntegrity(w.book, db);
   });
 

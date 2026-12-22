@@ -64,6 +64,8 @@ const IDENT = /^[a-z_][a-z0-9_]*$/;
 /** Identifiers and digests differ per run; replace them so a retained counterexample is stable. */
 export function normalise(text: string): string {
   return text
+    // A time cut short where an assertion message truncates its result: what is left of it would show the hour of the run.
+    .replace(/"\d{4}-[\dT:.Z-]*$/gm, '"<time>')
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>')
     // A uuid cut short where an assertion message truncates its result.
     .replace(/\b[0-9a-f]{8}-[0-9a-f-]{1,27}(?![0-9a-f-])/g, '<uuid>')

@@ -1,5 +1,5 @@
-// The authority epoch of a proposal (0031): a correction, a settlement destination, a change of payout limits and an
-// invoice reversal are approved only under the epoch they were proposed under, as a settlement batch is (0030). After
+// The authority epoch of a proposal (0031): a correction, a settlement destination, a change of payout limits, an
+// invoice reversal and a credit note (0037) are approved only under the epoch they were proposed under, as a settlement batch is (0030). After
 // an advance, by a recovery or by a release cut-over, none of the older ones is approved any more. Each can still be
 // taken back, and what is still wanted is proposed anew. An approval and an advance at the same time wait for each
 // other.
@@ -8,9 +8,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, assertBookIntegrity, behindTheTriggers, bound, financeFor, invoiceState, limitsOf, limitsWorld, nonZero,
-  PAYOUT_LIMITS, person, platformWorld, prefund, proposeCorrection, proposeDestination, proposeLimits, proposeResume,
-  proposeReversal, provisioner, rejectsWith, scalar, settle, waitsForLock, type Proposed,
+  admin, assertBookIntegrity, behindTheTriggers, bound, creditedTotal, financeFor, invoiceState, limitsOf, limitsWorld, nonZero,
+  PAYOUT_LIMITS, person, platformWorld, prefund, proposeCorrection, proposeCreditNote, proposeDestination, proposeLimits,
+  proposeResume, proposeReversal, provisioner, rejectsWith, scalar, settle, waitsForLock, type Proposed,
 } from './harness.ts';
 
 const epoch = () => scalar<number>('SELECT current_epoch::int FROM vr.authority_epoch');
@@ -37,6 +37,8 @@ async function worlds() {
       checker: f.checkerB, command: 'approve_payout_limits' },
     { action: 'INVOICE_REVERSAL', tenant: pw.tenant, propose: () => proposeReversal(pw),
       checker: pw.checkerB, command: 'approve_invoice_reversal' },
+    { action: 'CREDIT_NOTE', tenant: pw.tenant, propose: () => proposeCreditNote(pw),
+      checker: pw.checkerB, command: 'approve_credit_note' },
   ];
   return { w, f, pw, kinds };
 }
@@ -54,6 +56,7 @@ describe('the authority epoch of a proposal', () => {
       balances: await nonZero(w.book), limits: await limitsOf(w.book),
       destinations: await scalar<number>('SELECT count(*)::int FROM vr.settlement_destination WHERE book_id = $1', [w.book]),
       invoice: await invoiceState((older[3] as Proposed & { invoice_id: string }).invoice_id),
+      credited: await creditedTotal((older[4] as Proposed & { invoice_id: string }).invoice_id),
     });
     const unchanged = await state();
     const named = async () => (await admin.query(
@@ -77,12 +80,13 @@ describe('the authority epoch of a proposal', () => {
     assert.deepEqual(await state(), unchanged);
 
     // Taking authority away needs no epoch: a checker rejects an older proposal, and its maker withdraws one.
-    const [correction, destination, raise, reversal] = older as [Proposed, Proposed, Proposed, Proposed];
+    const [correction, destination, raise, reversal, credit] = older as [Proposed, Proposed, Proposed, Proposed, Proposed];
     const reason = 'proposed under an older epoch';
     await f.checkerB.call('reject_proposal', [correction.proposal_id, correction.payload_digest, reason]);
     await f.makerA.call('withdraw_finance_proposal', [destination.proposal_id, destination.payload_digest, reason]);
     await w.ops.call('withdraw_operations_proposal', [raise.proposal_id, raise.payload_digest, reason]);
     await pw.checkerB.call('reject_proposal', [reversal.proposal_id, reversal.payload_digest, reason]);
+    await pw.makerA.call('withdraw_finance_proposal', [credit.proposal_id, credit.payload_digest, reason]);
     assert.deepEqual(await state(), unchanged);
     // Proposed anew, each is approved under the current epoch.
     for (const kind of kinds) await approve(kind, await kind.propose());

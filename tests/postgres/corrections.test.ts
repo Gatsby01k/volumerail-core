@@ -115,7 +115,8 @@ describe('corrections', () => {
 
     // Each approval command consumes only its own action.
     const prop = await f.makerA.call<Correction>('propose_prefund_correction', [c.journalId, c.statement, REASON, 600]);
-    await rejectsWith(f.checkerB.call('approve_invoice_reversal', [prop.proposal_id, prop.payload_digest]), 'VR403');
+    await rejectsWith(f.checkerB.call('approve_invoice_reversal', [prop.proposal_id, prop.payload_digest]), 'VR412',
+      /PREFUND_CORRECTION, not an invoice reversal/);
     const pw = await platformWorld();
     const inv = await pw.makerA.call<{ invoice_id: string }>('issue_service_invoice', [`inv-${uid()}`, pw.book, pw.merchantParty, '500']);
     const rev = await pw.makerA.call<Correction>('propose_invoice_reversal', [inv.invoice_id, 'issued in error', 'ticket-9', 600]);

@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   admin, assertBookIntegrity, balances, beneficiary, collect, commitSettlement, correctedPrefund, dispatch, executed, fee,
-  journals, lines, merchantWorld,
-  notExecuted, observe, payout, platformWorld, prefund, readJson, rejectsWith, row, sha, uid, uuid, type Line,
+  journals, lines, merchantWorld, notExecuted, observe, payout, platformWorld, prefund, proposeCreditNote, readJson,
+  rejectsWith, row, sha, uid, uuid, type Line,
 } from './harness.ts';
 
 interface JournalContract {
@@ -16,7 +16,7 @@ interface JournalContract {
 const contract = readJson<JournalContract>('contracts/journals.json');
 
 describe('ledger', () => {
-  test('every journal kind J01-J17, R01, R05 and X01 posts exactly its contract lines', async () => {
+  test('every journal kind J01-J17, R01, R05, R11, R12 and X01 posts exactly its contract lines', async () => {
     const w = await merchantWorld();
     await prefund(w, '100000');                                                     // J01
     await correctedPrefund(w, '1000', '900');                                       // J01 + R01
@@ -51,6 +51,9 @@ describe('ledger', () => {
     const prop = await pw.makerA.call<{ proposal_id: string; payload_digest: string }>('propose_invoice_reversal',
       [inv2.invoice_id, 'issued in error', 'ticket-123', 600]);
     await pw.checkerB.call('approve_invoice_reversal', [prop.proposal_id, prop.payload_digest]); // J16
+    const credit = await proposeCreditNote(pw);                                     // J11, J12
+    await pw.checkerB.call('approve_credit_note', [credit.proposal_id, credit.payload_digest]); // R11
+    await pw.makerA.call('record_credit_refund', [`refund-${uid()}`, credit.invoice_id, '50', 'bank-debit-001']); // R12
 
     const posted = [...await journals(w.book), ...await journals(pw.book)];
     const seen = new Set(posted.map((j) => j.journal_kind));

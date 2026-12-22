@@ -12,12 +12,12 @@ import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '..
 import { COMMANDS } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
-  assertBookIntegrity, batchFacts, bound, commitBatch, conn, copyDatabase, databaseAt, dispatch, dispatchReceipt,
-  dropDatabase, executed, financeFor,
-  IDENTITY_COLUMNS_SQL, limitsWorld, merchantWorld, nonZero, notificationChannel, orderFacts, orderStates, payout,
-  PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeBatchReconstruction, proposeCorrection, proposeDestination,
-  proposeLimits, proposeReconstruction, proposeResume, proposeReversal, provisioner, rejectsWith, row, SERVICE_SCOPES,
-  settlementReceipt, state, uid, uuid, worldIn,
+  assertBookIntegrity, batchFacts, bound, commitBatch, conn, copyDatabase, creditedTotal, databaseAt, dispatch,
+  dispatchReceipt, dropDatabase, executed, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsWorld, merchantWorld,
+  nonZero, notificationChannel, orderFacts, orderStates, payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch,
+  proposeBatchReconstruction, proposeCorrection, proposeDestination, proposeLimits, proposeReconstruction,
+  proposeResume, proposeReversal, provisioner, rejectsWith, row, SERVICE_SCOPES, settlementReceipt, state, uid, uuid,
+  worldIn,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -272,6 +272,43 @@ describe('migrations', () => {
     }
     assert.deepEqual(await nonZero(w.book, db), { P100: 500n, P140: 500n, M200: 500n, M240: 500n });
     await assertBookIntegrity(w.book, db);
+  });
+
+  test('0037 applies over invoices in every state: each keeps its totals, a reversal proposed before it is approved, and '
+     + 'a paid one is credited and repaid', async () => {
+    const database = await databaseAt('vr_upgrade', '0036');
+    const db = adminFor(database);
+    const pw = await platformWorld(database);
+    const issue = async (paid?: string) => {
+      const inv = await pw.makerA.call<{ invoice_id: string }>('issue_service_invoice',
+        [`inv-${uid()}`, pw.book, pw.merchantParty, '500']);
+      if (paid) await pw.makerA.call('record_invoice_payment', [`pay-${uid()}`, inv.invoice_id, paid, 'bank-credit-1']);
+      return inv.invoice_id;
+    };
+    const approveReversal = (p: { proposal_id: string; payload_digest: string }) =>
+      pw.checkerB.call('approve_invoice_reversal', [p.proposal_id, p.payload_digest]);
+    const [issued, partly, paid] = [await issue(), await issue('200'), await issue('500')];
+    const reversed = await proposeReversal(pw);
+    await approveReversal(reversed);
+    const undecided = await proposeReversal(pw);
+    const invoices = [issued, partly, paid, reversed.invoice_id];
+    const states = async () => Promise.all(invoices.map((id) => invoiceState(id, db)));
+    const before = await states();
+    assert.deepEqual(before, ['ISSUED', 'PARTIALLY_PAID', 'PAID', 'REVERSED']);
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0037_credit_notes');
+    assert.deepEqual(await states(), before);
+    assert.deepEqual(await Promise.all(invoices.map((id) => creditedTotal(id, db))), ['0', '0', '0', '0']);
+    await approveReversal(undecided);
+    for (const [id, state] of [[partly, 'PAID'], [paid, 'PAID']] as const) {
+      const p = await pw.makerA.call<{ proposal_id: string; payload_digest: string }>('propose_credit_note',
+        [id, '400', 'charged at the wrong rate', 'ticket-1', 600]);
+      assert.equal((await pw.checkerB.call('approve_credit_note', [p.proposal_id, p.payload_digest])).state, state);
+    }
+    await pw.makerA.call('record_credit_refund', [`refund-${uid()}`, paid, '400', 'bank-debit-1']);
+    // 200 + 500 was paid; 100 of the first is owed back, and 400 of the second is repaid.
+    assert.deepEqual(await nonZero(pw.book, db), { C100: 300n, C110: 500n, C220: 100n, C400: 700n });
+    await assertBookIntegrity(pw.book, db);
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

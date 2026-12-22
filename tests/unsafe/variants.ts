@@ -90,6 +90,7 @@ const T = {
   accessEvents: 'tests/postgres/access-events.test.ts',
   orderReconstruction: 'tests/postgres/order-reconstruction.test.ts',
   batchReconstruction: 'tests/postgres/batch-reconstruction.test.ts',
+  creditNotes: 'tests/postgres/credit-notes.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -180,6 +181,15 @@ const PROPOSAL_EPOCH = { file: T.epochs, test: 'after an advance no proposal mad
 const PROPOSAL_EPOCH_RACE = { file: T.epochs, test: 'an approval and an advance at the same time cannot miss each other' };
 const RECHECKED = 'Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created"';
 const BOOK_EXPOSURE = 'vr.book_exposure(uuid)';
+const APPROVE_CREDIT_NOTE = 'vr_api.approve_credit_note(uuid,text)';
+const CREDIT_REFUND = 'vr_api.record_credit_refund(text,uuid,text,text)';
+const CREDITED = { file: T.creditNotes, test: 'two people credit a paid invoice' };
+const CREDIT_SPLIT = { file: T.creditNotes, test: 'a credit takes the unpaid part first' };
+const CREDIT_SCOPE = { file: T.creditNotes, test: 'an unpaid or reversed invoice is not credited' };
+const CREDIT_APPROVAL = { file: T.creditNotes, test: 'the approval takes another person, the exact digest' };
+const CREDIT_TABLES = { file: T.creditNotes, test: 'the tables refuse totals without their credit notes' };
+const LINKED_CREDIT = 'J16: "Linked credit note; original journal retained"';
+const TYPED_COMMANDS = 'Durable contracts: "Financial changes are typed commands, not a generic balance editor"';
 const EXPOSURE_NAMES = { file: T.resume, test: 'the exposure names the settlement destination, the payout limits and the approved batches' };
 const SHOWN = 'Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague \'approve '
             + 'action\' screen"';
@@ -299,6 +309,19 @@ const ENDPOINT = { file: T.notifications, test: 'a channel\'s endpoint is a publ
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
+// Both floor checks: the one in the posting and the one of the balance row.
+const NO_FLOORS: FunctionEdit[] = [
+  {
+    kind: 'function', fn: POST_JOURNAL,
+    find: "    IF r.floor_policy = 'NONNEGATIVE' AND",
+    replace: "    -- UNSAFE: no floor on protected balances\n    IF false AND r.floor_policy = 'NONNEGATIVE' AND",
+  },
+  {
+    kind: 'function', fn: 'vr.check_balance_row()',
+    find: "  IF v_floor = 'NONNEGATIVE' AND NEW.balance < 0 THEN",
+    replace: '  IF false THEN -- UNSAFE: no floor on protected balances',
+  },
+];
 
 // Releasing in-flight principal without no-execution evidence: the unsafe step shared by U03/U04.
 const releaseInFlight = (key: string, order: string, reservation: string) => `
@@ -456,18 +479,7 @@ const LISTED: UnsafeVariant[] = [
     id: 'U11',
     title: 'Protected balances may go negative (both floor checks removed)',
     property: 'No protected balance becomes negative; reservations never overdraw',
-    edits: [
-      {
-        kind: 'function', fn: POST_JOURNAL,
-        find: "    IF r.floor_policy = 'NONNEGATIVE' AND",
-        replace: "    -- UNSAFE: no floor on protected balances\n    IF false AND r.floor_policy = 'NONNEGATIVE' AND",
-      },
-      {
-        kind: 'function', fn: 'vr.check_balance_row()',
-        find: "  IF v_floor = 'NONNEGATIVE' AND NEW.balance < 0 THEN",
-        replace: '  IF false THEN -- UNSAFE: no floor on protected balances',
-      },
-    ],
+    edits: NO_FLOORS,
     probes: [{ file: T.concurrency, test: '40 concurrent reservations against one balance' }, MODEL],
     expect: 'killed',
   },
@@ -3541,14 +3553,14 @@ const LISTED: UnsafeVariant[] = [
   },
   {
     id: 'U261',
-    title: 'A batch is reconstructed from money that the restored book does not have',
+    title: 'A batch is reconstructed from money that the restored book does not have, and the floors are gone too',
     property: 'What the batch was paid from must be in the ledger again: the approval waits for the credit to be recognised',
     foundation: EVERY_POSITION,
     edits: [{
       kind: 'function', fn: APPROVE_BATCH_RECONSTRUCTION,
       find: '  IF v_available < q.amount THEN',
       replace: '  IF false THEN -- UNSAFE: a batch is rebuilt from money the book does not have',
-    }],
+    }, ...NO_FLOORS],
     probes: [BATCH_RESTED_ON],
     expect: 'killed',
   },
@@ -3565,6 +3577,125 @@ const LISTED: UnsafeVariant[] = [
     probes: [BATCH_FACTS, BATCH_REBUILT],
     expect: 'killed',
   },
+  {
+    id: 'U266',
+    title: 'The maker approves their own credit note',
+    property: 'A credit note needs a second person, not a second login',
+    foundation: 'Approval envelope: "Mandatory independent approval: financial corrections"',
+    edits: [{
+      kind: 'function', fn: APPROVE_CREDIT_NOTE,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker may approve their own credit note',
+    }],
+    probes: [CREDIT_APPROVAL],
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
+  },
+  {
+    id: 'U268',
+    title: 'A credit note is proposed for more than the invoice has left to credit',
+    property: 'An invoice is credited at most once over: all its credit notes together are at most its amount',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr_api.propose_credit_note(uuid,text,text,text,integer)',
+      find: '  IF i.credited_total + v_amount > i.amount THEN',
+      replace: '  IF false THEN -- UNSAFE: the credit is not compared with what is left to credit',
+    }],
+    probes: [CREDIT_SPLIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U269',
+    title: 'A credit note is approved over a payment or another credit note made since its proposal',
+    property: 'The checker approved an exact split between debt and money owed back: two proposals for one mistake do not '
+            + 'both take effect',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_CREDIT_NOTE,
+      find: '  IF i.paid_total <> p.invoice_paid_total OR i.credited_total <> p.invoice_credited_total THEN',
+      replace: '  IF false THEN -- UNSAFE: the invoice may have changed since the proposal',
+    }],
+    probes: [CREDIT_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U270',
+    title: 'The digest of a credit note leaves out what was paid',
+    property: 'What the merchant had paid decides how much is owed back, so the checker approves it with the amount',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: 'vr.credit_note_digest(vr.approval_proposal)',
+      find: "    'invoice_paid_total', p.invoice_paid_total::text,",
+      replace: '    -- UNSAFE: the digest leaves out what was paid',
+    }],
+    probes: [CREDIT_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U271',
+    title: 'A credit note takes everything off the receivable, and nothing is owed back',
+    property: 'A credit beyond the unpaid part of its invoice is owed to the merchant; it does not take off what another '
+            + 'invoice is owed',
+    foundation: LINKED_CREDIT,
+    edits: [{
+      kind: 'function', fn: APPROVE_CREDIT_NOTE,
+      find: '  v_receivable := p.amount - v_refund;',
+      replace: '  v_refund := 0; v_receivable := p.amount; -- UNSAFE: the whole credit is taken off the receivable',
+    }],
+    probes: [CREDITED, CREDIT_SPLIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U272',
+    title: 'A payment is taken for what a credit note already took off the invoice',
+    property: 'After a credit note the merchant pays only what is left',
+    foundation: LINKED_CREDIT,
+    edits: [{
+      kind: 'function', fn: 'vr_api.record_invoice_payment(text,uuid,text,text)',
+      find: '  IF v_inv.paid_total + v_inv.credited_total + v_amount > v_inv.amount THEN',
+      replace: '  IF v_inv.paid_total + v_amount > v_inv.amount THEN -- UNSAFE: the payment does not count the credit notes',
+    }, {
+      kind: 'function', fn: 'vr_api.record_invoice_payment(text,uuid,text,text)',
+      find: "paid_total + credited_total + v_amount = amount THEN 'PAID'",
+      replace: "paid_total + credited_total + v_amount >= amount THEN 'PAID'",
+    }],
+    probes: [CREDIT_SPLIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U273',
+    title: 'More is repaid than the credit notes left owed back',
+    property: 'A repayment is at most what is owed back for its invoice',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: CREDIT_REFUND,
+      find: '  IF v_amount > v_owed THEN',
+      replace: '  IF false THEN -- UNSAFE: the repayment is not compared with what is owed back',
+    }],
+    probes: [CREDITED],
+    expect: 'killed',
+  },
+  {
+    id: 'U274',
+    title: 'The totals of an invoice need no credit note or repayment behind them',
+    property: 'Whoever writes them, the credited and repaid totals are the sums of recorded credit notes and repayments',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr.assert_invoice_totals()',
+      find: '  SELECT * INTO i FROM vr.service_invoice WHERE invoice_id = NEW.invoice_id;',
+      replace: '  RETURN NULL; -- UNSAFE: the totals are not compared with the credit notes and repayments',
+    }],
+    probes: [CREDIT_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U275',
+    title: 'Every tenant reads the credit notes of every other',
+    property: 'Each tenant sees only its own credit notes',
+    edits: [{ kind: 'policy', table: 'vr.credit_note', policy: 'tenant_scope', using: 'true' }],
+    probes: [CREDIT_SCOPE],
+    expect: 'killed',
+  },
 ];
 
 // Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).
@@ -3574,6 +3705,8 @@ const FENCED: ReadonlyArray<readonly [first: number, what: string, approve: stri
   [152, 'a settlement destination', APPROVE_DESTINATION, 'vr.destination_approval_digest(vr.approval_proposal)'],
   [155, 'a change of payout limits', APPROVE_LIMITS, 'vr.limits_approval_digest(vr.approval_proposal)'],
   [158, 'an invoice reversal', 'vr_api.approve_invoice_reversal(uuid,text)', 'vr.reversal_digest(vr.approval_proposal)'],
+  // The credit note came with 0037.
+  [263, 'a credit note', APPROVE_CREDIT_NOTE, 'vr.credit_note_digest(vr.approval_proposal)'],
 ];
 
 function fenced(first: number, what: string, approve: string, digest: string): UnsafeVariant[] {
@@ -3630,6 +3763,7 @@ function fenced(first: number, what: string, approve: string, digest: string): U
 const LAYERED: ReadonlyArray<readonly [id: string, of: string]> = [
   ['U121', 'U09'], ['U122', 'U22'], ['U123', 'U25'], ['U124', 'U31'], ['U125', 'U35'], ['U126', 'U105'],
   ['U127', 'U113'], ['U128', 'U116'], ['U212', 'U211'], ['U241', 'U240'],
+  ['U267', 'U266'],
 ];
 
 function layered(id: string, of: string): UnsafeVariant {

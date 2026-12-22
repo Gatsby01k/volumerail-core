@@ -36,12 +36,13 @@ import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import type { Claimed } from '../../modules/notifications/worker.ts';
 import {
   adminFor, apiKey, approveBatch, approveDestination, approveReconstruction, approveResume, approveUnfreeze,
-  assertBookIntegrity, commitBatch, copyDatabase, dispatch, dispatchReceipt, dropDatabase, executed, financeFor,
-  invoiceState, journalsOf, limitsOf, limitsWorld, loginId, lowerLimits, merchantWorld, nonZero, notificationChannel,
-  observe, orderFacts, orderStates, payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch, proposeCorrection,
-  proposeDestination, proposeLimits, proposeReconstruction, proposeResume, proposeReversal, proposeUnfreeze, provisioner,
-  rejectsWith, resume, row, scalar, sleep, state, stopsAtCommit, uid, waitsForLock, worldIn, type BatchProposal,
-  type ControlProposal, type DispatchReceipt, type MerchantWorld, type Proposed, type TenantExposure,
+  assertBookIntegrity, commitBatch, copyDatabase, creditedTotal, dispatch, dispatchReceipt, dropDatabase, executed,
+  financeFor, invoiceState, journalsOf, limitsOf, limitsWorld, loginId, lowerLimits, merchantWorld, nonZero,
+  notificationChannel, observe, orderFacts, orderStates, payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch,
+  proposeCorrection, proposeCreditNote, proposeDestination, proposeLimits, proposeReconstruction, proposeResume,
+  proposeReversal, proposeUnfreeze, provisioner, rejectsWith, resume, row, scalar, sleep, state, stopsAtCommit, uid,
+  waitsForLock, worldIn, type BatchProposal, type ControlProposal, type DispatchReceipt, type MerchantWorld,
+  type Proposed, type TenantExposure,
 } from './harness.ts';
 
 async function untilExpired(db: pg.Pool, reservationId: string): Promise<void> {
@@ -368,6 +369,7 @@ describe('restore from backup', () => {
     const destination = await proposeDestination(f.makerA, w.book);
     const raise = await proposeLimits(w.ops, w.book, { ...PAYOUT_LIMITS, payout_velocity_amount: '50000' });
     const reversal = await proposeReversal(pw);
+    const credit = await proposeCreditNote(pw);
     const backup = await copyDatabase('vr_backup', primary);
 
     // After the backup a person stops each of them, the destination and the limits too; then the primary is lost.
@@ -379,6 +381,7 @@ describe('restore from backup', () => {
     await f.makerA.call('withdraw_finance_proposal', stopped(destination));
     await f.checkerB.call('reject_proposal', stopped(raise));
     await pw.checkerB.call('reject_proposal', stopped(reversal));
+    await pw.makerA.call('withdraw_finance_proposal', stopped(credit));
     await revoke(w.ops);
     await lower(w.ops);
     await cancel(f.checkerB);
@@ -401,8 +404,10 @@ describe('restore from backup', () => {
     await rejectsWith(approve(g.checkerB, 'approve_settlement_destination', destination), 'VR423', older);
     await rejectsWith(approve(g.checkerB, 'approve_payout_limits', raise), 'VR423', older);
     await rejectsWith(approve(corporate.checkerB, 'approve_invoice_reversal', reversal), 'VR423', older);
+    await rejectsWith(approve(corporate.checkerB, 'approve_credit_note', credit), 'VR423', older);
     assert.deepEqual([await nonZero(w.book, db), await limitsOf(w.book, db)], unchanged);
     assert.equal(await invoiceState(reversal.invoice_id, db), 'ISSUED');
+    assert.equal(await creditedTotal(credit.invoice_id, db), '0');
 
     // --- What the backup brought back: the two people see it, and a person stops it again before the resume --------
     const shown = (p: ControlProposal<TenantExposure>) => {

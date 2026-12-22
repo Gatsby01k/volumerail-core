@@ -477,6 +477,17 @@ export async function proposeReversal(pw: PlatformWorld): Promise<Proposed & { i
     [inv.invoice_id, 'issued against the wrong contract', `ticket-${uid()}`, 600]);
   return { ...p, invoice_id: inv.invoice_id };
 }
+/** A credit note for a fresh invoice of 500 with 300 paid (0037): 250, of which 200 is still unpaid and 50 is owed back. */
+export async function proposeCreditNote(pw: PlatformWorld): Promise<Proposed & { invoice_id: string }> {
+  const inv = await pw.makerA.call<{ invoice_id: string }>('issue_service_invoice',
+    [`inv-${uid()}`, pw.book, pw.merchantParty, '500']);
+  await pw.makerA.call('record_invoice_payment', [`pay-${uid()}`, inv.invoice_id, '300', `bank-credit-${uid()}`]);
+  const p = await pw.makerA.call<Proposed>('propose_credit_note',
+    [inv.invoice_id, '250', 'charged at the wrong rate', `ticket-${uid()}`, 600]);
+  return { ...p, invoice_id: inv.invoice_id };
+}
+export const creditedTotal = (invoiceId: string, db: pg.Pool = admin): Promise<string> =>
+  scalar<string>('SELECT credited_total::text FROM vr.service_invoice WHERE invoice_id = $1', [invoiceId], db);
 export const invoiceState = (invoiceId: string, db: pg.Pool = admin): Promise<string> =>
   scalar<string>('SELECT state FROM vr.service_invoice WHERE invoice_id = $1', [invoiceId], db);
 

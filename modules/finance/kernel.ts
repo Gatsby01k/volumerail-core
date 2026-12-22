@@ -34,6 +34,7 @@ export const COMMANDS = [
   'approve_payout_limits', 'propose_settlement_batch', 'approve_settlement_batch', 'reject_settlement_batch',
   'reject_proposal', 'withdraw_finance_proposal', 'cancel_settlement_batch', 'propose_order_reconstruction',
   'approve_order_reconstruction', 'propose_batch_reconstruction', 'approve_batch_reconstruction',
+  'propose_credit_note', 'approve_credit_note', 'record_credit_refund',
   // provisioning
   'prov_create_legal_entity', 'prov_create_party', 'prov_create_person', 'prov_create_tenant', 'prov_bind_login',
   'prov_narrow_login_scopes',

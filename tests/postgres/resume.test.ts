@@ -14,7 +14,7 @@ import {
   copyDatabase, dropDatabase, executed, financeFor, limitsOf, limitsWorld, lowerLimits, merchantWorld, nonZero,
   notificationChannel, outboxTypes, payout, PAYOUT_LIMITS, prefund, proposeBatch, proposeResume, proposeUnfreeze,
   provisioner, rejectsWith, row, scalar, SERVICE_SCOPES, sleep, stopsAtCommit, uid, uuid, type ControlProposal,
-  type MerchantWorld, type TenantExposure,
+  waitsForLock, type MerchantWorld, type TenantExposure,
 } from './harness.ts';
 
 const REASON = 'the incident is resolved; exposure reviewed';
@@ -394,7 +394,7 @@ describe('two-person resume and unfreeze', () => {
       await first.atCommit;
       declaring = prov.call<{ recovery_id: string }>('prov_begin_recovery', ['restore drill'])
         .finally(() => { declared = true; });
-      await sleep(400);
+      await waitsForLock(prov);
       assert.equal(declared, false, 'the declaration waits for the resume in flight');
       first.release();
       assert.equal((await approving).execution_state, 'ACTIVE');
@@ -418,7 +418,7 @@ describe('two-person resume and unfreeze', () => {
       approvals = [approveResume(f.checkerB, resumeProposal), approveUnfreeze(f.checkerB, unfreezeProposal)]
         .map((a) => a.finally(() => { settled += 1; }));
       for (const a of approvals) a.catch(() => undefined);
-      await sleep(400);
+      await waitsForLock(f.checkerB, 2);
       assert.equal(settled, 0, 'the approvals wait for the recovery being declared');
       second.release();
       await declaringAgain;

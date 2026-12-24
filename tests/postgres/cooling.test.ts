@@ -26,7 +26,7 @@ const coolingOf = (book: string) =>
 describe('destination cooling', () => {
   test('session theft + changed destination: the change is announced, nothing settles while it cools, and a '
      + 'revocation within that window leaves the attacker nothing', async () => {
-    const w = await merchantWorld({ destinationCooling: 2 });
+    const w = await merchantWorld({ destinationCooling: 4 }); // long enough for the checks below on a busy machine
     const f = await financeFor(w.tenant);
     await prefund(w, '5000');
     // The merchant's own account: the book's first destination, which replaces nothing.
@@ -38,8 +38,8 @@ describe('destination cooling', () => {
     // allowlists their own account in its place.
     const theirs = sha(`attacker-account-${uid()}`);
     const attack = await approveDestination(w, f, theirs);
-    assert.deepEqual([attack.version, attack.cooling_seconds], [2, 2]);
-    assert.equal(await waits(attack), 2);
+    assert.deepEqual([attack.version, attack.cooling_seconds], [2, 4]);
+    assert.equal(await waits(attack), 4);
 
     // The change alert goes out with the approval: what changed, what it replaces, when it takes effect.
     const alert = await row<{ payload: Record<string, unknown> }>(
@@ -48,12 +48,12 @@ describe('destination cooling', () => {
     assert.deepEqual(
       [alert.payload.destination_id, alert.payload.version, alert.payload.replaces_version,
        alert.payload.cooling_seconds, alert.payload.usable_from],
-      [attack.destination_id, 2, 1, 2, attack.usable_from]);
+      [attack.destination_id, 2, 1, 4, attack.usable_from]);
     // The merchant's own API login sees the new version and its cooling period.
     assert.deepEqual((await w.api.pool.query(
       'SELECT version, status, cooling_seconds FROM vr.settlement_destination WHERE book_id = $1 ORDER BY version',
       [w.book])).rows,
-      [{ version: 1, status: 'APPROVED', cooling_seconds: 0 }, { version: 2, status: 'APPROVED', cooling_seconds: 2 }]);
+      [{ version: 1, status: 'APPROVED', cooling_seconds: 0 }, { version: 2, status: 'APPROVED', cooling_seconds: 4 }]);
 
     // While it cools nothing settles: not to the new account, and not to the one it replaced.
     await rejectsWith(settleTo(w, attack.destination_id), 'VR423', /version 2 is cooling until/);
@@ -67,7 +67,7 @@ describe('destination cooling', () => {
 
     // Two people allowlist the merchant's account again. That is a change too, and it cools.
     const restored = await approveDestination(w, f, genuine.digest);
-    assert.deepEqual([restored.version, restored.cooling_seconds], [4, 2]);
+    assert.deepEqual([restored.version, restored.cooling_seconds], [4, 4]);
     await rejectsWith(settleTo(w, restored.destination_id), 'VR423', /version 4 is cooling until/);
     await cooled(restored);
     assert.equal((await settleTo(w, restored.destination_id, '1000')).destination_version, 4);

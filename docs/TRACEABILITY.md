@@ -22,7 +22,7 @@ This document traces two parts of *VolumeRail Master Foundation v1.2.0*:
 | **GAP** | Not done |
 | **INSPECTION** | Holds by reading the code; there is no test |
 
-Tests are cited as `file › test name`. All 198 PostgreSQL tests and the 21 unit tests passed on 2026-12-22 (PostgreSQL 18.7), and all 275 unsafe variants behaved as expected ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
+Tests are cited as `file › test name`. All 198 PostgreSQL tests and the 25 unit tests passed on 2026-12-24 (PostgreSQL 18.7), and all 275 unsafe variants behaved as expected ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
 
 ## P0 table
 

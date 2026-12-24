@@ -9,7 +9,7 @@ import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, approveBatch, approveDestination, bound, commitBatch, cooled, financeFor, merchantWorld, outboxTypes, person,
   platformWorld, prefund, proposeBatch, proposeDestination, rejectsWith, resume, row, scalar, settle, settlementFinance,
-  settleTo, sha, sleep, uid, uuid,
+  settleTo, sha, sleep, uid, uuid, waitsForLock,
   type CommittedBatch, type Destination, type DestinationProposal, type MerchantWorld,
 } from './harness.ts';
 
@@ -108,8 +108,9 @@ describe('settlement destinations', () => {
   });
 
   test('a change of destination needs its own approval; a stale approval and a superseded destination are refused', async () => {
-    const w = await merchantWorld({ destinationCooling: 1 });
+    const w = await merchantWorld({ destinationCooling: 4 }); // long enough for the checks below on a busy machine
     const f = await financeFor(w.tenant);
+    const fs = await settlementFinance(w);
     await prefund(w, '5000');
     const v1 = await approveDestination(w, f);
     // Two proposals made while version 1 is in force, each to replace it.
@@ -127,7 +128,6 @@ describe('settlement destinations', () => {
     await cooled(v2);
     await rejectsWith(settleTo(w, v1.destination_id), 'VR412', /version 1 was superseded by version 2/);
     // A commit replays by its key; the same key for another batch is refused (0024).
-    const fs = await settlementFinance(w);
     const batch = async () => {
       const p = await proposeBatch(fs.makerA, w.book, v2.destination_id, ['700']);
       await approveBatch(fs.checkerB, p);
@@ -246,7 +246,7 @@ describe('settlement destinations', () => {
       await atCommit; // the settlement has passed every check and has not committed yet
       let done = false;
       const revoking = revoke(w).finally(() => { done = true; });
-      await sleep(400);
+      await waitsForLock(w.ops);
       assert.equal(done, false, 'the revocation waits for the settlement in flight');
       release();
       const s: CommittedBatch = await settling;

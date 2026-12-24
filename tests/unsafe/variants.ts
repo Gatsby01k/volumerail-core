@@ -95,6 +95,7 @@ const T = {
   disputedReturns: 'tests/postgres/disputed-returns.test.ts',
   collectionCorrections: 'tests/postgres/collection-corrections.test.ts',
   feeCorrections: 'tests/postgres/fee-corrections.test.ts',
+  debitCorrections: 'tests/postgres/debit-corrections.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -236,6 +237,19 @@ const FEE_APPROVAL = { file: T.feeCorrections, test: 'another person approves th
 const FEE_KNOWN = { file: T.feeCorrections, test: 'two people approve an exception knowingly' };
 const DEBIT_LINE = { file: T.feeCorrections, test: 'one debit line is one fact' };
 const FEE_TABLES = { file: T.feeCorrections, test: 'the tables refuse a fee that does not match its journals' };
+const APPROVE_DEBIT = 'vr_api.approve_debit_correction(uuid,text)';
+const DEBIT_DIGEST = 'vr.debit_correction_digest(vr.approval_proposal)';
+const DEBIT_EVIDENCE = 'vr.check_debit_evidence(vr.debit_correction,vr.observation)';
+const DEBIT_OUTCOME = 'vr.debit_outcome(vr.debit_correction,vr.observation)';
+const DEBIT_TAKEN_BACK = { file: T.debitCorrections, test: 'a payment whose debit was another amount than ordered is not executed by it' };
+const DEBIT_EXECUTES = { file: T.debitCorrections, test: 'a payment whose debit was reported wrong first is executed' };
+const DEBIT_SECOND = { file: T.debitCorrections, test: 'a line that was taken for the execution is corrected away' };
+const DEBIT_REFUND = { file: T.debitCorrections, test: 'evidence decides a payment whose execution was taken back' };
+const DEBIT_ABOUT = { file: T.debitCorrections, test: 'a correction rests on a verified statement line about the same debit' };
+const DEBIT_APPROVAL = { file: T.debitCorrections, test: 'another person approves the exact digest, once' };
+const DEBIT_KNOWN = { file: T.debitCorrections, test: 'two people approve an execution knowingly' };
+const DEBIT_RETURNED = { file: T.debitCorrections, test: 'a debit with a return is not corrected' };
+const DEBIT_TABLES = { file: T.debitCorrections, test: 'the tables refuse an execution that its journal and its debit do not show' };
 const FEE_KEY = 'J08: "Evidence-linked processor charge, recognition key distinct from principal"';
 const FEE_DEFICIT = 'Financial specification: "Protected available accounts stay nonnegative. A factual external deficit is not '
                   + 'erased by rejecting a journal; it is represented in the exception model."';
@@ -3790,7 +3804,7 @@ const LISTED: UnsafeVariant[] = [
       replace: "  ELSIF v_order.state NOT IN ('EXECUTED', 'NOT_EXECUTED') THEN",
     }, {
       kind: 'function', fn: REPORT_REVERSAL,
-      find: "    SELECT * INTO STRICT e FROM vr.external_movement\n"
+      find: "    SELECT * INTO STRICT e FROM vr.movement_in_force\n"
           + "     WHERE instruction_id = v_instruction AND classification = 'EXECUTION';",
       replace: "    SELECT * INTO e FROM vr.external_movement\n"
              + "     WHERE instruction_id = v_instruction AND classification = 'EXECUTION';\n"
@@ -4028,9 +4042,9 @@ const LISTED: UnsafeVariant[] = [
     foundation: TYPED_COMMANDS,
     edits: [{
       kind: 'function', fn: 'vr.assert_debit_returns()',
-      find: '  SELECT m.amount INTO v_debit FROM vr.external_movement m',
+      find: '  SELECT m.amount INTO v_debit FROM vr.movement_in_force m',
       replace: '  RETURN NULL; -- UNSAFE: the returns are not compared with the debit\n'
-             + '  SELECT m.amount INTO v_debit FROM vr.external_movement m',
+             + '  SELECT m.amount INTO v_debit FROM vr.movement_in_force m',
     }],
     probes: [DISPUTED_TABLES],
     expect: 'killed',
@@ -4543,6 +4557,265 @@ const LISTED: UnsafeVariant[] = [
     probes: [FEE_LOWERED],
     expect: 'killed',
   },
+  {
+    id: 'U347',
+    title: 'The maker approves their own correction of a debit',
+    property: 'The correction of a debit needs a second person, not a second login',
+    foundation: 'Approval envelope: "Mandatory independent approval: financial corrections"',
+    edits: [{
+      kind: 'function', fn: APPROVE_DEBIT,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker may approve their own correction',
+    }],
+    probes: [DEBIT_APPROVAL],
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
+  },
+  {
+    id: 'U349',
+    title: 'The correction of a debit is approved under any digest',
+    property: 'The checker approves exactly what was proposed, and it is still what the store holds',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_DEBIT,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest OR vr.debit_correction_digest(p) <> p.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: the digest is not compared',
+    }],
+    probes: [DEBIT_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U350',
+    title: 'The digest of a debit\'s correction leaves out the version of the debit',
+    property: 'The checker approves the correction of one debit in force, not of whatever the line is later',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: DEBIT_DIGEST,
+      find: '\'debit_version\', p.debit_version::text,',
+      replace: '-- UNSAFE: the digest leaves out the version',
+    }],
+    probes: [DEBIT_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U351',
+    title: 'Any message of the provider corrects a debit',
+    property: 'Only a line of the processor\'s own statement takes back what was recorded as executed',
+    foundation: 'RB03: "Post only an approved evidence-linked correction; never edit balances or suppress a source line"',
+    edits: [{
+      kind: 'function', fn: 'vr.load_debit_statement(uuid,uuid)',
+      find: ' OR o.source <> \'STATEMENT\' OR',
+      replace: ' OR -- UNSAFE: any source corrects a debit\n    ',
+    }],
+    probes: [DEBIT_ABOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U352',
+    title: 'The debit line of another execution corrects a payment',
+    property: 'A correction changes the amount of a debit, and never whose debit it is',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: DEBIT_EVIDENCE,
+      find: '  IF f.assertion <> o.assertion OR f.provider_execution_id <> o.provider_execution_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the execution is not compared',
+    }],
+    probes: [DEBIT_ABOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U353',
+    title: 'A statement line in another currency corrects a debit',
+    property: 'A correction is in the currency of the book that it corrects',
+    edits: [{
+      kind: 'function', fn: DEBIT_EVIDENCE,
+      find: '  IF o.asset_id <> v_asset THEN',
+      replace: '  IF false THEN -- UNSAFE: the currency is not compared',
+    }],
+    probes: [DEBIT_ABOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U354',
+    title: 'A correction disputes a debit that its two people saw executing a payment',
+    property: 'What the correction records of the payment is what was approved, or it is proposed again',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: APPROVE_DEBIT,
+      find: '  IF v_exception <> p.exception_amount THEN',
+      replace: '  IF false THEN -- UNSAFE: the outcome may have changed since the proposal',
+    }],
+    probes: [DEBIT_KNOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U355',
+    title: 'A correction of a debit proposed before another one is approved after it',
+    property: 'A debit corrected since the proposal is not what the checker saw, also when its amount is the same again',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_DEBIT,
+      find: '  IF b.version <> p.debit_version THEN',
+      replace: '  IF b.corrected_amount <> p.amount THEN -- UNSAFE: the version of the debit is not compared',
+    }],
+    probes: [DEBIT_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U356',
+    title: 'A payment stays executed by a debit of another amount',
+    property: 'Only a debit of the ordered amount executes a payment; any other one is disputed and the result stays unknown',
+    foundation: 'J07: "Unique authoritative execution fact, not ACCEPTED acknowledgement"',
+    edits: [{
+      kind: 'function', fn: DEBIT_OUTCOME,
+      find: '    RETURN CASE WHEN o.amount = i.amount THEN \'EXECUTED\' ELSE \'AMOUNT_MISMATCH\' END;',
+      replace: '    RETURN \'EXECUTED\'; -- UNSAFE: the amount is not compared with the order',
+    }],
+    probes: [DEBIT_TAKEN_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U357',
+    title: 'A second debit executes a payment that already has its execution',
+    property: 'One debit discharges a payment, also after a correction; every other one is disputed',
+    foundation: RECOVERY_CLAIM,
+    edits: [{
+      kind: 'function', fn: DEBIT_OUTCOME,
+      find: '  IF k.corrected_class = \'EXECUTION\' OR v_principal = \'IN_FLIGHT\' THEN',
+      replace: '  IF true THEN -- UNSAFE: whether the payment is still in flight is not looked at',
+    }],
+    probes: [DEBIT_SECOND],
+    expect: 'killed',
+  },
+  {
+    id: 'U358',
+    title: 'A corrected debit is dated when it is corrected',
+    property: 'The corrected journal and the reversal keep the original event time',
+    foundation: 'Financial specification: "both retain original event time and actual recorded time"',
+    edits: [{
+      kind: 'function', fn: APPROVE_DEBIT,
+      find: '  SELECT j.occurred_at INTO STRICT v_at FROM vr.journal j WHERE j.journal_id = k.original_journal_id;',
+      replace: '  v_at := clock_timestamp(); -- UNSAFE: the original event time is lost',
+    }],
+    probes: [DEBIT_TAKEN_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U359',
+    title: 'The superseded observation of a corrected debit still replays',
+    property: 'After a correction the statement is the recorded fact, and the observation it replaced is a conflict',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: MOVEMENT_REPLAY,
+      find: '  SELECT * INTO m FROM vr.movement_in_force WHERE',
+      replace: '  SELECT * INTO m FROM vr.external_movement WHERE -- UNSAFE: replays do not follow the correction\n   ',
+    }],
+    probes: [DEBIT_TAKEN_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U360',
+    title: 'An execution after one that was taken back gets the reversed journal',
+    property: 'Each execution that is in force has a journal of its own that nothing reversed',
+    foundation: 'J07: "Unique authoritative execution fact, not ACCEPTED acknowledgement"',
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_EXECUTION,
+      find: 'k.original_class = \'EXECUTION\')',
+      replace: 'k.original_class = \'EXECUTION\' AND false) -- UNSAFE: the key of the first execution again\n       ',
+    }],
+    probes: [DEBIT_SECOND],
+    expect: 'killed',
+  },
+  {
+    id: 'U361',
+    title: 'A disputed debit that is taken back leaves the deficit',
+    property: 'Money that was never gone first covers the deficit of the perimeter, and only the rest is accessible',
+    foundation: FEE_DEFICIT,
+    edits: [{
+      kind: 'function', fn: APPROVE_DEBIT,
+      find: '    v_covers := least(k.original_amount, coalesce(vr.balance_of(k.book_id, \'X901\'), 0));',
+      replace: '    v_covers := 0; -- UNSAFE: the deficit is not covered',
+    }],
+    probes: [DEBIT_EXECUTES],
+    expect: 'killed',
+  },
+  {
+    id: 'U362',
+    title: 'A debit whose return is recorded is corrected',
+    property: 'The return of a debit rests on its journal: a correction would take the same money back twice',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: DEBIT_EVIDENCE,
+      find: '  IF FOUND THEN\n    RAISE EXCEPTION USING ERRCODE = \'VR412\', MESSAGE = format(',
+      replace: '  IF false THEN -- UNSAFE: the returns of the debit are not looked at\n    RAISE EXCEPTION USING ERRCODE = \'VR412\', MESSAGE = format(',
+    }, {
+      kind: 'function', fn: 'vr.assert_debit_correction()',
+      find: '  IF EXISTS (SELECT 1 FROM vr.payment_reversal r',
+      replace: '  IF false AND EXISTS (SELECT 1 FROM vr.payment_reversal r',
+    }],
+    probes: [DEBIT_RETURNED],
+    expect: 'killed',
+  },
+  {
+    id: 'U363',
+    title: 'A return is compared with the debit as it was recognised',
+    property: 'What comes back is at most what the debit in force took, and it is told as what the debit is now',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: '  SELECT m.* INTO e FROM vr.movement_in_force m JOIN',
+      replace: '  SELECT m.* INTO e FROM vr.external_movement m JOIN',
+    }],
+    probes: [DEBIT_RETURNED],
+    expect: 'killed',
+  },
+  {
+    id: 'U364',
+    title: 'A corrected debit after proof of no execution leaves the refund budget open',
+    property: 'A refund that was proven not executed and was debited after all blocks another refund of that collection',
+    foundation: 'Execution attempt: "only external evidence decides committed outcome"',
+    edits: [{
+      kind: 'function', fn: APPROVE_DEBIT,
+      find: '    IF v_outcome = \'CONTRADICTS_NO_EXECUTION\' THEN',
+      replace: '    IF false THEN -- UNSAFE: the collection is not marked as contradicted',
+    }],
+    probes: [DEBIT_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U365',
+    title: 'Nothing compares an executed payment with its debit and its journal',
+    property: 'Whoever writes it, a payment is executed in its order, its instruction, its reservation, one debit and one journal, or in none',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr.assert_execution()',
+      find: '  IF v_order IS NULL THEN',
+      replace: '  RETURN NULL; -- UNSAFE: the execution is not compared\n  IF v_order IS NULL THEN',
+    }],
+    probes: [DEBIT_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U366',
+    title: 'Nothing compares the correction of a debit with its journals',
+    property: 'Whoever writes it, a correction starts from the debit in force and names journals of its own amounts',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr.assert_debit_correction()',
+      find: '  IF (b.version, b.order_id,',
+      replace: '  RETURN NULL; -- UNSAFE: the correction is not compared with its journals\n  IF (b.version, b.order_id,',
+    }],
+    probes: [DEBIT_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U367',
+    title: 'Every tenant reads the corrections of debits of every other',
+    property: 'Each tenant sees only the corrections of its own debits',
+    edits: [{ kind: 'policy', table: 'vr.debit_correction', policy: 'tenant_scope', using: 'true' }],
+    probes: [DEBIT_TAKEN_BACK],
+    expect: 'killed',
+  },
 ];
 
 // Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).
@@ -4560,6 +4833,8 @@ const FENCED: ReadonlyArray<readonly [first: number, what: string, approve: stri
   [318, 'the correction of a collection', APPROVE_COLLECTION, COLLECTION_DIGEST],
   // The correction of a fee came with 0041.
   [344, 'the correction of a fee', APPROVE_FEE, FEE_DIGEST],
+  // The correction of a debit came with 0042.
+  [368, 'the correction of a debit', APPROVE_DEBIT, DEBIT_DIGEST],
 ];
 
 function fenced(first: number, what: string, approve: string, digest: string): UnsafeVariant[] {
@@ -4617,7 +4892,7 @@ const LAYERED: ReadonlyArray<readonly [id: string, of: string]> = [
   ['U121', 'U09'], ['U122', 'U22'], ['U123', 'U25'], ['U124', 'U31'], ['U125', 'U35'], ['U126', 'U105'],
   ['U127', 'U113'], ['U128', 'U116'], ['U212', 'U211'], ['U241', 'U240'],
   ['U267', 'U266'], ['U277', 'U276'], ['U302', 'U301'],
-  ['U324', 'U323'],
+  ['U324', 'U323'], ['U348', 'U347'],
 ];
 
 function layered(id: string, of: string): UnsafeVariant {

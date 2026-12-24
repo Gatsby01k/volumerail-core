@@ -38,6 +38,7 @@ export const COMMANDS = [
   'propose_credit_note', 'approve_credit_note', 'record_credit_refund',
   'propose_payment_reversal', 'approve_payment_reversal', 'reject_reversal_evidence',
   'propose_collection_correction', 'approve_collection_correction', 'propose_fee_correction', 'approve_fee_correction',
+  'propose_debit_correction', 'approve_debit_correction',
   // provisioning
   'prov_create_legal_entity', 'prov_create_party', 'prov_create_person', 'prov_create_tenant', 'prov_bind_login',
   'prov_narrow_login_scopes',

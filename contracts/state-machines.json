@@ -1,33 +1,35 @@
 {
-  "$comment": "P0 lifecycle transitions. Anything not listed is forbidden and refused by the database (VR412). Source: Master Foundation v1.2.0, system architecture §4-§6 and durable contracts §3-§4. P0 runs one attempt per order (generation = 1).",
-  "version": "p0-2026-12-24.4",
+  "$comment": "P0 lifecycle transitions. Anything not listed is forbidden and refused by the database (VR412). Source: Master Foundation v1.2.0, system architecture §4-§6 and durable contracts §3-§4. P0 runs one attempt per order (generation = 1). EXECUTED and CONSUMED end a payment for all evidence; the one way back is the correction of the debit that two people approve (migration 0042), which makes the result UNKNOWN and holds the principal in flight again.",
+  "version": "p0-2026-12-24.5",
   "machines": {
     "order": {
       "initial": "RESERVED",
-      "terminal": ["CANCELLED", "EXECUTED", "NOT_EXECUTED"],
+      "terminal": ["CANCELLED", "NOT_EXECUTED"],
       "transitions": [
         ["RESERVED", "CANCELLED"], ["RESERVED", "DISPATCH_COMMITTED"],
         ["DISPATCH_COMMITTED", "PROCESSING"], ["DISPATCH_COMMITTED", "UNKNOWN"],
         ["DISPATCH_COMMITTED", "EXECUTED"], ["DISPATCH_COMMITTED", "NOT_EXECUTED"],
         ["PROCESSING", "UNKNOWN"], ["PROCESSING", "EXECUTED"], ["PROCESSING", "NOT_EXECUTED"],
-        ["UNKNOWN", "PROCESSING"], ["UNKNOWN", "EXECUTED"], ["UNKNOWN", "NOT_EXECUTED"]
+        ["UNKNOWN", "PROCESSING"], ["UNKNOWN", "EXECUTED"], ["UNKNOWN", "NOT_EXECUTED"],
+        ["EXECUTED", "UNKNOWN"]
       ]
     },
     "instruction": {
       "initial": "PREPARED",
-      "terminal": ["CANCELLED_BEFORE_DISPATCH", "EXECUTED", "NO_EXECUTION_PROVEN"],
+      "terminal": ["CANCELLED_BEFORE_DISPATCH", "NO_EXECUTION_PROVEN"],
       "transitions": [
         ["PREPARED", "CANCELLED_BEFORE_DISPATCH"], ["PREPARED", "DISPATCH_COMMITTED"],
         ["DISPATCH_COMMITTED", "ACKNOWLEDGED"], ["DISPATCH_COMMITTED", "UNKNOWN"],
         ["DISPATCH_COMMITTED", "EXECUTED"], ["DISPATCH_COMMITTED", "NO_EXECUTION_PROVEN"],
         ["ACKNOWLEDGED", "UNKNOWN"], ["ACKNOWLEDGED", "EXECUTED"], ["ACKNOWLEDGED", "NO_EXECUTION_PROVEN"],
-        ["UNKNOWN", "ACKNOWLEDGED"], ["UNKNOWN", "EXECUTED"], ["UNKNOWN", "NO_EXECUTION_PROVEN"]
+        ["UNKNOWN", "ACKNOWLEDGED"], ["UNKNOWN", "EXECUTED"], ["UNKNOWN", "NO_EXECUTION_PROVEN"],
+        ["EXECUTED", "UNKNOWN"]
       ]
     },
     "principal": {
       "initial": "HELD",
-      "terminal": ["CONSUMED", "RELEASED"],
-      "transitions": [["HELD", "IN_FLIGHT"], ["HELD", "RELEASED"], ["IN_FLIGHT", "CONSUMED"], ["IN_FLIGHT", "RELEASED"]]
+      "terminal": ["RELEASED"],
+      "transitions": [["HELD", "IN_FLIGHT"], ["HELD", "RELEASED"], ["IN_FLIGHT", "CONSUMED"], ["IN_FLIGHT", "RELEASED"], ["CONSUMED", "IN_FLIGHT"]]
     },
     "fee": {
       "initial": "HELD",

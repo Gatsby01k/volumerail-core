@@ -84,7 +84,7 @@ describe('corrections', () => {
     await assertBookIntegrity(w.book);
   });
 
-  test('a correction rests on a verified statement line about the same movement, with another amount', async () => {
+  test('a correction rests on a verified statement line about the same movement in the same currency, with another amount', async () => {
     const w = await merchantWorld();
     const f = await financeFor(w.tenant);
     const c = await contradictedPrefund(w, '1000', '900');
@@ -99,6 +99,9 @@ describe('corrections', () => {
     const elsewhere = await observe(w, { source: 'STATEMENT', assertion: 'PREFUND_RECEIPT', amount: '800',
                                          movementRef: `prefund-${uid()}` });
     await rejectsWith(propose(c.journalId, elsewhere), 'VR422', /another movement/);
+    const currency = await observe(w, { source: 'STATEMENT', assertion: 'PREFUND_RECEIPT', amount: '800',
+                                        movementRef: c.movementRef, asset: 'FIAT:PEN' });
+    await rejectsWith(propose(c.journalId, currency), 'VR422', /asset FIAT:PEN does not match book asset FIAT:GHS/);
     const same = await observe(w, { source: 'STATEMENT', assertion: 'PREFUND_RECEIPT', amount: '1000', movementRef: c.movementRef });
     await rejectsWith(propose(c.journalId, same), 'VR422', /nothing to correct/);
     await rejectsWith(propose(c.journalId, c.statement, 'x'), 'VR422', /reason/);

@@ -748,18 +748,39 @@ export async function commitSettlement(w: MerchantWorld, amount: string): Promis
   return settleTo(w, (await settlementDestination(w)).destination_id, amount);
 }
 
-export async function collect(w: MerchantWorld, amount: string, release = true):
-  Promise<{ collectionId: string; movementRef: string; payerRef: string }> {
+/** `credit` and `released` are the observations that the kernel recognised the collection and its release from. */
+export interface Collected {
+  collectionId: string; movementRef: string; payerRef: string; credit: string; released: string | null;
+}
+export async function collect(w: MerchantWorld, amount: string, release = true): Promise<Collected> {
   const movementRef = `collection-${uid()}`;
   const payerRef = sha(`payer-${uid()}`);
   const obs = await observe(w, { assertion: 'COLLECTION_CREDIT', amount, movementRef, payerRef });
   const r = await w.recon.call<{ collection_id: string }>('recognize_collection', [obs]);
-  if (release) {
-    const rel = await observe(w, { assertion: 'COLLECTION_RELEASE', amount, relatedMovementRef: movementRef });
-    await w.recon.call('release_collection', [rel]);
-  }
-  return { collectionId: r.collection_id, movementRef, payerRef };
+  const released = release ? await releaseEvidence(w, movementRef, amount) : null;
+  if (released) await w.recon.call('release_collection', [released]);
+  return { collectionId: r.collection_id, movementRef, payerRef, credit: obs, released };
 }
+export const releaseEvidence = (w: MerchantWorld, movementRef: string, amount: string, o: Partial<ObservationInput> = {}) =>
+  observe(w, { assertion: 'COLLECTION_RELEASE', amount, relatedMovementRef: movementRef, ...o });
+/** A line of the processor's statement about a collection (0040). */
+export const collectionStatement = (w: MerchantWorld, c: Pick<Collected, 'movementRef' | 'payerRef'>, amount: string,
+                                    o: Partial<ObservationInput> = {}) =>
+  observe(w, { source: 'STATEMENT', assertion: 'COLLECTION_CREDIT', amount, movementRef: c.movementRef, payerRef: c.payerRef, ...o });
+export type CollectionProposal = Correction & { collection_id: string; state: string };
+export interface CorrectedCollection {
+  collection_id: string; state: string; amount: string; corrected_amount: string;
+  corrected_credit_journal_id: string; credit_reversal_journal_id: string;
+  corrected_release_journal_id: string | null; release_reversal_journal_id: string | null;
+}
+/** The correction of a fresh released collection of 1000 that the processor's statement shows as 900 (0040). */
+export async function proposeCollectionCorrection(w: MerchantWorld, k: Kernel): Promise<CollectionProposal> {
+  const c = await collect(w, '1000');
+  return k.call<CollectionProposal>('propose_collection_correction',
+    [c.collectionId, await collectionStatement(w, c, '900'), null, 'the statement shows another amount', 600]);
+}
+export const collectedAmount = (collectionId: string, db: pg.Pool = admin): Promise<string> =>
+  scalar<string>('SELECT amount::text FROM vr.collection WHERE collection_id = $1', [collectionId], db);
 
 export async function beneficiary(w: MerchantWorld, method = 'MTN_MOMO_GH'): Promise<string> {
   const r = await w.api.call<{ beneficiary_version_id: string }>('register_beneficiary', [method, sha(`dest-${uid()}`)]);

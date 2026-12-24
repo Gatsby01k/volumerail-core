@@ -12,11 +12,11 @@ import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '..
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
-  assertBookIntegrity, batchFacts, bound, commitBatch, conn, copyDatabase, creditedTotal, databaseAt, dispatch,
+  assertBookIntegrity, batchFacts, bound, collect, collectedAmount, collectionStatement, commitBatch, conn, copyDatabase, creditedTotal, databaseAt, dispatch,
   dispatchReceipt, dropDatabase, executed, executedPayout, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsWorld,
   merchantWorld, nonZero, notExecuted, notificationChannel, orderFacts, orderStates, payout, PAYOUT_LIMITS, platformWorld,
   prefund, proposeBatch, proposeBatchReconstruction, proposeCorrection, proposeCreditNote, proposeDestination,
-  proposeLimits, proposeReconstruction, proposeResume, proposeReversal, provisioner, rejectsWith, reportReturn,
+  proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReversal, provisioner, rejectsWith, reportReturn,
   returnedAmount, row, SERVICE_SCOPES, settlementReceipt, state, uid, uuid, worldIn, type Proposed,
 } from './harness.ts';
 
@@ -386,6 +386,40 @@ describe('migrations', () => {
     assert.equal(await returnedAmount(paid[1]!.order_id, db), '100');
     assert.equal((await reportReturn(w, twice, { source: 'STATEMENT' })).debit_class, 'EXCEPTION');
     assert.equal(reported.state, 'REPORTED');
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0040 applies over collections in every state: each stays as it was and is then corrected, and a proposal made '
+     + 'before it is approved', async () => {
+    const database = await databaseAt('vr_upgrade', '0039');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const f = await financeFor(w.tenant, database);
+    await prefund(w, '5000');
+    const [released, waiting, refunded] = [await collect(w, '1000'), await collect(w, '1000', false), await collect(w, '1000')];
+    const back = await w.api.call<{ instruction_id: string; provider_execution_id: string }>('accept_refund',
+      [`idem-${uid()}`, `refund-${uid()}`, refunded.collectionId, '400', '0']);
+    await dispatch(w, back.instruction_id);
+    await executed(w, back.provider_execution_id, '400');
+    const open = await proposeCorrection(w, f.makerA);
+    const returned = await proposePaymentReversal(w, f.makerA);
+    const collections = async () => (await db.query('SELECT * FROM vr.collection ORDER BY created_at')).rows;
+    const [before, balancesBefore] = [await collections(), await nonZero(w.book, db)];
+    assert.equal(before.length, 3);
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0040_collection_corrections');
+    assert.deepEqual([await collections(), await nonZero(w.book, db)], [before, balancesBefore]);
+    const approve = (command: Command, p: Proposed) => f.checkerB.call(command, [p.proposal_id, p.payload_digest]);
+    await approve('approve_prefund_correction', open);
+    await approve('approve_payment_reversal', returned);
+    const start = await nonZero(w.book, db);
+    for (const c of [released, waiting, refunded]) {
+      await approve('approve_collection_correction', await f.makerA.call<Proposed>('propose_collection_correction',
+        [c.collectionId, await collectionStatement(w, c, '900'), null, 'the statement shows another amount', 600]));
+      assert.equal(await collectedAmount(c.collectionId, db), '900');
+    }
+    assert.deepEqual(await nonZero(w.book, db), { ...start, P100: start.P100! - 200n, M200: start.M200! - 200n,
+                                                  P110: 900n, M210: 900n });
     await assertBookIntegrity(w.book, db);
   });
 

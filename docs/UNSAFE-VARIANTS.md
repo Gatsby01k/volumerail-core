@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 261 killed, 39 held, 300 in total.**
+**Result: every variant behaved as expected — 281 killed, 41 held, 322 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -310,11 +310,33 @@ These variants show that these particular defects are detected. They do not show
 | U293 | The return of a disputed debit is posted as the return of a payment | A disputed debit never lowered the merchant's claim, so its return does not raise it | KILLED | **KILLED** |
 | U294 | The money of a returned debit is accessible while the perimeter has a deficit | What comes back covers the deficit first: no money is spendable while the backing is short | KILLED | **KILLED** |
 | U295 | The returns of every debit of an execution count against each of them | Each debit can come back whole: the return of one does not use up what another took | KILLED | **KILLED** |
-| U296 | A posted return answers for a prefund of the same line | The credit line of a posted return is not recognised again as new money, also when no payment tells it apart | KILLED | **KILLED** |
+| U296 | A posted return answers for a prefund of the same line | The credit line of a posted return is not recognised again as new money, also when no payment tells it apart | HELD | **HELD** |
 | U297 | A return may name a disputed debit of any execution | The evidence names the execution and its debit, and the ledger holds that debit for that execution | KILLED | **KILLED** |
 | U298 | The return of a debit without a payment does not hold its perimeter | Two returns at the same time read the deficit one after the other, so both of them can be recorded | KILLED | **KILLED** |
 | U299 | Nothing compares the returns of a disputed debit with the debit | Whoever writes them, the returns of a disputed debit are at most that debit, and each posted one is counted as an external movement | KILLED | **KILLED** |
 | U300 | The return of a disputed debit is told as the return of its payment | Who reads the events of a payment does not take the return of another debit for the return of the payment | KILLED | **KILLED** |
+| U301 | The maker approves their own correction of a collection | The correction of a collection needs a second person, not a second login | HELD | **HELD** |
+| U302 | The maker approves their own correction of a collection, and the table records it | The correction of a collection needs a second person, not a second login | KILLED | **KILLED** |
+| U303 | The correction of a collection is approved under any digest | The checker approves exactly what was proposed, and it is still what the store holds | KILLED | **KILLED** |
+| U304 | The digest of a collection's correction leaves out its release | The checker approves the release that is corrected and the evidence behind it, not only the amounts | KILLED | **KILLED** |
+| U305 | Any message of the provider corrects a collection | Only a line of the processor's own statement corrects what a player paid | KILLED | **KILLED** |
+| U306 | A statement line from another payer corrects a collection | A correction changes only the amount: a refund still goes to the one who paid | KILLED | **KILLED** |
+| U307 | A statement line in another currency corrects a collection | A correction is in the currency of the book that it corrects | KILLED | **KILLED** |
+| U308 | A statement line in another currency corrects a prefund | A correction is in the currency of the book that it corrects | KILLED | **KILLED** |
+| U309 | A credit line alone raises a released collection | More money becomes spendable only on evidence that it is accessible | KILLED | **KILLED** |
+| U310 | Release evidence for another amount raises a released collection | The evidence shows that the corrected amount is accessible, not some other one | KILLED | **KILLED** |
+| U311 | A corrected collection keeps its old amount, and nothing compares it with its journals | Refunds of a corrected collection are at most its corrected amount | KILLED | **KILLED** |
+| U312 | Nothing compares a collection with its journals | Whoever writes it, a collection has one credit journal and at most one release in force, both for its amount | KILLED | **KILLED** |
+| U313 | The superseded observation of a corrected collection still replays | After a correction the statement is the recorded fact, and the observation it replaced is a conflict | KILLED | **KILLED** |
+| U314 | A line recorded as a collection answers for a prefund | One credit line is one fact: reported as another kind of credit, it is a conflict and not a replay | KILLED | **KILLED** |
+| U315 | A line recorded as a collection answers for another payer | The payer of a collection is part of the fact, and refunds go to that payer | KILLED | **KILLED** |
+| U316 | The correction of a collection is approved after its release | A collection released since the proposal is not what the checker saw: spendable money would change unseen | KILLED | **KILLED** |
+| U317 | A corrected collection is dated when it is corrected | The corrected journal and the reversal keep the original event time | KILLED | **KILLED** |
+| U318 | The correction of a collection proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
+| U319 | The approval of the correction of a collection reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
+| U320 | The digest of the correction of a collection leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
+| U321 | Every tenant reads the corrections of collections of every other | Each tenant sees only the corrections of its own collections | KILLED | **KILLED** |
+| U322 | A posted return answers for a prefund of the same line, and the recognition does not compare them either | The credit line of a posted return is not recognised again as new money, also when no payment tells it apart | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -5334,11 +5356,9 @@ Edits:
 
 - `vr.movement_replay: THEN -- UNSAFE: a return with the facts of a prefund replays as one`
 
-Probe `tests/postgres/disputed-returns.test.ts` › one credit line is counted once, also when the debit names no execution: **failed**
+Held: the recognition of a prefund and of a collection compares what the line was recorded as (0040).
 
-```text
-AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different/, but the command succeeded: {"replayed":true,"journal_id":"<uuid>"}
-```
+Probe `tests/postgres/disputed-returns.test.ts` › one credit line is counted once, also when the debit names no execution: **passed**
 
 ## U297 — A return may name a disputed debit of any execution
 
@@ -5372,9 +5392,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
     [],
 +   [
 +     KernelError: approve_payment_reversal: VR402 insufficient balance in X901 for this X02 journal
-+         at Kernel.once (file://[repo]/modules/finance/kernel.ts:161:37)
++         at Kernel.once (file://[repo]/modules/finance/kernel.ts:162:37)
 +         at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
-+         at async Kernel.call (file://[repo]/modules/finance/kernel.ts:118:16)
++         at async Kernel.call (file://[repo]/modules/finance/kernel.ts:119:16)
 +         ... 5 lines matching cause stack trace ...
 +         at async Suite.run (node:internal/test_runner/test:1905:7)
 +         at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
@@ -5420,4 +5440,319 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   'exception.return_reported',
 -   'exception.return_posted'
   ]
+```
+
+## U301 — The maker approves their own correction of a collection
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections".
+
+Edits:
+
+- `vr_api.approve_collection_correction: IF false THEN -- UNSAFE: the maker may approve their own correction`
+
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
+
+Probe `tests/postgres/collection-corrections.test.ts` › another person approves the exact digest, once: **passed**
+
+## U302 — The maker approves their own correction of a collection, and the table records it
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections".
+
+Edits:
+
+- `vr_api.approve_collection_correction: IF false THEN -- UNSAFE: the maker may approve their own correction`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/collection-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"state":"AVAILABLE","amount":"1000","collection_id":"<uuid>","corrected_amount":"900","credit_reversal_journal_id":"<uuid>","corrected_credit_journal_id":"<uuid>","release_reversal_journal_id":"<uuid>","corrected_release_journal_id":"<uuid>"}
+```
+
+## U303 — The correction of a collection is approved under any digest
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_collection_correction: IF false THEN -- UNSAFE: the digest is not compared`
+
+Probe `tests/postgres/collection-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest/, but the command succeeded: {"state":"AVAILABLE","amount":"1000","collection_id":"<uuid>","corrected_amount":"900","credit_reversal_journal_id":"<uuid>","corrected_credit_journal_id":"<uuid>","release_reversal_journal_id":"<uuid>","corrected_release_journal_id":"<uuid>"}
+```
+
+## U304 — The digest of a collection's correction leaves out its release
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.collection_correction_digest: -- UNSAFE: the digest leaves out the release`
+- `vr.collection_correction_digest: edited`
+
+Probe `tests/postgres/collection-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match/, but the command succeeded: {"state":"AVAILABLE","amount":"1000","collection_id":"<uuid>","corrected_amount":"900","credit_reversal_journal_id":"<uuid>","corrected_credit_journal_id":"<uuid>","release_reversal_journal_id":"<uuid>","corrected_release_journal_id":"<uuid>"}
+```
+
+## U305 — Any message of the provider corrects a collection
+
+Mirrors the foundation's control: Adjustment: "No freeform balance overwrite".
+
+Edits:
+
+- `vr.collection_correction_evidence: IF o.assertion <> 'COLLECTION_CREDIT' THEN -- UNSAFE: any source corrects a collection`
+
+Probe `tests/postgres/collection-corrections.test.ts` › a correction rests on a verified statement line about the same payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /only from a statement line/, but the command succeeded: {"state":"AVAILABLE","amount":"1000","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","payload_digest":"<hex>","corrected_amount":"900"}
+```
+
+## U306 — A statement line from another payer corrects a collection
+
+Mirrors the foundation's control: Proof of refunds: "The proof recognizes eligibility only from a matching accessible credit fact with the original payer binding".
+
+Edits:
+
+- `vr.collection_correction_evidence: IF false THEN -- UNSAFE: the payer is not compared`
+
+Probe `tests/postgres/collection-corrections.test.ts` › a correction rests on a verified statement line about the same payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /names another payer/, but the command succeeded: {"state":"AVAILABLE","amount":"1000","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","payload_digest":"<hex>","corrected_amount":"900"}
+```
+
+## U307 — A statement line in another currency corrects a collection
+
+Edits:
+
+- `vr.collection_correction_evidence: IF false THEN -- UNSAFE: the currency is not compared`
+
+Probe `tests/postgres/collection-corrections.test.ts` › a correction rests on a verified statement line about the same payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /asset FIAT:PEN does not match book asset FIAT:GHS/, but the command succeeded: {"state":"AVAILABLE","amount":"1000","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","payload_digest":"<hex>","corrected_amount":"900"}
+```
+
+## U308 — A statement line in another currency corrects a prefund
+
+Edits:
+
+- `vr.prefund_correction_target: IF false THEN -- UNSAFE: the currency is not compared`
+
+Probe `tests/postgres/corrections.test.ts` › a correction rests on a verified statement line about the same movement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /asset FIAT:PEN does not match book asset FIAT:GHS/, but the command succeeded: {"amount":"1000","expires_at":"<time>","proposal_id":"<uuid>","payload_digest":"<hex>","corrected_amount":"800"}
+```
+
+## U309 — A credit line alone raises a released collection
+
+Mirrors the foundation's control: J03 collection release: "Independent matching/accessibility evidence".
+
+Edits:
+
+- `vr.collection_correction_evidence: IF false THEN -- UNSAFE: no release evidence is asked for`
+
+Probe `tests/postgres/collection-corrections.test.ts` › a released collection is raised only with verified release evidence: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /raised only with release evidence for the corrected amount/, but the command succeeded: {"state":"AVAILABLE","amount":"900","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","payload_digest":"<hex>","corrected_amount":"1000"}
+```
+
+## U310 — Release evidence for another amount raises a released collection
+
+Mirrors the foundation's control: J03 collection release: "Independent matching/accessibility evidence".
+
+Edits:
+
+- `vr.collection_correction_evidence: THEN -- UNSAFE: the released amount is not compared`
+
+Probe `tests/postgres/collection-corrections.test.ts` › a released collection is raised only with verified release evidence: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /not about this collection at the corrected amount/, but the command succeeded: {"state":"AVAILABLE","amount":"900","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","payload_digest":"<hex>","corrected_amount":"1000"}
+```
+
+## U311 — A corrected collection keeps its old amount, and nothing compares it with its journals
+
+Mirrors the foundation's control: Flows, Refund: "Authorized aggregate pending/executed refund allocations cannot exceed eligible original amount".
+
+Edits:
+
+- `vr_api.approve_collection_correction: UPDATE vr.collection SET credit_journal_id = k.corrected_credit_journal_id, -- UNSAFE: the amount is left as it was`
+- `vr.assert_collection_journals: edited`
+
+Probe `tests/postgres/collection-corrections.test.ts` › a released collection recorded too high is corrected by two people: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   amount: '1000',
+-   amount: '900',
+    credit_journal_id: '<uuid>',
+    release_journal_id: '<uuid>',
+    state: 'AVAILABLE'
+  }
+```
+
+## U312 — Nothing compares a collection with its journals
+
+Mirrors the foundation's control: Durable contracts: "Financial changes are typed commands, not a generic balance editor".
+
+Edits:
+
+- `vr.assert_collection_journals: RETURN NULL; -- UNSAFE: the collection is not compared with its journals`
+
+Probe `tests/postgres/collection-corrections.test.ts` › the tables refuse a collection that does not match its journals: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /collection .* does not match its journals/, but the command succeeded: {"command":"UPDATE","rowCount":1,"rows":[]}
+```
+
+## U313 — The superseded observation of a corrected collection still replays
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.movement_replay: IF false THEN -- UNSAFE: replays do not follow the correction`
+
+Probe `tests/postgres/collection-corrections.test.ts` › a released collection recorded too high is corrected by two people: **failed**
+
+```text
+Error [KernelError]: recognize_collection: VR409 external movement collection-<id> was already recorded with different facts
+```
+
+## U314 — A line recorded as a collection answers for a prefund
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr_api.recognize_prefund: IF false THEN -- UNSAFE: any credit of the same amount replays`
+
+Probe `tests/postgres/collection-corrections.test.ts` › one credit line is one fact: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different facts/, but the command succeeded: {"replayed":true,"journal_id":"<uuid>"}
+```
+
+## U315 — A line recorded as a collection answers for another payer
+
+Mirrors the foundation's control: Proof of refunds: "The proof recognizes eligibility only from a matching accessible credit fact with the original payer binding".
+
+Edits:
+
+- `vr_api.recognize_collection: IF m.classification <> 'COLLECTION' THEN -- UNSAFE: the payer is not compared`
+
+Probe `tests/postgres/collection-corrections.test.ts` › one credit line is one fact: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different facts/, but the command succeeded: {"replayed":true,"journal_id":"<uuid>","collection_id":"<uuid>"}
+```
+
+## U316 — The correction of a collection is approved after its release
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_collection_correction: IF v_col.credit_journal_id <> p.target_journal_id OR v_col.amount <> p.amount THEN -- UNSAFE: a release is not noticed`
+
+Probe `tests/postgres/collection-corrections.test.ts` › a collection that is not released is corrected up or down: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /corrected or released after the proposal/, but the command succeeded: {"state":"AVAILABLE","amount":"500","collection_id":"<uuid>","corrected_amount":"400","credit_reversal_journal_id":"<uuid>","corrected_credit_journal_id":"<uuid>","release_reversal_journal_id":"<uuid>","corrected_release_journal_id":"<uuid>"}
+```
+
+## U317 — A corrected collection is dated when it is corrected
+
+Mirrors the foundation's control: Financial specification: "both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr_api.approve_collection_correction: v_credited := clock_timestamp(); -- UNSAFE: the original event time is lost`
+
+Probe `tests/postgres/collection-corrections.test.ts` › a released collection recorded too high is corrected by two people: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the original event time
+```
+
+## U318 — The correction of a collection proposed under an older authority epoch is approved
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_correction: -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/recovery.test.ts` › a stop recorded after the backup is lost with the primary: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2/, but the command succeeded: {"state":"AVAILABLE","amount":"1000","collection_id":"<uuid>","corrected_amount":"900","credit_reversal_journal_id":"<uuid>","corrected_credit_journal_id":"<uuid>","release_reversal_journal_id":"<uuid>","corrected_release_journal_id":"<uuid>"}
+```
+
+## U319 — The approval of the correction of a collection reads the authority epoch without holding it
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_correction: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/epochs.test.ts` › an approval and an advance at the same time cannot miss each other: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U320 — The digest of the correction of a collection leaves out its epoch
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.collection_correction_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"state":"AVAILABLE","amount":"1000","collection_id":"<uuid>","corrected_amount":"900","credit_reversal_journal_id":"<uuid>","corrected_credit_journal_id":"<uuid>","release_reversal_journal_id":"<uuid>","corrected_release_journal_id":"<uuid>"}
+```
+
+## U321 — Every tenant reads the corrections of collections of every other
+
+Edits:
+
+- `policy tenant_scope on vr.collection_correction: USING (true)`
+
+Probe `tests/postgres/collection-corrections.test.ts` › a released collection recorded too high is corrected by two people: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+1 !== 0
+```
+
+## U322 — A posted return answers for a prefund of the same line, and the recognition does not compare them either
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.movement_replay: THEN -- UNSAFE: a return with the facts of a prefund replays as one`
+- `vr_api.recognize_prefund: IF false THEN -- UNSAFE: any credit of the same amount replays`
+
+Probe `tests/postgres/disputed-returns.test.ts` › one credit line is counted once, also when the debit names no execution: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different/, but the command succeeded: {"replayed":true,"journal_id":"<uuid>"}
 ```

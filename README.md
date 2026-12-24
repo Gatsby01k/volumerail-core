@@ -4,7 +4,7 @@ The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Fo
 
 It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client and native acceptance tests.
 
-> **Status: executed.** On 2026-12-22 the full verification passed on PostgreSQL 18.7: typecheck, 21 unit tests, migrations 0001–0037, all 198 PostgreSQL acceptance tests and 275 deliberately unsafe kernel variants (237 killed by the tests, 38 held by a second control, each as expected). It ran with local binaries on macOS. The previous increment (0001–0036, 191 tests, 262 variants) also passed with the Docker container in CI on Linux, and CI runs every pull request. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-24 the full verification passed on PostgreSQL 18.7: typecheck, 25 unit tests, migrations 0001–0037, all 198 PostgreSQL acceptance tests and 275 deliberately unsafe kernel variants (237 killed by the tests, 38 held by a second control, each as expected). It ran with local binaries on macOS. The previous version, with the same kernel and variants, also passed with the Docker container in CI on Linux, and CI runs every pull request. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
 > P0 acceptance per the foundation is still **not passed**: it also requires an independent review of the journal and ownership fixtures and traceability to INV01–INV30. The kernel cannot move real money: there is no provider adapter, no network client, no secret and no live endpoint.
 

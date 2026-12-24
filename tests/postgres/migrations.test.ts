@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0038).
+// rows written before them (0030 to 0039).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -349,6 +349,43 @@ describe('migrations', () => {
       [r.reversal_id, 'the bank returned the payment', 600]));
     assert.equal(await returnedAmount(paid.order_id, db), '1000');
     assert.deepEqual(await nonZero(w.book, db), { ...whole, P100: whole.P100! + 1000n, M200: whole.M200! + 1000n });
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0039 applies over reversal cases in every state: each stays as it was and is the return of a payment, a proposal '
+     + 'made before it is approved, and a disputed debit recorded before it comes back', async () => {
+    const database = await databaseAt('vr_upgrade', '0038');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const f = await financeFor(w.tenant, database);
+    await prefund(w, '5000');
+    // 0038 reports, proposes and posts the return of a payment; the evidence is the same as now.
+    const paid = [];
+    for (let i = 0; i < 4; i++) paid.push(await executedPayout(w, '100'));
+    const [reported, waiting, posted, rejected] = [await reportReturn(w, paid[0]!),
+      await reportReturn(w, paid[1]!, { source: 'STATEMENT' }), await reportReturn(w, paid[2]!, { source: 'STATEMENT' }),
+      await reportReturn(w, paid[3]!)];
+    const propose = (r: { reversal_id: string }) =>
+      f.makerA.call<Proposed>('propose_payment_reversal', [r.reversal_id, 'the bank returned the payment', 600]);
+    const approve = (p: Proposed) => f.checkerB.call('approve_payment_reversal', [p.proposal_id, p.payload_digest]);
+    const open = await propose(waiting);
+    await approve(await propose(posted));
+    await f.makerA.call('reject_reversal_evidence', [rejected.reversal_id, 'the line is a new deposit']);
+    const twice = { ...paid[0]!, debit: `exec-${uid()}` };
+    assert.equal((await executed(w, twice.provider_execution_id, '100', { movementRef: twice.debit })).outcome, 'EXTRA_DEBIT');
+    await rejectsWith(reportReturn(w, twice, { source: 'STATEMENT' }), 'VR412', /needs a command of its own/);
+    const cases = async () => (await db.query<Record<string, unknown>>(
+      'SELECT to_jsonb(r) AS c FROM vr.payment_reversal r ORDER BY reported_at')).rows.map((x) => x.c as Record<string, unknown>);
+    const before = await cases();
+    assert.deepEqual(before.map((c) => c.state), ['REPORTED', 'VALIDATING', 'POSTED', 'REJECTED_EVIDENCE']);
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0039_disputed_returns');
+    assert.deepEqual(await cases(), before.map(({ execution_journal_id, ...c }) =>
+      ({ ...c, debit_journal_id: execution_journal_id, debit_class: 'EXECUTION' })));
+    await approve(open);
+    assert.equal(await returnedAmount(paid[1]!.order_id, db), '100');
+    assert.equal((await reportReturn(w, twice, { source: 'STATEMENT' })).debit_class, 'EXCEPTION');
+    assert.equal(reported.state, 'REPORTED');
     await assertBookIntegrity(w.book, db);
   });
 

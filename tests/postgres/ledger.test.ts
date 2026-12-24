@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   admin, assertBookIntegrity, balances, beneficiary, collect, commitSettlement, correctedPrefund, dispatch, executed, fee,
-  financeFor, journals, lines, merchantWorld, notExecuted, observe, payout, platformWorld, prefund, proposeCreditNote,
-  proposePaymentReversal, readJson, rejectsWith, row, sha, uid, uuid, type Line,
+  financeFor, journals, lines, merchantWorld, nonZero, notExecuted, observe, payout, platformWorld, prefund,
+  proposeCreditNote, proposePaymentReversal, proposeReturn, readJson, rejectsWith, row, sha, uid, uuid, type Line,
 } from './harness.ts';
 
 interface JournalContract {
@@ -16,7 +16,7 @@ interface JournalContract {
 const contract = readJson<JournalContract>('contracts/journals.json');
 
 describe('ledger', () => {
-  test('every journal kind J01-J17, R01, R05, R07, R11, R12 and X01 posts exactly its contract lines', async () => {
+  test('every journal kind J01-J17, R01, R05, R07, R11, R12, X01 and X02 posts exactly its contract lines', async () => {
     const w = await merchantWorld();
     await prefund(w, '100000');                                                     // J01
     await correctedPrefund(w, '1000', '900');                                       // J01 + R01
@@ -42,7 +42,12 @@ describe('ledger', () => {
     const back = await proposePaymentReversal(w, f.makerA);                         // J01, J05-J07
     await f.checkerB.call('approve_payment_reversal', [back.proposal_id, back.payload_digest]); // R07
     await assertBookIntegrity(w.book);
-    await executed(w, uuid(), '25');                                   // X01 (unknown identity)
+    // An unknown debit above what is accessible, and its return.
+    const all = String((await nonZero(w.book)).P100! + 25n);
+    const unknown = { provider_execution_id: uuid(), amount: all, debit: `exec-${uid()}` };
+    await executed(w, unknown.provider_execution_id, all, { movementRef: unknown.debit }); // X01
+    const found = await proposeReturn(w, f.makerA, unknown);
+    await f.checkerB.call('approve_payment_reversal', [found.proposal_id, found.payload_digest]); // X02
 
     const pw = await platformWorld();
     await pw.makerA.call('record_founder_funding', [`fund-${uid()}`, pw.book, '900000', 'bank-receipt-001']); // J17
@@ -66,11 +71,7 @@ describe('ledger', () => {
       const allowed = contract.kinds[j.journal_kind]!.lines.map(([s, c]) => `${s}:${c}`);
       const got = (await lines(j.journal_id)).map(([s, c]) => `${s}:${c}`);
       for (const l of got) assert.ok(allowed.includes(l), `${j.journal_kind} may not post ${l}`);
-      if (j.journal_kind !== 'X01') {
-        assert.deepEqual([...got].sort(), [...allowed].sort(), `${j.journal_kind} posts exactly its lines`);
-      } else {
-        assert.ok(got.includes('D:X900'), 'X01 always records the debit in X900');
-      }
+      assert.deepEqual([...got].sort(), [...allowed].sort(), `${j.journal_kind} posts exactly its lines`);
     }
     await assertBookIntegrity(w.book);
     await assertBookIntegrity(pw.book);

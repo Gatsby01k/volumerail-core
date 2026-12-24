@@ -821,9 +821,14 @@ export async function executedPayout(w: MerchantWorld, amount: string): Promise<
   await executed(w, p.provider_execution_id, amount, { movementRef: debit });
   return { ...p, amount, debit };
 }
-export interface ReversalCase { reversal_id: string; order_id: string; state: string; amount: string; replayed: boolean }
-/** Evidence that a payment came back, and its report. Without other words: a callback about the whole payment. */
-export async function reportReturn(w: MerchantWorld, p: Pick<ExecutedPayout, 'provider_execution_id' | 'amount' | 'debit'>,
+/** A debit as evidence names it: the execution, the line that took the money, and how much. */
+export type Debited = Pick<ExecutedPayout, 'provider_execution_id' | 'amount' | 'debit'>;
+export interface ReversalCase {
+  reversal_id: string; order_id: string | null; state: string; debit_class: 'EXECUTION' | 'EXCEPTION'; amount: string;
+  replayed: boolean;
+}
+/** Evidence that a debit came back (0038, 0039), and its report. Without other words: a callback about the whole debit. */
+export async function reportReturn(w: MerchantWorld, p: Debited,
                                    o: Partial<ObservationInput> = {}): Promise<ReversalCase> {
   const obs = await observe(w, {
     assertion: 'EXECUTION_REVERSAL', amount: p.amount, providerExecutionId: p.provider_execution_id,
@@ -831,12 +836,18 @@ export async function reportReturn(w: MerchantWorld, p: Pick<ExecutedPayout, 'pr
   });
   return w.recon.call<ReversalCase>('report_payment_reversal', [obs]);
 }
-export type ReversalProposal = Proposed & { reversal_id: string; order_id: string; amount: string };
-/** The return of a fresh executed payout of 700, shown by the processor's statement and proposed (0038). */
-export async function proposePaymentReversal(w: MerchantWorld, k: Kernel): Promise<ReversalProposal> {
-  await prefund(w, '700');
-  const r = await reportReturn(w, await executedPayout(w, '700'), { source: 'STATEMENT' });
+export type ReversalProposal = Proposed & { reversal_id: string; order_id: string | null; amount: string };
+/** The return of a debit, shown by the processor's statement and proposed. */
+export async function proposeReturn(w: MerchantWorld, k: Kernel, p: Debited, o: Partial<ObservationInput> = {}):
+  Promise<ReversalProposal> {
+  const r = await reportReturn(w, p, { source: 'STATEMENT', ...o });
   return k.call<ReversalProposal>('propose_payment_reversal', [r.reversal_id, 'the bank returned the payment', 600]);
+}
+/** The return of a fresh executed payout of 700, shown by the processor's statement and proposed (0038). */
+export async function proposePaymentReversal(w: MerchantWorld, k: Kernel): Promise<ReversalProposal & { order_id: string }> {
+  await prefund(w, '700');
+  const p = await executedPayout(w, '700');
+  return { ...await proposeReturn(w, k, p), order_id: p.order_id };
 }
 export const returnedAmount = (orderId: string, db: pg.Pool = admin): Promise<string> =>
   scalar<string>('SELECT returned_amount::text FROM vr.payment_order WHERE order_id = $1', [orderId], db);

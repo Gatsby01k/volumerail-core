@@ -924,6 +924,27 @@ export async function proposeFeeCorrection(w: MerchantWorld, k: Kernel): Promise
   return k.call<FeeProposal & { order_id: string }>('propose_fee_correction',
     [await feeStatement(w, f, '30'), 'the statement shows another fee', 600]);
 }
+/** A line of the processor's statement about a debit that was recorded (0042). */
+export const debitStatement = (w: MerchantWorld, p: Pick<Debited, 'provider_execution_id' | 'debit'>, amount: string,
+                               o: Partial<ObservationInput> = {}): Promise<string> =>
+  observe(w, { source: 'STATEMENT', assertion: 'EXECUTED', amount, providerExecutionId: p.provider_execution_id,
+               movementRef: p.debit, ...o });
+export type DebitProposal = Correction & {
+  movement_ref: string; order_id: string | null; outcome: string; exception_amount: string;
+};
+export interface CorrectedDebit {
+  movement_ref: string; order_id: string | null; order_state: string | null; outcome: string; amount: string;
+  corrected_amount: string; exception_amount: string; corrected_journal_id: string; reversal_journal_id: string;
+}
+/** The correction of the debit of a fresh payout of 100, which the processor's statement shows as 90 (0042). */
+export async function proposeDebitCorrection(w: MerchantWorld, k: Kernel): Promise<DebitProposal & { order_id: string }> {
+  await prefund(w, '100');
+  const p = await executedPayout(w, '100');
+  return k.call<DebitProposal & { order_id: string }>('propose_debit_correction',
+    [await debitStatement(w, p, '90'), 'the statement shows another debit', 600]);
+}
+export const orderState = (orderId: string, db: pg.Pool = admin): Promise<string> =>
+  scalar<string>('SELECT state FROM vr.payment_order WHERE order_id = $1', [orderId], db);
 export const feeConsumed = (orderId: string, db: pg.Pool = admin): Promise<string> =>
   scalar<string>('SELECT fee_consumed::text FROM vr.reservation WHERE order_id = $1', [orderId], db);
 

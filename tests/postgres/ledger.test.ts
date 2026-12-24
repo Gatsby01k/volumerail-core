@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  admin, assertBookIntegrity, balances, beneficiary, collect, collectionFee, commitSettlement, correctedPrefund, dispatch, executed, fee,
+  admin, assertBookIntegrity, balances, beneficiary, collect, collectionFee, commitSettlement, correctedPrefund, debitStatement, dispatch, executed, executedPayout, fee,
   feeStatement, financeFor, journals, lines, merchantWorld, nonZero, notExecuted, observe, payout, payoutFee, platformWorld, prefund,
   proposeCollectionCorrection, proposeCreditNote, proposePaymentReversal, proposeReturn, readJson, rejectsWith, row, sha, uid, uuid,
   type Line, type Proposed, type RecordedFee,
@@ -17,7 +17,7 @@ interface JournalContract {
 const contract = readJson<JournalContract>('contracts/journals.json');
 
 describe('ledger', () => {
-  test('every journal kind J01-J17, R01-R05, R07-R09, R11, R12 and X01-X03 posts exactly its contract lines', async () => {
+  test('every journal kind J01-J17, R01-R09, R11, R12 and X01-X04 posts exactly its contract lines', async () => {
     const w = await merchantWorld();
     await prefund(w, '100000');                                                     // J01
     await correctedPrefund(w, '1000', '900');                                       // J01 + R01
@@ -55,6 +55,7 @@ describe('ledger', () => {
     const taken = await collectionFee(w, col, '30');                                // J04
     await shows(taken, '20');                                                       // R04, J04
     await assertBookIntegrity(w.book);
+    const paid = await executedPayout(w, '100');                                    // J05-J07
     // An unknown debit above what is accessible, and its return.
     const all = String((await nonZero(w.book)).P100! + 25n);
     const unknown = { provider_execution_id: uuid(), amount: all, debit: `exec-${uid()}` };
@@ -64,6 +65,14 @@ describe('ledger', () => {
     // A fee above what is accessible, and its correction.
     await shows(taken, String((await nonZero(w.book)).P100! + 45n));                // R04, X01
     await shows(taken, '20');                                                       // X03, J04
+    // A payment whose debit was another one, and then the ordered one after all, once more than is accessible.
+    const debits = async (amount: string) => {
+      const p = await f.makerA.call<Proposed>('propose_debit_correction',
+        [await debitStatement(w, paid, amount), 'the statement shows another debit', 600]);
+      await f.checkerB.call('approve_debit_correction', [p.proposal_id, p.payload_digest]);
+    };
+    await debits(String((await nonZero(w.book)).P100! + 150n));                     // R06, X01
+    await debits('100');                                                            // X04, J07
 
     const pw = await platformWorld();
     await pw.makerA.call('record_founder_funding', [`fund-${uid()}`, pw.book, '900000', 'bank-receipt-001']); // J17

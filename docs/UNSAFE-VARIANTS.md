@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 304 killed, 42 held, 346 in total.**
+**Result: every variant behaved as expected — 327 killed, 43 held, 370 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -361,6 +361,30 @@ These variants show that these particular defects are detected. They do not show
 | U344 | The correction of a fee proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
 | U345 | The approval of the correction of a fee reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
 | U346 | The digest of the correction of a fee leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
+| U347 | The maker approves their own correction of a debit | The correction of a debit needs a second person, not a second login | HELD | **HELD** |
+| U348 | The maker approves their own correction of a debit, and the table records it | The correction of a debit needs a second person, not a second login | KILLED | **KILLED** |
+| U349 | The correction of a debit is approved under any digest | The checker approves exactly what was proposed, and it is still what the store holds | KILLED | **KILLED** |
+| U350 | The digest of a debit's correction leaves out the version of the debit | The checker approves the correction of one debit in force, not of whatever the line is later | KILLED | **KILLED** |
+| U351 | Any message of the provider corrects a debit | Only a line of the processor's own statement takes back what was recorded as executed | KILLED | **KILLED** |
+| U352 | The debit line of another execution corrects a payment | A correction changes the amount of a debit, and never whose debit it is | KILLED | **KILLED** |
+| U353 | A statement line in another currency corrects a debit | A correction is in the currency of the book that it corrects | KILLED | **KILLED** |
+| U354 | A correction disputes a debit that its two people saw executing a payment | What the correction records of the payment is what was approved, or it is proposed again | KILLED | **KILLED** |
+| U355 | A correction of a debit proposed before another one is approved after it | A debit corrected since the proposal is not what the checker saw, also when its amount is the same again | KILLED | **KILLED** |
+| U356 | A payment stays executed by a debit of another amount | Only a debit of the ordered amount executes a payment; any other one is disputed and the result stays unknown | KILLED | **KILLED** |
+| U357 | A second debit executes a payment that already has its execution | One debit discharges a payment, also after a correction; every other one is disputed | KILLED | **KILLED** |
+| U358 | A corrected debit is dated when it is corrected | The corrected journal and the reversal keep the original event time | KILLED | **KILLED** |
+| U359 | The superseded observation of a corrected debit still replays | After a correction the statement is the recorded fact, and the observation it replaced is a conflict | KILLED | **KILLED** |
+| U360 | An execution after one that was taken back gets the reversed journal | Each execution that is in force has a journal of its own that nothing reversed | KILLED | **KILLED** |
+| U361 | A disputed debit that is taken back leaves the deficit | Money that was never gone first covers the deficit of the perimeter, and only the rest is accessible | KILLED | **KILLED** |
+| U362 | A debit whose return is recorded is corrected | The return of a debit rests on its journal: a correction would take the same money back twice | KILLED | **KILLED** |
+| U363 | A return is compared with the debit as it was recognised | What comes back is at most what the debit in force took, and it is told as what the debit is now | KILLED | **KILLED** |
+| U364 | A corrected debit after proof of no execution leaves the refund budget open | A refund that was proven not executed and was debited after all blocks another refund of that collection | KILLED | **KILLED** |
+| U365 | Nothing compares an executed payment with its debit and its journal | Whoever writes it, a payment is executed in its order, its instruction, its reservation, one debit and one journal, or in none | KILLED | **KILLED** |
+| U366 | Nothing compares the correction of a debit with its journals | Whoever writes it, a correction starts from the debit in force and names journals of its own amounts | KILLED | **KILLED** |
+| U367 | Every tenant reads the corrections of debits of every other | Each tenant sees only the corrections of its own debits | KILLED | **KILLED** |
+| U368 | The correction of a debit proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
+| U369 | The approval of the correction of a debit reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
+| U370 | The digest of the correction of a debit leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -5416,9 +5440,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
     [],
 +   [
 +     KernelError: approve_payment_reversal: VR402 insufficient balance in X901 for this X02 journal
-+         at Kernel.once (file://[repo]/modules/finance/kernel.ts:162:37)
++         at Kernel.once (file://[repo]/modules/finance/kernel.ts:163:37)
 +         at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
-+         at async Kernel.call (file://[repo]/modules/finance/kernel.ts:119:16)
++         at async Kernel.call (file://[repo]/modules/finance/kernel.ts:120:16)
 +         ... 5 lines matching cause stack trace ...
 +         at async Suite.run (node:internal/test_runner/test:1905:7)
 +         at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
@@ -6131,4 +6155,370 @@ Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made befo
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"amount":"40","order_id":"<uuid>","movement_ref":"fee-<id>","collection_id":null,"corrected_amount":"30","exception_amount":"0","release_journal_id":"<uuid>","fee_reversal_journal_id":"<uuid>","corrected_fee_journal_id":"<uuid>","exception_reversal_journal_id":null,"corr
+```
+
+## U347 — The maker approves their own correction of a debit
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections".
+
+Edits:
+
+- `vr_api.approve_debit_correction: IF false THEN -- UNSAFE: the maker may approve their own correction`
+
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
+
+Probe `tests/postgres/debit-corrections.test.ts` › another person approves the exact digest, once: **passed**
+
+## U348 — The maker approves their own correction of a debit, and the table records it
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections".
+
+Edits:
+
+- `vr_api.approve_debit_correction: IF false THEN -- UNSAFE: the maker may approve their own correction`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/debit-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U349 — The correction of a debit is approved under any digest
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_debit_correction: IF false THEN -- UNSAFE: the digest is not compared`
+
+Probe `tests/postgres/debit-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U350 — The digest of a debit's correction leaves out the version of the debit
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.debit_correction_digest: -- UNSAFE: the digest leaves out the version`
+
+Probe `tests/postgres/debit-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match/, got VR412: approve_debit_correction: VR412 the debit was corrected after the proposal; propose again
+```
+
+## U351 — Any message of the provider corrects a debit
+
+Mirrors the foundation's control: RB03: "Post only an approved evidence-linked correction; never edit balances or suppress a source line".
+
+Edits:
+
+- `vr.load_debit_statement: OR -- UNSAFE: any source corrects a debit`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a correction rests on a verified statement line about the same debit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /only from a statement line asserting the debit/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","movement_ref":"exec-<id>","payload_digest":"<hex>","corrected_amount":"90","exception_amount":"90"}
+```
+
+## U352 — The debit line of another execution corrects a payment
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.check_debit_evidence: IF false THEN -- UNSAFE: the execution is not compared`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a correction rests on a verified statement line about the same debit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /the debit of another execution/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","movement_ref":"exec-<id>","payload_digest":"<hex>","corrected_amount":"90","exception_amount":"90"}
+```
+
+## U353 — A statement line in another currency corrects a debit
+
+Edits:
+
+- `vr.check_debit_evidence: IF false THEN -- UNSAFE: the currency is not compared`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a correction rests on a verified statement line about the same debit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /asset FIAT:PEN does not match book asset FIAT:GHS/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","movement_ref":"exec-<id>","payload_digest":"<hex>","corrected_amount":"90","exception_amount":"90"}
+```
+
+## U354 — A correction disputes a debit that its two people saw executing a payment
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr_api.approve_debit_correction: IF false THEN -- UNSAFE: the outcome may have changed since the proposal`
+
+Probe `tests/postgres/debit-corrections.test.ts` › two people approve an execution knowingly: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /would now record 100 as an exception \(CONTRADICTS_NO_EXECUTION\), not the 0 that was proposed/, but the command succeeded: {"amount":"90","outcome":"CONTRADICTS_NO_EXECUTION","order_id":"<uuid>","order_state":"NOT_EXECUTED","movement_ref":"exec-<id>","corrected_amount":"100","exception_amount":"100","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U355 — A correction of a debit proposed before another one is approved after it
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_debit_correction: IF b.corrected_amount <> p.amount THEN -- UNSAFE: the version of the debit is not compared`
+
+Probe `tests/postgres/debit-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /corrected after the proposal/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U356 — A payment stays executed by a debit of another amount
+
+Mirrors the foundation's control: J07: "Unique authoritative execution fact, not ACCEPTED acknowledgement".
+
+Edits:
+
+- `vr.debit_outcome: RETURN 'EXECUTED'; -- UNSAFE: the amount is not compared with the order`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a payment whose debit was another amount than ordered is not executed by it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'exec-<id>',
+    '<uuid>',
++   'EXECUTED',
+-   'AMOUNT_MISMATCH',
+    '100',
+    '90',
++   '0'
+-   '90'
+  ]
+```
+
+## U357 — A second debit executes a payment that already has its execution
+
+Mirrors the foundation's control: Financial specification: "first debit discharges the intended entitlement; additional debit is an exception/recovery claim under contract".
+
+Edits:
+
+- `vr.debit_outcome: IF true THEN -- UNSAFE: whether the payment is still in flight is not looked at`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a line that was taken for the execution is corrected away: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /nothing to correct/, but the command succeeded: {"amount":"100","outcome":"EXECUTED","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","movement_ref":"exec-<id>","payload_digest":"<hex>","corrected_amount":"100","exception_amount":"0"}
+```
+
+## U358 — A corrected debit is dated when it is corrected
+
+Mirrors the foundation's control: Financial specification: "both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr_api.approve_debit_correction: v_at := clock_timestamp(); -- UNSAFE: the original event time is lost`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a payment whose debit was another amount than ordered is not executed by it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the original event time
+```
+
+## U359 — The superseded observation of a corrected debit still replays
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.movement_replay: SELECT * INTO m FROM vr.external_movement WHERE -- UNSAFE: replays do not follow the correction`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a payment whose debit was another amount than ordered is not executed by it: **failed**
+
+```text
+Error [KernelError]: recognize_execution: VR409 external movement exec-<id> was already recorded with different facts
+```
+
+## U360 — An execution after one that was taken back gets the reversed journal
+
+Mirrors the foundation's control: J07: "Unique authoritative execution fact, not ACCEPTED acknowledgement".
+
+Edits:
+
+- `vr_api.recognize_execution: k.original_class = 'EXECUTION' AND false) -- UNSAFE: the key of the first execution again`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a line that was taken for the execution is corrected away: **failed**
+
+```text
+Error [KernelError]: recognize_execution: VR500 the execution of order <uuid> does not match (order EXECUTED, instruction EXECUTED, principal CONSUMED, debit lines 1, of them matching 1, journals 0)
+```
+
+## U361 — A disputed debit that is taken back leaves the deficit
+
+Mirrors the foundation's control: Financial specification: "Protected available accounts stay nonnegative. A factual external deficit is not erased by rejecting a journal; it is represented in the exception model.".
+
+Edits:
+
+- `vr_api.approve_debit_correction: v_covers := 0; -- UNSAFE: the deficit is not covered`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a payment whose debit was reported wrong first is executed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'C',
+      'X900',
+      '90'
+...
+      'D',
+-     'X901',
+-     '60'
+-   ],
+```
+
+## U362 — A debit whose return is recorded is corrected
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.check_debit_evidence: IF false THEN -- UNSAFE: the returns of the debit are not looked at`
+- `vr.assert_debit_correction: edited`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a debit with a return is not corrected: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /reports that this debit came back; a debit with a reported or posted return is not corrected/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U363 — A return is compared with the debit as it was recognised
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr_api.report_payment_reversal: edited`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a debit with a return is not corrected: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /returns of this disputed debit would exceed what it took \(0 of 90/, got VR412: report_payment_reversal: VR412 a payment in state UNKNOWN has no recognised execution; its execution evidence is recognised first
+```
+
+## U364 — A corrected debit after proof of no execution leaves the refund budget open
+
+Mirrors the foundation's control: Execution attempt: "only external evidence decides committed outcome".
+
+Edits:
+
+- `vr_api.approve_debit_correction: IF false THEN -- UNSAFE: the collection is not marked as contradicted`
+
+Probe `tests/postgres/debit-corrections.test.ts` › evidence decides a payment whose execution was taken back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    allocated: '0',
++   blocked: false
+-   blocked: true
+  }
+```
+
+## U365 — Nothing compares an executed payment with its debit and its journal
+
+Mirrors the foundation's control: Durable contracts: "Financial changes are typed commands, not a generic balance editor".
+
+Edits:
+
+- `vr.assert_execution: RETURN NULL; -- UNSAFE: the execution is not compared`
+
+Probe `tests/postgres/debit-corrections.test.ts` › the tables refuse an execution that its journal and its debit do not show: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /the execution of order .* does not match/, but the command succeeded: {"command":"UPDATE","rowCount":1,"rows":[]}
+```
+
+## U366 — Nothing compares the correction of a debit with its journals
+
+Mirrors the foundation's control: Durable contracts: "Financial changes are typed commands, not a generic balance editor".
+
+Edits:
+
+- `vr.assert_debit_correction: RETURN NULL; -- UNSAFE: the correction is not compared with its journals`
+
+Probe `tests/postgres/debit-corrections.test.ts` › the tables refuse an execution that its journal and its debit do not show: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /does not start from the debit that was in force/, but the command succeeded: {"command":"INSERT","rowCount":1,"rows":[]}
+```
+
+## U367 — Every tenant reads the corrections of debits of every other
+
+Edits:
+
+- `policy tenant_scope on vr.debit_correction: USING (true)`
+
+Probe `tests/postgres/debit-corrections.test.ts` › a payment whose debit was another amount than ordered is not executed by it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+1 !== 0
+```
+
+## U368 — The correction of a debit proposed under an older authority epoch is approved
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_debit_correction: -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/recovery.test.ts` › a stop recorded after the backup is lost with the primary: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U369 — The approval of the correction of a debit reads the authority epoch without holding it
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_debit_correction: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/epochs.test.ts` › an approval and an advance at the same time cannot miss each other: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U370 — The digest of the correction of a debit leaves out its epoch
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.debit_correction_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
 ```

@@ -94,6 +94,7 @@ const T = {
   paymentReversals: 'tests/postgres/payment-reversals.test.ts',
   disputedReturns: 'tests/postgres/disputed-returns.test.ts',
   collectionCorrections: 'tests/postgres/collection-corrections.test.ts',
+  feeCorrections: 'tests/postgres/fee-corrections.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -222,6 +223,22 @@ const COLLECTED_TABLES = { file: T.collectionCorrections, test: 'the tables refu
 const RELEASE_EVIDENCE = 'J03 collection release: "Independent matching/accessibility evidence"';
 const ORIGINAL_PAYER = 'Proof of refunds: "The proof recognizes eligibility only from a matching accessible credit fact with '
                      + 'the original payer binding"';
+const APPROVE_FEE = 'vr_api.approve_fee_correction(uuid,text)';
+const FEE_DIGEST = 'vr.fee_correction_digest(vr.approval_proposal)';
+const FEE_EVIDENCE = 'vr.check_fee_evidence(vr.fee_correction,vr.observation)';
+const FEE_EXCEPTION = 'vr.fee_exception(vr.fee_correction,numeric)';
+const SAME_DEBIT = 'vr.require_same_debit(vr.external_movement,vr.observation)';
+const FEE_LOWERED = { file: T.feeCorrections, test: 'the fee of a payment recorded too high is corrected by two people' };
+const FEE_RAISED = { file: T.feeCorrections, test: 'a fee recorded too low takes back its released cap' };
+const FEE_SPENT = { file: T.feeCorrections, test: 'a fee is corrected within its cap also when the released cap was spent' };
+const FEE_ABOUT = { file: T.feeCorrections, test: 'a correction rests on a verified statement line about the same fee' };
+const FEE_APPROVAL = { file: T.feeCorrections, test: 'another person approves the exact digest, once' };
+const FEE_KNOWN = { file: T.feeCorrections, test: 'two people approve an exception knowingly' };
+const DEBIT_LINE = { file: T.feeCorrections, test: 'one debit line is one fact' };
+const FEE_TABLES = { file: T.feeCorrections, test: 'the tables refuse a fee that does not match its journals' };
+const FEE_KEY = 'J08: "Evidence-linked processor charge, recognition key distinct from principal"';
+const FEE_DEFICIT = 'Financial specification: "Protected available accounts stay nonnegative. A factual external deficit is not '
+                  + 'erased by rejecting a journal; it is represented in the exception model."';
 const RECOVERY_CLAIM = 'Financial specification: "first debit discharges the intended entitlement; additional debit is an '
                      + 'exception/recovery claim under contract"';
 const REVERSAL_STATES = 'State machines, Reversal: "REPORTED → VALIDATING → POSTED or REJECTED_EVIDENCE"';
@@ -1880,8 +1897,7 @@ const LISTED: UnsafeVariant[] = [
     id: 'U115',
     title: 'A rejection of a settlement batch names any digest',
     property: 'A checker decides on the exact digest of the proposal it was shown',
-    foundation: 'Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague \'approve '
-              + 'action\' screen"',
+    foundation: SHOWN,
     edits: [{
       kind: 'function', fn: REJECT_BATCH,
       find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN',
@@ -1909,8 +1925,7 @@ const LISTED: UnsafeVariant[] = [
     id: 'U117',
     title: 'A rejection of a proposal names any digest',
     property: 'A checker decides on the exact digest of the proposal it was shown',
-    foundation: 'Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague \'approve '
-              + 'action\' screen"',
+    foundation: SHOWN,
     edits: [{
       kind: 'function', fn: REJECT_PROPOSAL,
       find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest THEN',
@@ -4275,6 +4290,259 @@ const LISTED: UnsafeVariant[] = [
     probes: [DISPUTED_LINE],
     expect: 'killed',
   },
+  {
+    id: 'U323',
+    title: 'The maker approves their own correction of a fee',
+    property: 'The correction of a fee needs a second person, not a second login',
+    foundation: 'Approval envelope: "Mandatory independent approval: financial corrections"',
+    edits: [{
+      kind: 'function', fn: APPROVE_FEE,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker may approve their own correction',
+    }],
+    probes: [FEE_APPROVAL],
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
+  },
+  {
+    id: 'U325',
+    title: 'The correction of a fee is approved under any digest',
+    property: 'The checker approves exactly what was proposed, and it is still what the store holds',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_FEE,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest OR vr.fee_correction_digest(p) <> p.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: the digest is not compared',
+    }],
+    probes: [FEE_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U326',
+    title: 'The digest of a fee\'s correction leaves out its exception',
+    property: 'The checker approves how much of the fee will be disputed, not only its amount',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: FEE_DIGEST,
+      find: '\'corrected_amount\', p.corrected_amount::text, \'exception_amount\', p.exception_amount::text,',
+      replace: '\'corrected_amount\', p.corrected_amount::text, -- UNSAFE: the digest leaves out the exception',
+    }],
+    probes: [FEE_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U327',
+    title: 'Any message of the provider corrects a fee',
+    property: 'Only a line of the processor\'s own statement corrects what the processor took',
+    foundation: 'RB03: "Post only an approved evidence-linked correction; never edit balances or suppress a source line"',
+    edits: [{
+      kind: 'function', fn: 'vr.load_fee_statement(uuid,uuid)',
+      find: '  IF o.assertion NOT IN (\'FEE\', \'COLLECTION_FEE\') OR o.source <> \'STATEMENT\' THEN',
+      replace: '  IF o.assertion NOT IN (\'FEE\', \'COLLECTION_FEE\') THEN -- UNSAFE: any source corrects a fee',
+    }],
+    probes: [FEE_ABOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U328',
+    title: 'The fee line of another payment corrects a fee',
+    property: 'A correction changes only the amount: the fee stays that of its payment or collection',
+    edits: [{
+      kind: 'function', fn: FEE_EVIDENCE,
+      find: '  IF k.order_id IS NOT NULL AND (o.assertion <> \'FEE\' OR NOT EXISTS (',
+      replace: '  IF false AND k.order_id IS NOT NULL AND (o.assertion <> \'FEE\' OR NOT EXISTS ( -- UNSAFE: the payment is not compared',
+    }],
+    probes: [FEE_ABOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U329',
+    title: 'A statement line in another currency corrects a fee',
+    property: 'A correction is in the currency of the book that it corrects',
+    edits: [{
+      kind: 'function', fn: FEE_EVIDENCE,
+      find: '  IF o.asset_id <> v_asset THEN',
+      replace: '  IF false THEN -- UNSAFE: the currency is not compared',
+    }],
+    probes: [FEE_ABOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U330',
+    title: 'A correction disputes more of a fee than its two people saw',
+    property: 'An exception and the freeze of the perimeter come only with the size that was approved',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: APPROVE_FEE,
+      find: '  IF v_exception <> p.exception_amount THEN',
+      replace: '  IF false THEN -- UNSAFE: the exception may have changed since the proposal',
+    }],
+    probes: [FEE_KNOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U331',
+    title: 'A correction proposed before another one is approved after it',
+    property: 'A fee corrected since the proposal is not what the checker saw, also when its amount is the same again',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_FEE,
+      find: '  IF b.version <> p.fee_version OR b.corrected_amount <> p.amount THEN',
+      replace: '  IF b.corrected_amount <> p.amount THEN -- UNSAFE: the version of the fee is not compared',
+    }],
+    probes: [FEE_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U332',
+    title: 'A corrected fee is taken above its cap',
+    property: 'The merchant\'s claim is lowered by a fee only within the cap that was accepted',
+    foundation: RECOVERY_CLAIM,
+    edits: [{
+      kind: 'function', fn: FEE_EXCEPTION,
+      find: '  RETURN p_amount - least(p_amount, v_cap, v_funds);',
+      replace: '  RETURN p_amount - least(p_amount, v_funds); -- UNSAFE: the cap is not looked at',
+    }],
+    probes: [FEE_RAISED],
+    expect: 'killed',
+  },
+  {
+    id: 'U333',
+    title: 'A corrected fee is taken from money that is no longer there',
+    property: 'What the released cap no longer covers is a deficit with its incident and freeze, and not a refused fact',
+    foundation: FEE_DEFICIT,
+    edits: [{
+      kind: 'function', fn: FEE_EXCEPTION,
+      find: '  RETURN p_amount - least(p_amount, v_cap, v_funds);',
+      replace: '  RETURN p_amount - least(p_amount, v_cap); -- UNSAFE: the available money is not looked at',
+    }],
+    probes: [FEE_SPENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U334',
+    title: 'A corrected fee is dated when it is corrected',
+    property: 'The corrected journals and the reversals keep the original event time',
+    foundation: 'Financial specification: "both retain original event time and actual recorded time"',
+    edits: [{
+      kind: 'function', fn: APPROVE_FEE,
+      find: '  SELECT j.occurred_at INTO STRICT v_at FROM vr.journal j WHERE j.journal_id = p.target_journal_id;',
+      replace: '  v_at := clock_timestamp(); -- UNSAFE: the original event time is lost',
+    }],
+    probes: [FEE_LOWERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U335',
+    title: 'The superseded observation of a corrected fee still replays',
+    property: 'After a correction the statement is the recorded fact, and the observation it replaced is a conflict',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: MOVEMENT_REPLAY,
+      find: '  IF m.direction = \'DEBIT\' THEN',
+      replace: '  IF false THEN -- UNSAFE: replays do not follow the correction',
+    }],
+    probes: [FEE_LOWERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U336',
+    title: 'The line of a payment\'s fee answers for the payment',
+    property: 'A payment is executed on evidence of its own debit, and never reported as recorded because its fee was',
+    foundation: FEE_KEY,
+    edits: [{
+      kind: 'function', fn: SAME_DEBIT,
+      find: '  IF f.assertion <> o.assertion OR f.provider_execution_id',
+      replace: '  IF -- UNSAFE: the kind of the debit is not compared\n     f.provider_execution_id',
+    }],
+    probes: [DEBIT_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U337',
+    title: 'The debit of one unknown execution answers for another',
+    property: 'One debit line is one fact: it does not account for the debit of another execution',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: SAME_DEBIT,
+      find: ' OR f.provider_execution_id IS DISTINCT FROM o.provider_execution_id\n',
+      replace: ' -- UNSAFE: the execution is not compared\n',
+    }],
+    probes: [DEBIT_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U338',
+    title: 'The fee of one collection answers for another',
+    property: 'One debit line is one fact: it does not account for the fee of another collection',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: SAME_DEBIT,
+      find: '     OR (o.assertion = \'COLLECTION_FEE\' AND f.related_movement_ref <> o.related_movement_ref) THEN',
+      replace: '     THEN -- UNSAFE: the collection is not compared',
+    }],
+    probes: [DEBIT_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U339',
+    title: 'A fee in another currency is taken from the cap',
+    property: 'A fee is recorded in the book\'s currency, and one in another currency is refused',
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_FEE,
+      find: '  IF v_book.asset_id <> o.asset_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the currency is not compared',
+    }],
+    probes: [DEBIT_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U340',
+    title: 'Nothing compares the fee of a payment with its journals',
+    property: 'Whoever writes it, what a fee consumed, released and exceeded is what its journals say',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr.assert_fee_journals()',
+      find: '  SELECT * INTO STRICT r FROM vr.reservation WHERE reservation_id = NEW.reservation_id;',
+      replace: '  RETURN NULL; -- UNSAFE: the fee is not compared with its journals',
+    }],
+    probes: [FEE_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U341',
+    title: 'Nothing compares the correction of a fee with its journals',
+    property: 'Whoever writes it, a correction starts from the fee in force and names journals of its own amounts',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr.assert_fee_correction()',
+      find: '  IF (b.version, b.order_id,',
+      replace: '  RETURN NULL; -- UNSAFE: the correction is not compared with its journals\n  IF (b.version, b.order_id,',
+    }],
+    probes: [FEE_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U342',
+    title: 'A disputed part that is taken back leaves the deficit',
+    property: 'Money that was never gone first covers the deficit of the perimeter, and only the rest is accessible',
+    foundation: FEE_DEFICIT,
+    edits: [{
+      kind: 'function', fn: APPROVE_FEE,
+      find: '    v_covers := least(k.original_exception, coalesce(vr.balance_of(k.book_id, \'X901\'), 0));',
+      replace: '    v_covers := 0; -- UNSAFE: the deficit is not covered',
+    }],
+    probes: [FEE_SPENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U343',
+    title: 'Every tenant reads the corrections of fees of every other',
+    property: 'Each tenant sees only the corrections of its own fees',
+    edits: [{ kind: 'policy', table: 'vr.fee_correction', policy: 'tenant_scope', using: 'true' }],
+    probes: [FEE_LOWERED],
+    expect: 'killed',
+  },
 ];
 
 // Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).
@@ -4290,6 +4558,8 @@ const FENCED: ReadonlyArray<readonly [first: number, what: string, approve: stri
   [290, 'a payment reversal', APPROVE_REVERSAL, REVERSAL_DIGEST],
   // The correction of a collection came with 0040.
   [318, 'the correction of a collection', APPROVE_COLLECTION, COLLECTION_DIGEST],
+  // The correction of a fee came with 0041.
+  [344, 'the correction of a fee', APPROVE_FEE, FEE_DIGEST],
 ];
 
 function fenced(first: number, what: string, approve: string, digest: string): UnsafeVariant[] {
@@ -4347,6 +4617,7 @@ const LAYERED: ReadonlyArray<readonly [id: string, of: string]> = [
   ['U121', 'U09'], ['U122', 'U22'], ['U123', 'U25'], ['U124', 'U31'], ['U125', 'U35'], ['U126', 'U105'],
   ['U127', 'U113'], ['U128', 'U116'], ['U212', 'U211'], ['U241', 'U240'],
   ['U267', 'U266'], ['U277', 'U276'], ['U302', 'U301'],
+  ['U324', 'U323'],
 ];
 
 function layered(id: string, of: string): UnsafeVariant {

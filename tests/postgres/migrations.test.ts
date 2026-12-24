@@ -11,12 +11,12 @@ import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
-  assertBookIntegrity, batchFacts, bound, collect, collectedAmount, collectionStatement, commitBatch, conn, copyDatabase, creditedTotal, databaseAt, dispatch,
-  dispatchReceipt, dropDatabase, executed, executedPayout, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsWorld,
-  merchantWorld, nonZero, notExecuted, notificationChannel, orderFacts, orderStates, payout, PAYOUT_LIMITS, platformWorld,
-  prefund, proposeBatch, proposeBatchReconstruction, proposeCorrection, proposeCreditNote, proposeDestination,
-  proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReversal, provisioner, rejectsWith, reportReturn,
+  admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume, approveUnfreeze,
+  assertBookIntegrity, batchFacts, bound, collect, collectedAmount, collectionFee, collectionStatement, commitBatch, conn, copyDatabase, creditedTotal, databaseAt, dispatch,
+  dispatchReceipt, dropDatabase, executed, executedPayout, fee, feeStatement, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsWorld,
+  merchantWorld, nonZero, notExecuted, notificationChannel, orderFacts, orderStates, payout, payoutFee, PAYOUT_LIMITS, platformWorld,
+  prefund, proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
+  proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, reportReturn,
   returnedAmount, row, SERVICE_SCOPES, settlementReceipt, state, uid, uuid, worldIn, type Proposed,
 } from './harness.ts';
 
@@ -420,6 +420,47 @@ describe('migrations', () => {
     }
     assert.deepEqual(await nonZero(w.book, db), { ...start, P100: start.P100! - 200n, M200: start.M200! - 200n,
                                                   P110: 900n, M210: 900n });
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0041 applies over fees in every state: each stays as it was and is then corrected, and a proposal made before it '
+     + 'is approved', async () => {
+    const database = await databaseAt('vr_upgrade', '0040');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const f = await financeFor(w.tenant, database);
+    await prefund(w, '5000');
+    const within = await payoutFee(w, { amount: '100', feeCap: '50', fee: '40' });
+    const above = await payoutFee(w, { amount: '100', feeCap: '50', fee: '80' });
+    const c = await collect(w, '1000');
+    const taken = await collectionFee(w, c, '30');
+    // The perimeter is frozen by the fee above the cap; two people lift it, and a hold and a zero fee end without a debit.
+    await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
+    const [cancelled, free] = [await payout(w, { amount: '10', feeCap: '5' }), await payout(w, { amount: '10', feeCap: '5' })];
+    await w.api.call('cancel_order', [cancelled.order_id]);
+    await dispatch(w, free.instruction_id);
+    await executed(w, free.provider_execution_id, '10');
+    await fee(w, free.provider_execution_id, '0');
+    const small = await collect(w, '10');
+    const whole = await collectionFee(w, small, String((await nonZero(w.book, db)).P100! + 7n));
+    assert.equal(whole.result.outcome, 'FEE_EXCEPTION');
+    const [open, collected] = [await proposeCorrection(w, f.makerA), await proposeCollectionCorrection(w, f.makerA)];
+    const fees = async () => (await db.query('SELECT * FROM vr.reservation ORDER BY created_at')).rows;
+    const [before, balancesBefore] = [await fees(), await nonZero(w.book, db)];
+    assert.equal(before.length, 4);
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0041_fee_corrections');
+    assert.deepEqual([await fees(), await nonZero(w.book, db)], [before, balancesBefore]);
+    const approve = (command: Command, p: Proposed) => f.checkerB.call(command, [p.proposal_id, p.payload_digest]);
+    await approve('approve_prefund_correction', open);
+    await approve('approve_collection_correction', collected);
+    for (const [recorded, amount] of [[whole, '9'], [taken, '20'], [above, '45'], [within, '35']] as const) {
+      await approve('approve_fee_correction', await f.makerA.call<Proposed>('propose_fee_correction',
+        [await feeStatement(w, recorded, amount), 'the statement shows another fee', 600]));
+    }
+    const b = await nonZero(w.book, db);
+    assert.deepEqual([b.X900, b.X901, b.P120], [undefined, undefined, undefined], 'nothing is disputed or held any more');
+    assert.equal(b.P100, b.M200, 'all that is left is accessible');
     await assertBookIntegrity(w.book, db);
   });
 

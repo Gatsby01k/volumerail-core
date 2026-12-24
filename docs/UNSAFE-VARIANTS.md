@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 281 killed, 41 held, 322 in total.**
+**Result: every variant behaved as expected — 304 killed, 42 held, 346 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -337,6 +337,30 @@ These variants show that these particular defects are detected. They do not show
 | U320 | The digest of the correction of a collection leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
 | U321 | Every tenant reads the corrections of collections of every other | Each tenant sees only the corrections of its own collections | KILLED | **KILLED** |
 | U322 | A posted return answers for a prefund of the same line, and the recognition does not compare them either | The credit line of a posted return is not recognised again as new money, also when no payment tells it apart | KILLED | **KILLED** |
+| U323 | The maker approves their own correction of a fee | The correction of a fee needs a second person, not a second login | HELD | **HELD** |
+| U324 | The maker approves their own correction of a fee, and the table records it | The correction of a fee needs a second person, not a second login | KILLED | **KILLED** |
+| U325 | The correction of a fee is approved under any digest | The checker approves exactly what was proposed, and it is still what the store holds | KILLED | **KILLED** |
+| U326 | The digest of a fee's correction leaves out its exception | The checker approves how much of the fee will be disputed, not only its amount | KILLED | **KILLED** |
+| U327 | Any message of the provider corrects a fee | Only a line of the processor's own statement corrects what the processor took | KILLED | **KILLED** |
+| U328 | The fee line of another payment corrects a fee | A correction changes only the amount: the fee stays that of its payment or collection | KILLED | **KILLED** |
+| U329 | A statement line in another currency corrects a fee | A correction is in the currency of the book that it corrects | KILLED | **KILLED** |
+| U330 | A correction disputes more of a fee than its two people saw | An exception and the freeze of the perimeter come only with the size that was approved | KILLED | **KILLED** |
+| U331 | A correction proposed before another one is approved after it | A fee corrected since the proposal is not what the checker saw, also when its amount is the same again | KILLED | **KILLED** |
+| U332 | A corrected fee is taken above its cap | The merchant's claim is lowered by a fee only within the cap that was accepted | KILLED | **KILLED** |
+| U333 | A corrected fee is taken from money that is no longer there | What the released cap no longer covers is a deficit with its incident and freeze, and not a refused fact | KILLED | **KILLED** |
+| U334 | A corrected fee is dated when it is corrected | The corrected journals and the reversals keep the original event time | KILLED | **KILLED** |
+| U335 | The superseded observation of a corrected fee still replays | After a correction the statement is the recorded fact, and the observation it replaced is a conflict | KILLED | **KILLED** |
+| U336 | The line of a payment's fee answers for the payment | A payment is executed on evidence of its own debit, and never reported as recorded because its fee was | KILLED | **KILLED** |
+| U337 | The debit of one unknown execution answers for another | One debit line is one fact: it does not account for the debit of another execution | KILLED | **KILLED** |
+| U338 | The fee of one collection answers for another | One debit line is one fact: it does not account for the fee of another collection | KILLED | **KILLED** |
+| U339 | A fee in another currency is taken from the cap | A fee is recorded in the book's currency, and one in another currency is refused | KILLED | **KILLED** |
+| U340 | Nothing compares the fee of a payment with its journals | Whoever writes it, what a fee consumed, released and exceeded is what its journals say | KILLED | **KILLED** |
+| U341 | Nothing compares the correction of a fee with its journals | Whoever writes it, a correction starts from the fee in force and names journals of its own amounts | KILLED | **KILLED** |
+| U342 | A disputed part that is taken back leaves the deficit | Money that was never gone first covers the deficit of the perimeter, and only the rest is accessible | KILLED | **KILLED** |
+| U343 | Every tenant reads the corrections of fees of every other | Each tenant sees only the corrections of its own fees | KILLED | **KILLED** |
+| U344 | The correction of a fee proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
+| U345 | The approval of the correction of a fee reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
+| U346 | The digest of the correction of a fee leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -5755,4 +5779,356 @@ Probe `tests/postgres/disputed-returns.test.ts` › one credit line is counted o
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different/, but the command succeeded: {"replayed":true,"journal_id":"<uuid>"}
+```
+
+## U323 — The maker approves their own correction of a fee
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections".
+
+Edits:
+
+- `vr_api.approve_fee_correction: IF false THEN -- UNSAFE: the maker may approve their own correction`
+
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
+
+Probe `tests/postgres/fee-corrections.test.ts` › another person approves the exact digest, once: **passed**
+
+## U324 — The maker approves their own correction of a fee, and the table records it
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections".
+
+Edits:
+
+- `vr_api.approve_fee_correction: IF false THEN -- UNSAFE: the maker may approve their own correction`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/fee-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"amount":"40","order_id":"<uuid>","movement_ref":"fee-<id>","collection_id":null,"corrected_amount":"30","exception_amount":"0","release_journal_id":"<uuid>","fee_reversal_journal_id":"<uuid>","corrected_fee_journal_id":"<uuid>","exception_reversal_journal_id":null,"corr
+```
+
+## U325 — The correction of a fee is approved under any digest
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_fee_correction: IF false THEN -- UNSAFE: the digest is not compared`
+
+Probe `tests/postgres/fee-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest/, but the command succeeded: {"amount":"40","order_id":"<uuid>","movement_ref":"fee-<id>","collection_id":null,"corrected_amount":"30","exception_amount":"0","release_journal_id":"<uuid>","fee_reversal_journal_id":"<uuid>","corrected_fee_journal_id":"<uuid>","exception_reversal_journal_id":null,"corr
+```
+
+## U326 — The digest of a fee's correction leaves out its exception
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.fee_correction_digest: 'corrected_amount', p.corrected_amount::text, -- UNSAFE: the digest leaves out the exception`
+
+Probe `tests/postgres/fee-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match/, got VR412: approve_fee_correction: VR412 the correction would now record 0 as an exception, not the 1 that was proposed; propose again, or approve when the available money is as it was
+```
+
+## U327 — Any message of the provider corrects a fee
+
+Mirrors the foundation's control: RB03: "Post only an approved evidence-linked correction; never edit balances or suppress a source line".
+
+Edits:
+
+- `vr.load_fee_statement: IF o.assertion NOT IN ('FEE', 'COLLECTION_FEE') THEN -- UNSAFE: any source corrects a fee`
+
+Probe `tests/postgres/fee-corrections.test.ts` › a correction rests on a verified statement line about the same fee: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /only from a statement line asserting the fee/, but the command succeeded: {"amount":"40","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","movement_ref":"fee-<id>","collection_id":null,"payload_digest":"<hex>","corrected_amount":"20","exception_amount":"0"}
+```
+
+## U328 — The fee line of another payment corrects a fee
+
+Edits:
+
+- `vr.check_fee_evidence: IF false AND k.order_id IS NOT NULL AND (o.assertion <> 'FEE' OR NOT EXISTS ( -- UNSAFE: the payment is not compared`
+
+Probe `tests/postgres/fee-corrections.test.ts` › a correction rests on a verified statement line about the same fee: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /the fee of another payment or collection/, but the command succeeded: {"amount":"40","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","movement_ref":"fee-<id>","collection_id":null,"payload_digest":"<hex>","corrected_amount":"20","exception_amount":"0"}
+```
+
+## U329 — A statement line in another currency corrects a fee
+
+Edits:
+
+- `vr.check_fee_evidence: IF false THEN -- UNSAFE: the currency is not compared`
+
+Probe `tests/postgres/fee-corrections.test.ts` › a correction rests on a verified statement line about the same fee: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /asset FIAT:PEN does not match book asset FIAT:GHS/, but the command succeeded: {"amount":"40","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","movement_ref":"fee-<id>","collection_id":null,"payload_digest":"<hex>","corrected_amount":"20","exception_amount":"0"}
+```
+
+## U330 — A correction disputes more of a fee than its two people saw
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr_api.approve_fee_correction: IF false THEN -- UNSAFE: the exception may have changed since the proposal`
+
+Probe `tests/postgres/fee-corrections.test.ts` › two people approve an exception knowingly: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /would now record 10 as an exception, not the 0 that was proposed/, but the command succeeded: {"amount":"20","order_id":"<uuid>","movement_ref":"fee-<id>","collection_id":null,"corrected_amount":"45","exception_amount":"10","release_journal_id":"<uuid>","fee_reversal_journal_id":"<uuid>","corrected_fee_journal_id":"<uuid>","exception_reversal_journal_id":null,"cor
+```
+
+## U331 — A correction proposed before another one is approved after it
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.approve_fee_correction: IF b.corrected_amount <> p.amount THEN -- UNSAFE: the version of the fee is not compared`
+
+Probe `tests/postgres/fee-corrections.test.ts` › another person approves the exact digest, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /corrected after the proposal/, but the command succeeded: {"amount":"40","order_id":"<uuid>","movement_ref":"fee-<id>","collection_id":null,"corrected_amount":"30","exception_amount":"0","release_journal_id":"<uuid>","fee_reversal_journal_id":"<uuid>","corrected_fee_journal_id":"<uuid>","exception_reversal_journal_id":null,"corr
+```
+
+## U332 — A corrected fee is taken above its cap
+
+Mirrors the foundation's control: Financial specification: "first debit discharges the intended entitlement; additional debit is an exception/recovery claim under contract".
+
+Edits:
+
+- `vr.fee_exception: RETURN p_amount - least(p_amount, v_funds); -- UNSAFE: the cap is not looked at`
+
+Probe `tests/postgres/fee-corrections.test.ts` › a fee recorded too low takes back its released cap: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    '45',
+    '80',
++   '0'
+-   '30'
+  ]
+```
+
+## U333 — A corrected fee is taken from money that is no longer there
+
+Mirrors the foundation's control: Financial specification: "Protected available accounts stay nonnegative. A factual external deficit is not erased by rejecting a journal; it is represented in the exception model.".
+
+Edits:
+
+- `vr.fee_exception: RETURN p_amount - least(p_amount, v_cap); -- UNSAFE: the available money is not looked at`
+
+Probe `tests/postgres/fee-corrections.test.ts` › a fee is corrected within its cap also when the released cap was spent: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+'0' !== '25'
+```
+
+## U334 — A corrected fee is dated when it is corrected
+
+Mirrors the foundation's control: Financial specification: "both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr_api.approve_fee_correction: v_at := clock_timestamp(); -- UNSAFE: the original event time is lost`
+
+Probe `tests/postgres/fee-corrections.test.ts` › the fee of a payment recorded too high is corrected by two people: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the original event time
+```
+
+## U335 — The superseded observation of a corrected fee still replays
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.movement_replay: IF false THEN -- UNSAFE: replays do not follow the correction`
+
+Probe `tests/postgres/fee-corrections.test.ts` › the fee of a payment recorded too high is corrected by two people: **failed**
+
+```text
+Error [KernelError]: recognize_fee: VR409 external movement fee-<id> was already recorded with different facts
+```
+
+## U336 — The line of a payment's fee answers for the payment
+
+Mirrors the foundation's control: J08: "Evidence-linked processor charge, recognition key distinct from principal".
+
+Edits:
+
+- `vr.require_same_debit: IF -- UNSAFE: the kind of the debit is not compared`
+
+Probe `tests/postgres/fee-corrections.test.ts` › one debit line is one fact: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different facts/, but the command succeeded: {"outcome":"ALREADY_RECORDED","order_id":"<uuid>","replayed":true,"journal_id":"<uuid>","classification":"EXECUTION_FEE"}
+```
+
+## U337 — The debit of one unknown execution answers for another
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.require_same_debit: -- UNSAFE: the execution is not compared`
+
+Probe `tests/postgres/fee-corrections.test.ts` › one debit line is one fact: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different facts/, but the command succeeded: {"outcome":"ALREADY_RECORDED","order_id":null,"replayed":true,"journal_id":"<uuid>","classification":"EXCEPTION"}
+```
+
+## U338 — The fee of one collection answers for another
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.require_same_debit: THEN -- UNSAFE: the collection is not compared`
+
+Probe `tests/postgres/fee-corrections.test.ts` › one debit line is one fact: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different facts/, but the command succeeded: {"outcome":"ALREADY_RECORDED","replayed":true,"journal_id":"<uuid>"}
+```
+
+## U339 — A fee in another currency is taken from the cap
+
+Edits:
+
+- `vr_api.recognize_fee: IF false THEN -- UNSAFE: the currency is not compared`
+
+Probe `tests/postgres/fee-corrections.test.ts` › one debit line is one fact: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /asset does not match/, but the command succeeded: {"excess":"0","outcome":"FEE_RESOLVED","consumed":"40","order_id":"<uuid>","released":"10","replayed":false,"book_frozen":false,"fee_journal_id":"<uuid>","release_journal_id":"<uuid>","exception_journal_id":null}
+```
+
+## U340 — Nothing compares the fee of a payment with its journals
+
+Mirrors the foundation's control: Durable contracts: "Financial changes are typed commands, not a generic balance editor".
+
+Edits:
+
+- `vr.assert_fee_journals: RETURN NULL; -- UNSAFE: the fee is not compared with its journals`
+
+Probe `tests/postgres/fee-corrections.test.ts` › the tables refuse a fee that does not match its journals: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /the fee of order .* does not match its journals/, but the command succeeded: {"command":"UPDATE","rowCount":1,"rows":[]}
+```
+
+## U341 — Nothing compares the correction of a fee with its journals
+
+Mirrors the foundation's control: Durable contracts: "Financial changes are typed commands, not a generic balance editor".
+
+Edits:
+
+- `vr.assert_fee_correction: RETURN NULL; -- UNSAFE: the correction is not compared with its journals`
+
+Probe `tests/postgres/fee-corrections.test.ts` › the tables refuse a fee that does not match its journals: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /does not start from the fee that was in force/, but the command succeeded: {"command":"INSERT","rowCount":1,"rows":[]}
+```
+
+## U342 — A disputed part that is taken back leaves the deficit
+
+Mirrors the foundation's control: Financial specification: "Protected available accounts stay nonnegative. A factual external deficit is not erased by rejecting a journal; it is represented in the exception model.".
+
+Edits:
+
+- `vr_api.approve_fee_correction: v_covers := 0; -- UNSAFE: the deficit is not covered`
+
+Probe `tests/postgres/fee-corrections.test.ts` › a fee is corrected within its cap also when the released cap was spent: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'C',
+      'X900',
+      '25'
+...
+      'D',
++     'P100',
+-     'X901',
+      '25'
+```
+
+## U343 — Every tenant reads the corrections of fees of every other
+
+Edits:
+
+- `policy tenant_scope on vr.fee_correction: USING (true)`
+
+Probe `tests/postgres/fee-corrections.test.ts` › the fee of a payment recorded too high is corrected by two people: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+1 !== 0
+```
+
+## U344 — The correction of a fee proposed under an older authority epoch is approved
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_fee_correction: -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/recovery.test.ts` › a stop recorded after the backup is lost with the primary: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2/, but the command succeeded: {"amount":"40","order_id":"<uuid>","movement_ref":"fee-<id>","collection_id":null,"corrected_amount":"30","exception_amount":"0","release_journal_id":"<uuid>","fee_reversal_journal_id":"<uuid>","corrected_fee_journal_id":"<uuid>","exception_reversal_journal_id":null,"corr
+```
+
+## U345 — The approval of the correction of a fee reads the authority epoch without holding it
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_fee_correction: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/epochs.test.ts` › an approval and an advance at the same time cannot miss each other: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U346 — The digest of the correction of a fee leaves out its epoch
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.fee_correction_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"amount":"40","order_id":"<uuid>","movement_ref":"fee-<id>","collection_id":null,"corrected_amount":"30","exception_amount":"0","release_journal_id":"<uuid>","fee_reversal_journal_id":"<uuid>","corrected_fee_journal_id":"<uuid>","exception_reversal_journal_id":null,"corr
 ```

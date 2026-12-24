@@ -18,7 +18,7 @@ import pg from 'pg';
 import { createKernelDatabase, databaseAccessSql, purposeGroup, type Purpose } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate } from '../../db/migrate.ts';
 import { scramVerifier } from '../../db/scram.ts';
-import { Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
+import { type Command, Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -884,6 +884,48 @@ export async function fee(w: MerchantWorld, providerExecutionId: string, amount:
   });
   return w.recon.call('recognize_fee', [obs]);
 }
+
+/** A fee as the kernel recorded it: its line, what a statement about it must repeat, and what the recognition answered. */
+export interface RecordedFee {
+  movementRef: string; observation: string; orderId: string | null; result: Record<string, unknown>;
+  about: Pick<ObservationInput, 'assertion' | 'providerExecutionId' | 'relatedMovementRef'>;
+}
+async function recordFee(w: MerchantWorld, command: Command, about: RecordedFee['about'], amount: string, orderId: string | null):
+  Promise<RecordedFee> {
+  const movementRef = `fee-${uid()}`;
+  const observation = await observe(w, { ...about, amount, movementRef });
+  return { movementRef, observation, orderId, about, result: await w.recon.call(command, [observation]) };
+}
+/** An executed payout and the fee that the processor took for it (0041). */
+export async function payoutFee(w: MerchantWorld, p: { amount: string; feeCap: string; fee: string }): Promise<RecordedFee> {
+  const a = await payout(w, p);
+  await dispatch(w, a.instruction_id);
+  await executed(w, a.provider_execution_id, p.amount);
+  return recordFee(w, 'recognize_fee', { assertion: 'FEE', providerExecutionId: a.provider_execution_id }, p.fee, a.order_id);
+}
+export const collectionFee = (w: MerchantWorld, c: Pick<Collected, 'movementRef'>, amount: string): Promise<RecordedFee> =>
+  recordFee(w, 'recognize_collection_fee', { assertion: 'COLLECTION_FEE', relatedMovementRef: c.movementRef }, amount, null);
+/** A line of the processor's statement about a recorded fee (0041). */
+export const feeStatement = (w: MerchantWorld, f: RecordedFee, amount: string, o: Partial<ObservationInput> = {}): Promise<string> =>
+  observe(w, { source: 'STATEMENT', ...f.about, amount, movementRef: f.movementRef, ...o });
+export type FeeProposal = Correction & {
+  movement_ref: string; order_id: string | null; collection_id: string | null; exception_amount: string;
+};
+export interface CorrectedFee {
+  movement_ref: string; order_id: string | null; collection_id: string | null;
+  amount: string; corrected_amount: string; exception_amount: string;
+  corrected_fee_journal_id: string | null; fee_reversal_journal_id: string | null; release_journal_id: string | null;
+  corrected_exception_journal_id: string | null; exception_reversal_journal_id: string | null;
+}
+/** The correction of the fresh fee of a payout, recorded as 40 and shown by the processor's statement as 30 (0041). */
+export async function proposeFeeCorrection(w: MerchantWorld, k: Kernel): Promise<FeeProposal & { order_id: string }> {
+  await prefund(w, '150');
+  const f = await payoutFee(w, { amount: '100', feeCap: '50', fee: '40' });
+  return k.call<FeeProposal & { order_id: string }>('propose_fee_correction',
+    [await feeStatement(w, f, '30'), 'the statement shows another fee', 600]);
+}
+export const feeConsumed = (orderId: string, db: pg.Pool = admin): Promise<string> =>
+  scalar<string>('SELECT fee_consumed::text FROM vr.reservation WHERE order_id = $1', [orderId], db);
 
 // ---------------------------------------------------------------------------------------------
 // Assertions and global reads (superuser, read-only)

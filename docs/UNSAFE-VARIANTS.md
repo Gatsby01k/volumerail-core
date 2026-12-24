@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 253 killed, 39 held, 292 in total.**
+**Result: every variant behaved as expected — 261 killed, 39 held, 300 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -50,7 +50,7 @@ These variants show that these particular defects are detected. They do not show
 | U33 | A resume is approved after the tenant's exposure changed | A resume covers the exposure it was proposed for | KILLED | **KILLED** |
 | U34 | An approval trusts the stored digest of an edited resume proposal | A resume covers exactly what its proposal described | KILLED | **KILLED** |
 | U35 | The proposer approves their own unfreeze | A frozen perimeter opens only on a second person's approval | HELD | **HELD** |
-| U36 | Two people unfreeze a perimeter with a deficit | A deficit keeps the perimeter frozen until a loss allocation | KILLED | **KILLED** |
+| U36 | Two people unfreeze a perimeter with a deficit | A deficit keeps the perimeter frozen until its money comes back or a loss allocation | KILLED | **KILLED** |
 | U37 | Two people unfreeze a perimeter with a gap that a recovery found | A recovery gap keeps the perimeter frozen until an approved reconstruction | KILLED | **KILLED** |
 | U38 | An unfreeze is approved after the perimeter's exposure changed | An unfreeze covers the exposure it was proposed for | KILLED | **KILLED** |
 | U39 | A perimeter is unfrozen while the receipt inventory is open | No perimeter is unfrozen before the inventory is complete | KILLED | **KILLED** |
@@ -294,7 +294,7 @@ These variants show that these particular defects are detected. They do not show
 | U277 | The maker approves their own payment reversal, and the table records it | A payment reversal needs a second person, not a second login | KILLED | **KILLED** |
 | U278 | Any message of the provider confirms that a payment came back | Only a line of the processor's own statement shows that the money is there; a callback or a status is a report | KILLED | **KILLED** |
 | U279 | The return of a payment proven not executed is taken | The money of a payment that was not executed is available again already; a return of it would count it twice | KILLED | **KILLED** |
-| U280 | The return of a disputed debit is taken as the return of the payment | A disputed debit never lowered the merchant's claim, so its return does not raise it | KILLED | **KILLED** |
+| U280 | The return of a debit that the ledger does not hold is taken as the return of the payment | A return names the debit that comes back: another debit of the same execution is recognised before its return | KILLED | **KILLED** |
 | U281 | More comes back than the payment took | The returns of a payment are together at most its amount | KILLED | **KILLED** |
 | U282 | Only posted returns count towards what a payment can return | Open cases count too, so two of them are not both decided past the payment | KILLED | **KILLED** |
 | U283 | A credit reported as a return is recognised as new money before its case is decided | While a case is open, its credit line is not recognised as anything else | KILLED | **KILLED** |
@@ -307,6 +307,14 @@ These variants show that these particular defects are detected. They do not show
 | U290 | A payment reversal proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
 | U291 | The approval of a payment reversal reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
 | U292 | The digest of a payment reversal leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
+| U293 | The return of a disputed debit is posted as the return of a payment | A disputed debit never lowered the merchant's claim, so its return does not raise it | KILLED | **KILLED** |
+| U294 | The money of a returned debit is accessible while the perimeter has a deficit | What comes back covers the deficit first: no money is spendable while the backing is short | KILLED | **KILLED** |
+| U295 | The returns of every debit of an execution count against each of them | Each debit can come back whole: the return of one does not use up what another took | KILLED | **KILLED** |
+| U296 | A posted return answers for a prefund of the same line | The credit line of a posted return is not recognised again as new money, also when no payment tells it apart | KILLED | **KILLED** |
+| U297 | A return may name a disputed debit of any execution | The evidence names the execution and its debit, and the ledger holds that debit for that execution | KILLED | **KILLED** |
+| U298 | The return of a debit without a payment does not hold its perimeter | Two returns at the same time read the deficit one after the other, so both of them can be recorded | KILLED | **KILLED** |
+| U299 | Nothing compares the returns of a disputed debit with the debit | Whoever writes them, the returns of a disputed debit are at most that debit, and each posted one is counted as an external movement | KILLED | **KILLED** |
+| U300 | The return of a disputed debit is told as the return of its payment | Who reads the events of a payment does not take the return of another debit for the return of the payment | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -5002,7 +5010,7 @@ Edits:
 Probe `tests/postgres/payment-reversals.test.ts` › the approval takes another person, the exact digest: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"state":"POSTED","amount":"1000","order_id":"<uuid>","journal_id":"<uuid>","reversal_id":"<uuid>","returned_amount":"1000"}
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"state":"POSTED","amount":"1000","order_id":"<uuid>","journal_id":"<uuid>","debit_class":"EXECUTION","reversal_id":"<uuid>","returned_amount":"1000"}
 ```
 
 ## U278 — Any message of the provider confirms that a payment came back
@@ -5041,10 +5049,10 @@ Edits:
 Probe `tests/postgres/payment-reversals.test.ts` › only what an execution took is returned: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /count that money twice/, but the command succeeded: {"state":"VALIDATING","amount":"400","order_id":"<uuid>","replayed":false,"reversal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /count that money twice/, but the command succeeded: {"state":"VALIDATING","amount":"400","order_id":"<uuid>","replayed":false,"debit_class":"EXECUTION","reversal_id":"<uuid>"}
 ```
 
-## U280 — The return of a disputed debit is taken as the return of the payment
+## U280 — The return of a debit that the ledger does not hold is taken as the return of the payment
 
 Mirrors the foundation's control: Financial specification: "first debit discharges the intended entitlement; additional debit is an exception/recovery claim under contract".
 
@@ -5055,7 +5063,7 @@ Edits:
 Probe `tests/postgres/payment-reversals.test.ts` › only what an execution took is returned: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /the return of any other debit needs a command of its own/, but the command succeeded: {"state":"VALIDATING","amount":"1000","order_id":"<uuid>","replayed":false,"reversal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /was executed by the debit exec-\w+, and the ledger holds no disputed debit of it under that reference/, but the command succeeded: {"state":"VALIDATING","amount":"1000","order_id":"<uuid>","replayed":false,"debit_class":"EXECUTION","reversal_id":"<uuid>"}
 ```
 
 ## U281 — More comes back than the payment took
@@ -5064,18 +5072,18 @@ Mirrors the foundation's control: Durable contracts: "Financial changes are type
 
 Edits:
 
-- `vr_api.report_payment_reversal: IF false THEN -- UNSAFE: the return is not compared with the payment`
+- `vr_api.report_payment_reversal: IF false THEN -- UNSAFE: the return is not compared with the debit`
 
 Probe `tests/postgres/payment-reversals.test.ts` › a report opens the case, the statement confirms it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /would exceed what it took \(1000 of 1000/, but the command succeeded: {"state":"REPORTED","amount":"1","order_id":"<uuid>","replayed":false,"reversal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /would exceed what it took \(1000 of 1000/, but the command succeeded: {"state":"REPORTED","amount":"1","order_id":"<uuid>","replayed":false,"debit_class":"EXECUTION","reversal_id":"<uuid>"}
 ```
 
 Probe `tests/postgres/payment-reversals.test.ts` › only what an execution took is returned: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /would exceed what it took \(0 of 1000/, but the command succeeded: {"state":"REPORTED","amount":"1001","order_id":"<uuid>","replayed":false,"reversal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /would exceed what it took \(0 of 1000/, but the command succeeded: {"state":"REPORTED","amount":"1001","order_id":"<uuid>","replayed":false,"debit_class":"EXECUTION","reversal_id":"<uuid>"}
 ```
 
 ## U282 — Only posted returns count towards what a payment can return
@@ -5084,12 +5092,12 @@ Mirrors the foundation's control: Durable contracts: "Financial changes are type
 
 Edits:
 
-- `vr_api.report_payment_reversal: WHERE x.order_id = v_order.order_id AND x.state = 'POSTED'; -- UNSAFE: open cases are not counted`
+- `vr_api.report_payment_reversal: WHERE x.debit_journal_id = e.journal_id AND x.state = 'POSTED'; -- UNSAFE: open cases are not counted`
 
 Probe `tests/postgres/payment-reversals.test.ts` › only what an execution took is returned: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /600 of 1000 is already reported/, but the command succeeded: {"state":"VALIDATING","amount":"401","order_id":"<uuid>","replayed":false,"reversal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /600 of 1000 is already reported/, but the command succeeded: {"state":"VALIDATING","amount":"401","order_id":"<uuid>","replayed":false,"debit_class":"EXECUTION","reversal_id":"<uuid>"}
 ```
 
 ## U283 — A credit reported as a return is recognised as new money before its case is decided
@@ -5112,12 +5120,18 @@ Mirrors the foundation's control: Financial specification: "recorded once per **
 
 Edits:
 
-- `vr_api.report_payment_reversal: -- UNSAFE: the line is not looked up among the external movements`
+- `vr_api.report_payment_reversal: IF false AND EXISTS (SELECT 1 FROM vr.external_movement m -- UNSAFE: a recognised line may be a return`
 
 Probe `tests/postgres/payment-reversals.test.ts` › one credit line is counted once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different/, but the command succeeded: {"state":"VALIDATING","amount":"1000","order_id":"<uuid>","replayed":false,"reversal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different/, but the command succeeded: {"state":"VALIDATING","amount":"1000","order_id":"<uuid>","replayed":false,"debit_class":"EXECUTION","reversal_id":"<uuid>"}
+```
+
+Probe `tests/postgres/disputed-returns.test.ts` › one credit line is counted once, also when the debit names no execution: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different/, but the command succeeded: {"state":"VALIDATING","amount":"500","order_id":null,"replayed":false,"debit_class":"EXCEPTION","reversal_id":"<uuid>"}
 ```
 
 ## U285 — The digest of a payment reversal leaves out its case
@@ -5131,7 +5145,7 @@ Edits:
 Probe `tests/postgres/payment-reversals.test.ts` › the approval takes another person, the exact digest: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match/, but the command succeeded: {"state":"POSTED","amount":"1000","order_id":"<uuid>","journal_id":"<uuid>","reversal_id":"<uuid>","returned_amount":"1000"}
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match/, but the command succeeded: {"state":"POSTED","amount":"1000","order_id":"<uuid>","journal_id":"<uuid>","debit_class":"EXECUTION","reversal_id":"<uuid>","returned_amount":"1000"}
 ```
 
 ## U286 — A returned refund frees its refund budget by itself
@@ -5156,7 +5170,7 @@ Mirrors the foundation's control: Financial specification: "recorded once per **
 
 Edits:
 
-- `vr_api.approve_payment_reversal: 'EXECUTION_REVERSAL', r.statement_observation_id, v_journal WHERE false; -- UNSAFE: no movement`
+- `vr_api.approve_payment_reversal: r.debit_class || '_REVERSAL', r.statement_observation_id, v_journal WHERE false; -- UNSAFE: no movement`
 - `vr.assert_order_returns: RETURN NULL; -- UNSAFE: the returns are not compared with their cases and movements`
 
 Probe `tests/postgres/payment-reversals.test.ts` › one credit line is counted once: **failed**
@@ -5215,7 +5229,7 @@ Edits:
 Probe `tests/postgres/recovery.test.ts` › a stop recorded after the backup is lost with the primary: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2/, but the command succeeded: {"state":"POSTED","amount":"700","order_id":"<uuid>","journal_id":"<uuid>","reversal_id":"<uuid>","returned_amount":"700"}
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2/, but the command succeeded: {"state":"POSTED","amount":"700","order_id":"<uuid>","journal_id":"<uuid>","debit_class":"EXECUTION","reversal_id":"<uuid>","returned_amount":"700"}
 ```
 
 ## U291 — The approval of a payment reversal reads the authority epoch without holding it
@@ -5243,5 +5257,167 @@ Edits:
 Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"state":"POSTED","amount":"700","order_id":"<uuid>","journal_id":"<uuid>","reversal_id":"<uuid>","returned_amount":"700"}
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"state":"POSTED","amount":"700","order_id":"<uuid>","journal_id":"<uuid>","debit_class":"EXECUTION","reversal_id":"<uuid>","returned_amount":"700"}
+```
+
+## U293 — The return of a disputed debit is posted as the return of a payment
+
+Mirrors the foundation's control: Financial specification: "first debit discharges the intended entitlement; additional debit is an exception/recovery claim under contract".
+
+Edits:
+
+- `vr_api.approve_payment_reversal: edited`
+- `vr_api.approve_payment_reversal: ARRAY['M200'] || CASE -- UNSAFE: the claim is raised, and the debit stays disputed`
+
+Probe `tests/postgres/disputed-returns.test.ts` › each debit of an execution that was recorded as an exception: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'C',
++     'M200',
+-     'X900',
+      '1200'
+    ],
+    [
+      'D',
+      'P100',
+```
+
+## U294 — The money of a returned debit is accessible while the perimeter has a deficit
+
+Mirrors the foundation's control: Financial specification, X901: "External debit exceeding accessible backing, represented outside protected cash".
+
+Edits:
+
+- `vr_api.approve_payment_reversal: v_covers := 0; -- UNSAFE: the deficit is left as it is`
+
+Probe `tests/postgres/disputed-returns.test.ts` › it covers the deficit first, then the money is accessible again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'POSTED',
+    'EXCEPTION',
++   '0',
++   '500',
+-   '300',
+-   '200',
+    undefined
+  ]
+```
+
+## U295 — The returns of every debit of an execution count against each of them
+
+Mirrors the foundation's control: Durable contracts: "Financial changes are typed commands, not a generic balance editor".
+
+Edits:
+
+- `vr_api.report_payment_reversal: WHERE x.instruction_id = v_instruction AND x.state <> 'REJECTED_EVIDENCE'; -- UNSAFE: all debits together`
+
+Probe `tests/postgres/disputed-returns.test.ts` › a return names a disputed debit of its own execution: **failed**
+
+```text
+Error [KernelError]: report_payment_reversal: VR412 the returns of this disputed debit would exceed what it took (600 of 1000 is already reported as returned)
+```
+
+## U296 — A posted return answers for a prefund of the same line
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.movement_replay: THEN -- UNSAFE: a return with the facts of a prefund replays as one`
+
+Probe `tests/postgres/disputed-returns.test.ts` › one credit line is counted once, also when the debit names no execution: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different/, but the command succeeded: {"replayed":true,"journal_id":"<uuid>"}
+```
+
+## U297 — A return may name a disputed debit of any execution
+
+Mirrors the foundation's control: Durable contracts: "Financial changes are typed commands, not a generic balance editor".
+
+Edits:
+
+- `vr_api.report_payment_reversal: AND m.classification = 'EXCEPTION'; -- UNSAFE: the execution of the debit is not compared`
+
+Probe `tests/postgres/disputed-returns.test.ts` › a return names a disputed debit of its own execution: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /holds no disputed debit of it under that reference/, but the command succeeded: {"state":"REPORTED","amount":"1000","order_id":"<uuid>","replayed":false,"debit_class":"EXCEPTION","reversal_id":"<uuid>"}
+```
+
+## U298 — The return of a debit without a payment does not hold its perimeter
+
+Mirrors the foundation's control: Durable contracts: "Financial changes are typed commands, not a generic balance editor".
+
+Edits:
+
+- `vr.lock_reversal: NULL; -- UNSAFE: the perimeter is not held`
+
+Probe `tests/postgres/disputed-returns.test.ts` › two returns at the same time share one deficit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [],
++   [
++     KernelError: approve_payment_reversal: VR402 insufficient balance in X901 for this X02 journal
++         at Kernel.once (file://[repo]/modules/finance/kernel.ts:161:37)
++         at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
++         at async Kernel.call (file://[repo]/modules/finance/kernel.ts:118:16)
++         ... 5 lines matching cause stack trace ...
++         at async Suite.run (node:internal/test_runner/test:1905:7)
++         at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
++       [cause]: error: insufficient balance in X901 for this X02 journal
+```
+
+## U299 — Nothing compares the returns of a disputed debit with the debit
+
+Mirrors the foundation's control: Durable contracts: "Financial changes are typed commands, not a generic balance editor".
+
+Edits:
+
+- `vr.assert_debit_returns: RETURN NULL; -- UNSAFE: the returns are not compared with the debit`
+
+Probe `tests/postgres/disputed-returns.test.ts` › the tables refuse a case that does not match its debit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /returns of the disputed debit in journal .* do not match it/, but the command succeeded: {"command":"INSERT","rowCount":1,"rows":[]}
+```
+
+## U300 — The return of a disputed debit is told as the return of its payment
+
+Mirrors the foundation's control: Flows, Disputed payment: "Final settlement history stays final; later incident recorded as a new financial event".
+
+Edits:
+
+- `vr.emit_reversal: IF r.order_id IS NOT NULL THEN -- UNSAFE: every return with a payment is an event of the payment`
+
+Probe `tests/postgres/disputed-returns.test.ts` › it covers the deficit first, then the money is accessible again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'exception.external_debit',
++   'order.reversal_reported',
++   'order.reversal_posted',
++   'order.reversal_reported',
++   'order.reversal_posted'
+-   'exception.return_reported',
+-   'exception.return_posted',
+-   'exception.return_reported',
+-   'exception.return_posted'
+  ]
 ```

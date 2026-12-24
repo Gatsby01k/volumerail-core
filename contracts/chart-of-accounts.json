@@ -1,6 +1,6 @@
 {
   "$comment": "P0 chart of accounts. Chart code classifies an account; account identity is a UUID. Disabled codes never get accounts. SERVICING books are a memorandum of a merchant's claim at a named processor, not VolumeRail cash. Source: Master Foundation v1.2.0, financial specification §4.",
-  "version": "p0-2026-12-24",
+  "version": "p0-2026-12-24.2",
   "accounts": {
     "C100": { "book_class": "CORPORATE", "role": "CORPORATE_CASH", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },
     "C110": { "book_class": "CORPORATE", "role": "RECEIVABLE", "normal_side": "D", "floor": "NONNEGATIVE", "enabled": true },

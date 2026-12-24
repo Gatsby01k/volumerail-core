@@ -97,8 +97,8 @@ describe('the external reversal of an executed payment', () => {
     await assertBookIntegrity(w.book);
   });
 
-  test('only what an execution took is returned: not a payment without one, not a disputed debit, not more than it took',
-  async () => {
+  test('only what an execution took is returned: not a payment without one, not a debit that the ledger does not hold, not '
+     + 'more than it took', async () => {
     const { w, f } = await world();
     // Proven not executed: its money is available again, and a return would count it twice.
     const failed = { ...await payout(w, { amount: '400' }), amount: '400', debit: `exec-${uid()}` };
@@ -118,11 +118,12 @@ describe('the external reversal of an executed payment', () => {
     assert.equal((await report()).replayed, true);
 
     const p = await executedPayout(w, '1000');
-    // A second debit of the same execution is disputed, and the merchant's claim was not lowered by it.
+    // A debit of the same execution that nobody recognised yet is not the one that executed it.
     const extra = `exec-${uid()}`;
-    assert.equal((await executed(w, p.provider_execution_id, '1000', { movementRef: extra })).outcome, 'EXTRA_DEBIT');
     await rejectsWith(reportReturn(w, { ...p, debit: extra }, { source: 'STATEMENT' }), 'VR412',
-      /the return of any other debit needs a command of its own/);
+      /was executed by the debit exec-\w+, and the ledger holds no disputed debit of it under that reference/);
+    // Recognised, it is disputed: the merchant's claim was not lowered by it, and its return is another one (0039).
+    assert.equal((await executed(w, p.provider_execution_id, '1000', { movementRef: extra })).outcome, 'EXTRA_DEBIT');
     await rejectsWith(reportReturn(w, p, { amount: '1001' }), 'VR412', /would exceed what it took \(0 of 1000/);
     // Open cases count too, so two lines cannot both be posted past the payment.
     const first = await reportReturn(w, p, { amount: '600' });
@@ -388,9 +389,9 @@ describe('the external reversal of an executed payment', () => {
     }
     // One line has one case that is open or posted, and evidence belongs to one case and stays.
     await rejectsWith(admin.query(
-      `INSERT INTO vr.payment_reversal (tenant_id, book_id, order_id, instruction_id, execution_journal_id, perimeter_id,
-                                        movement_ref, amount)
-       SELECT tenant_id, book_id, order_id, instruction_id, execution_journal_id, perimeter_id, movement_ref, amount
+      `INSERT INTO vr.payment_reversal (tenant_id, book_id, order_id, instruction_id, debit_journal_id, debit_class,
+                                        perimeter_id, movement_ref, amount)
+       SELECT tenant_id, book_id, order_id, instruction_id, debit_journal_id, debit_class, perimeter_id, movement_ref, amount
          FROM vr.payment_reversal WHERE reversal_id = $1`, [s.reversal_id]), '23505', /payment_reversal_line_once/);
     for (const sql of ['UPDATE vr.payment_reversal_evidence SET attached_at = now()',
                        'DELETE FROM vr.payment_reversal_evidence', 'TRUNCATE vr.payment_reversal_evidence',

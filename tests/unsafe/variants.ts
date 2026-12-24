@@ -92,6 +92,7 @@ const T = {
   batchReconstruction: 'tests/postgres/batch-reconstruction.test.ts',
   creditNotes: 'tests/postgres/credit-notes.test.ts',
   paymentReversals: 'tests/postgres/payment-reversals.test.ts',
+  disputedReturns: 'tests/postgres/disputed-returns.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -200,6 +201,14 @@ const RETURN_LINE = { file: T.paymentReversals, test: 'one credit line is counte
 const RETURN_APPROVAL = { file: T.paymentReversals, test: 'the approval takes another person, the exact digest' };
 const RETURNED_REFUND = { file: T.paymentReversals, test: 'a returned refund raises the claim and keeps its budget' };
 const RETURN_TABLES = { file: T.paymentReversals, test: 'the tables refuse a return without its case' };
+const DISPUTED = { file: T.disputedReturns, test: 'it covers the deficit first, then the money is accessible again' };
+const DISPUTED_KINDS = { file: T.disputedReturns, test: 'each debit of an execution that was recorded as an exception' };
+const DISPUTED_SCOPE = { file: T.disputedReturns, test: 'a return names a disputed debit of its own execution' };
+const DISPUTED_LINE = { file: T.disputedReturns, test: 'one credit line is counted once, also when the debit names no execution' };
+const DISPUTED_RACE = { file: T.disputedReturns, test: 'two returns at the same time share one deficit' };
+const DISPUTED_TABLES = { file: T.disputedReturns, test: 'the tables refuse a case that does not match its debit' };
+const RECOVERY_CLAIM = 'Financial specification: "first debit discharges the intended entitlement; additional debit is an '
+                     + 'exception/recovery claim under contract"';
 const REVERSAL_STATES = 'State machines, Reversal: "REPORTED → VALIDATING → POSTED or REJECTED_EVIDENCE"';
 const ONE_LINE = 'Financial specification: "recorded once per **distinct external financial line**"';
 const TYPED_COMMANDS = 'Durable contracts: "Financial changes are typed commands, not a generic balance editor"';
@@ -803,7 +812,7 @@ const LISTED: UnsafeVariant[] = [
   {
     id: 'U36',
     title: 'Two people unfreeze a perimeter with a deficit',
-    property: 'A deficit keeps the perimeter frozen until a loss allocation',
+    property: 'A deficit keeps the perimeter frozen until its money comes back or a loss allocation',
     edits: [{
       kind: 'function', fn: UNFREEZABLE,
       find: '  IF v_deficit > 0 THEN',
@@ -3751,21 +3760,22 @@ const LISTED: UnsafeVariant[] = [
       replace: "  ELSIF v_order.state NOT IN ('EXECUTED', 'NOT_EXECUTED') THEN",
     }, {
       kind: 'function', fn: REPORT_REVERSAL,
-      find: "  SELECT * INTO STRICT e FROM vr.external_movement\n"
-          + "   WHERE instruction_id = v_instruction AND classification = 'EXECUTION';",
-      replace: "  SELECT * INTO e FROM vr.external_movement\n"
-             + "   WHERE instruction_id = v_instruction AND classification = 'EXECUTION';\n"
-             + '  e.journal_id := coalesce(e.journal_id, v_ins.dispatch_journal_id);',
+      find: "    SELECT * INTO STRICT e FROM vr.external_movement\n"
+          + "     WHERE instruction_id = v_instruction AND classification = 'EXECUTION';",
+      replace: "    SELECT * INTO e FROM vr.external_movement\n"
+             + "     WHERE instruction_id = v_instruction AND classification = 'EXECUTION';\n"
+             + '    IF NOT FOUND THEN\n'
+             + "      e.journal_id := v_ins.dispatch_journal_id; e.classification := 'EXECUTION'; e.amount := v_order.amount;\n"
+             + '    END IF;',
     }],
     probes: [RETURN_SCOPE],
     expect: 'killed',
   },
   {
     id: 'U280',
-    title: 'The return of a disputed debit is taken as the return of the payment',
-    property: 'A disputed debit never lowered the merchant\'s claim, so its return does not raise it',
-    foundation: 'Financial specification: "first debit discharges the intended entitlement; additional debit is an '
-              + 'exception/recovery claim under contract"',
+    title: 'The return of a debit that the ledger does not hold is taken as the return of the payment',
+    property: 'A return names the debit that comes back: another debit of the same execution is recognised before its return',
+    foundation: RECOVERY_CLAIM,
     edits: [{
       kind: 'function', fn: REPORT_REVERSAL,
       find: '  IF o.related_movement_ref <> e.movement_ref THEN',
@@ -3781,8 +3791,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: TYPED_COMMANDS,
     edits: [{
       kind: 'function', fn: REPORT_REVERSAL,
-      find: '  IF v_reported + o.amount > v_order.amount THEN',
-      replace: '  IF false THEN -- UNSAFE: the return is not compared with the payment',
+      find: '  IF v_reported + o.amount > e.amount THEN',
+      replace: '  IF false THEN -- UNSAFE: the return is not compared with the debit',
     }],
     probes: [RETURNED, RETURN_SCOPE],
     expect: 'killed',
@@ -3794,8 +3804,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: TYPED_COMMANDS,
     edits: [{
       kind: 'function', fn: REPORT_REVERSAL,
-      find: "WHERE x.order_id = v_order.order_id AND x.state <> 'REJECTED_EVIDENCE';",
-      replace: "WHERE x.order_id = v_order.order_id AND x.state = 'POSTED'; -- UNSAFE: open cases are not counted",
+      find: "WHERE x.debit_journal_id = e.journal_id AND x.state <> 'REJECTED_EVIDENCE';",
+      replace: "WHERE x.debit_journal_id = e.journal_id AND x.state = 'POSTED'; -- UNSAFE: open cases are not counted",
     }],
     probes: [RETURN_SCOPE],
     expect: 'killed',
@@ -3820,10 +3830,10 @@ const LISTED: UnsafeVariant[] = [
     foundation: ONE_LINE,
     edits: [{
       kind: 'function', fn: REPORT_REVERSAL,
-      find: "    PERFORM vr.movement_replay(c.tenant_id, o.perimeter_id, o.movement_ref, 'CREDIT', o.amount, v_instruction);",
-      replace: '    -- UNSAFE: the line is not looked up among the external movements',
+      find: '    IF EXISTS (SELECT 1 FROM vr.external_movement m',
+      replace: '    IF false AND EXISTS (SELECT 1 FROM vr.external_movement m -- UNSAFE: a recognised line may be a return',
     }],
-    probes: [RETURN_LINE],
+    probes: [RETURN_LINE, DISPUTED_LINE],
     expect: 'killed',
   },
   {
@@ -3862,9 +3872,9 @@ const LISTED: UnsafeVariant[] = [
     edits: [{
       kind: 'function', fn: APPROVE_REVERSAL,
       find: "  VALUES (r.perimeter_id, r.movement_ref, c.tenant_id, 'CREDIT', r.amount, p.asset_id, r.instruction_id,\n"
-          + "          'EXECUTION_REVERSAL', r.statement_observation_id, v_journal);",
+          + "          r.debit_class || '_REVERSAL', r.statement_observation_id, v_journal);",
       replace: "  SELECT r.perimeter_id, r.movement_ref, c.tenant_id, 'CREDIT', r.amount, p.asset_id, r.instruction_id,\n"
-             + "         'EXECUTION_REVERSAL', r.statement_observation_id, v_journal WHERE false; -- UNSAFE: no movement",
+             + "         r.debit_class || '_REVERSAL', r.statement_observation_id, v_journal WHERE false; -- UNSAFE: no movement",
     }, {
       kind: 'function', fn: 'vr.assert_order_returns()',
       find: '  SELECT o.returned_amount INTO v_shown FROM vr.payment_order o WHERE o.order_id = NEW.order_id;',
@@ -3892,6 +3902,120 @@ const LISTED: UnsafeVariant[] = [
     property: 'Each tenant sees only the returns of its own payments',
     edits: [{ kind: 'policy', table: 'vr.payment_reversal', policy: 'tenant_scope', using: 'true' }],
     probes: [RETURN_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U293',
+    title: 'The return of a disputed debit is posted as the return of a payment',
+    property: 'A disputed debit never lowered the merchant\'s claim, so its return does not raise it',
+    foundation: RECOVERY_CLAIM,
+    edits: [{
+      kind: 'function', fn: APPROVE_REVERSAL,
+      find: "    v_covers := least(r.amount, v_deficit);\n"
+          + "    v_journal := vr.post_journal(c.tenant_id, r.book_id, 'X02', 'disputed-return:' || r.reversal_id,",
+      replace: "    v_covers := 0;\n"
+             + "    v_journal := vr.post_journal(c.tenant_id, r.book_id, 'R07', 'disputed-return:' || r.reversal_id,",
+    }, {
+      kind: 'function', fn: APPROVE_REVERSAL,
+      find: "      ARRAY['X900'] || CASE",
+      replace: "      ARRAY['M200'] || CASE -- UNSAFE: the claim is raised, and the debit stays disputed\n                    ",
+    }],
+    probes: [DISPUTED_KINDS],
+    expect: 'killed',
+  },
+  {
+    id: 'U294',
+    title: 'The money of a returned debit is accessible while the perimeter has a deficit',
+    property: 'What comes back covers the deficit first: no money is spendable while the backing is short',
+    foundation: 'Financial specification, X901: "External debit exceeding accessible backing, represented outside protected '
+              + 'cash"',
+    edits: [{
+      kind: 'function', fn: APPROVE_REVERSAL,
+      find: '    v_covers := least(r.amount, v_deficit);',
+      replace: '    v_covers := 0; -- UNSAFE: the deficit is left as it is',
+    }],
+    probes: [DISPUTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U295',
+    title: 'The returns of every debit of an execution count against each of them',
+    property: 'Each debit can come back whole: the return of one does not use up what another took',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: "WHERE x.debit_journal_id = e.journal_id AND x.state <> 'REJECTED_EVIDENCE';",
+      replace: "WHERE x.instruction_id = v_instruction AND x.state <> 'REJECTED_EVIDENCE'; -- UNSAFE: all debits together",
+    }],
+    probes: [DISPUTED_SCOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U296',
+    title: 'A posted return answers for a prefund of the same line',
+    property: 'The credit line of a posted return is not recognised again as new money, also when no payment tells it apart',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: MOVEMENT_REPLAY,
+      find: "     OR m.classification IN ('EXECUTION_REVERSAL', 'EXCEPTION_REVERSAL') THEN",
+      replace: '     THEN -- UNSAFE: a return with the facts of a prefund replays as one',
+    }],
+    probes: [DISPUTED_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U297',
+    title: 'A return may name a disputed debit of any execution',
+    property: 'The evidence names the execution and its debit, and the ledger holds that debit for that execution',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: "     AND m.classification = 'EXCEPTION' AND d.provider_execution_id = o.provider_execution_id;",
+      replace: "     AND m.classification = 'EXCEPTION'; -- UNSAFE: the execution of the debit is not compared",
+    }],
+    probes: [DISPUTED_SCOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U298',
+    title: 'The return of a debit without a payment does not hold its perimeter',
+    property: 'Two returns at the same time read the deficit one after the other, so both of them can be recorded',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr.lock_reversal(uuid,uuid)',
+      find: '    PERFORM 1 FROM vr.book WHERE book_id = r.book_id FOR UPDATE;',
+      replace: '    NULL; -- UNSAFE: the perimeter is not held',
+    }],
+    probes: [DISPUTED_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U299',
+    title: 'Nothing compares the returns of a disputed debit with the debit',
+    property: 'Whoever writes them, the returns of a disputed debit are at most that debit, and each posted one is counted as '
+            + 'an external movement',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr.assert_debit_returns()',
+      find: '  SELECT m.amount INTO v_debit FROM vr.external_movement m',
+      replace: '  RETURN NULL; -- UNSAFE: the returns are not compared with the debit\n'
+             + '  SELECT m.amount INTO v_debit FROM vr.external_movement m',
+    }],
+    probes: [DISPUTED_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U300',
+    title: 'The return of a disputed debit is told as the return of its payment',
+    property: 'Who reads the events of a payment does not take the return of another debit for the return of the payment',
+    foundation: 'Flows, Disputed payment: "Final settlement history stays final; later incident recorded as a new financial '
+              + 'event"',
+    edits: [{
+      kind: 'function', fn: 'vr.emit_reversal(vr.payment_reversal,text,jsonb)',
+      find: "  IF r.debit_class = 'EXECUTION' THEN",
+      replace: '  IF r.order_id IS NOT NULL THEN -- UNSAFE: every return with a payment is an event of the payment',
+    }],
+    probes: [DISPUTED],
     expect: 'killed',
   },
 ];

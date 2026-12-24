@@ -91,6 +91,7 @@ const T = {
   orderReconstruction: 'tests/postgres/order-reconstruction.test.ts',
   batchReconstruction: 'tests/postgres/batch-reconstruction.test.ts',
   creditNotes: 'tests/postgres/credit-notes.test.ts',
+  paymentReversals: 'tests/postgres/payment-reversals.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -189,6 +190,18 @@ const CREDIT_SCOPE = { file: T.creditNotes, test: 'an unpaid or reversed invoice
 const CREDIT_APPROVAL = { file: T.creditNotes, test: 'the approval takes another person, the exact digest' };
 const CREDIT_TABLES = { file: T.creditNotes, test: 'the tables refuse totals without their credit notes' };
 const LINKED_CREDIT = 'J16: "Linked credit note; original journal retained"';
+const APPROVE_REVERSAL = 'vr_api.approve_payment_reversal(uuid,text)';
+const REPORT_REVERSAL = 'vr_api.report_payment_reversal(uuid)';
+const MOVEMENT_REPLAY = 'vr.movement_replay(uuid,uuid,text,text,numeric,uuid)';
+const REVERSAL_DIGEST = 'vr.payment_reversal_digest(vr.approval_proposal)';
+const RETURNED = { file: T.paymentReversals, test: 'a report opens the case, the statement confirms it' };
+const RETURN_SCOPE = { file: T.paymentReversals, test: 'only what an execution took is returned' };
+const RETURN_LINE = { file: T.paymentReversals, test: 'one credit line is counted once' };
+const RETURN_APPROVAL = { file: T.paymentReversals, test: 'the approval takes another person, the exact digest' };
+const RETURNED_REFUND = { file: T.paymentReversals, test: 'a returned refund raises the claim and keeps its budget' };
+const RETURN_TABLES = { file: T.paymentReversals, test: 'the tables refuse a return without its case' };
+const REVERSAL_STATES = 'State machines, Reversal: "REPORTED → VALIDATING → POSTED or REJECTED_EVIDENCE"';
+const ONE_LINE = 'Financial specification: "recorded once per **distinct external financial line**"';
 const TYPED_COMMANDS = 'Durable contracts: "Financial changes are typed commands, not a generic balance editor"';
 const EXPOSURE_NAMES = { file: T.resume, test: 'the exposure names the settlement destination, the payout limits and the approved batches' };
 const SHOWN = 'Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague \'approve '
@@ -3696,6 +3709,191 @@ const LISTED: UnsafeVariant[] = [
     probes: [CREDIT_SCOPE],
     expect: 'killed',
   },
+  {
+    id: 'U276',
+    title: 'The maker approves their own payment reversal',
+    property: 'A payment reversal needs a second person, not a second login',
+    foundation: 'Approval envelope: "Mandatory independent approval: financial corrections"',
+    edits: [{
+      kind: 'function', fn: APPROVE_REVERSAL,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker may approve their own reversal',
+    }],
+    probes: [RETURN_APPROVAL],
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
+  },
+  {
+    id: 'U278',
+    title: 'Any message of the provider confirms that a payment came back',
+    property: 'Only a line of the processor\'s own statement shows that the money is there; a callback or a status is a report',
+    foundation: REVERSAL_STATES,
+    edits: [{
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: "  IF r.state = 'REPORTED' AND o.source = 'STATEMENT' THEN",
+      replace: "  IF r.state = 'REPORTED' THEN -- UNSAFE: any source confirms the return",
+    }],
+    probes: [RETURNED],
+    expect: 'killed',
+  },
+  {
+    id: 'U279',
+    title: 'The return of a payment proven not executed is taken',
+    property: 'The money of a payment that was not executed is available again already; a return of it would count it twice',
+    foundation: 'State machines, Execution attempt: "only external evidence decides committed outcome"',
+    edits: [{
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: "  IF v_order.state = 'NOT_EXECUTED' THEN",
+      replace: '  IF false THEN -- UNSAFE: a payment that was not executed may come back',
+    }, {
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: "  ELSIF v_order.state <> 'EXECUTED' THEN",
+      replace: "  ELSIF v_order.state NOT IN ('EXECUTED', 'NOT_EXECUTED') THEN",
+    }, {
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: "  SELECT * INTO STRICT e FROM vr.external_movement\n"
+          + "   WHERE instruction_id = v_instruction AND classification = 'EXECUTION';",
+      replace: "  SELECT * INTO e FROM vr.external_movement\n"
+             + "   WHERE instruction_id = v_instruction AND classification = 'EXECUTION';\n"
+             + '  e.journal_id := coalesce(e.journal_id, v_ins.dispatch_journal_id);',
+    }],
+    probes: [RETURN_SCOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U280',
+    title: 'The return of a disputed debit is taken as the return of the payment',
+    property: 'A disputed debit never lowered the merchant\'s claim, so its return does not raise it',
+    foundation: 'Financial specification: "first debit discharges the intended entitlement; additional debit is an '
+              + 'exception/recovery claim under contract"',
+    edits: [{
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: '  IF o.related_movement_ref <> e.movement_ref THEN',
+      replace: '  IF false THEN -- UNSAFE: the return may name any debit',
+    }],
+    probes: [RETURN_SCOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U281',
+    title: 'More comes back than the payment took',
+    property: 'The returns of a payment are together at most its amount',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: '  IF v_reported + o.amount > v_order.amount THEN',
+      replace: '  IF false THEN -- UNSAFE: the return is not compared with the payment',
+    }],
+    probes: [RETURNED, RETURN_SCOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U282',
+    title: 'Only posted returns count towards what a payment can return',
+    property: 'Open cases count too, so two of them are not both decided past the payment',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: "WHERE x.order_id = v_order.order_id AND x.state <> 'REJECTED_EVIDENCE';",
+      replace: "WHERE x.order_id = v_order.order_id AND x.state = 'POSTED'; -- UNSAFE: open cases are not counted",
+    }],
+    probes: [RETURN_SCOPE],
+    expect: 'killed',
+  },
+  {
+    id: 'U283',
+    title: 'A credit reported as a return is recognised as new money before its case is decided',
+    property: 'While a case is open, its credit line is not recognised as anything else',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: MOVEMENT_REPLAY,
+      find: "    IF p_direction = 'CREDIT' THEN",
+      replace: '    IF false THEN -- UNSAFE: an open case does not hold its credit line',
+    }],
+    probes: [RETURN_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U284',
+    title: 'A credit already recognised as new money is reported as a return',
+    property: 'A line recognised as a prefund or a collection is not a return as well',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: REPORT_REVERSAL,
+      find: "    PERFORM vr.movement_replay(c.tenant_id, o.perimeter_id, o.movement_ref, 'CREDIT', o.amount, v_instruction);",
+      replace: '    -- UNSAFE: the line is not looked up among the external movements',
+    }],
+    probes: [RETURN_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U285',
+    title: 'The digest of a payment reversal leaves out its case',
+    property: 'The checker approves the return of one payment, not of another of the same amount',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: REVERSAL_DIGEST,
+      find: "    'reversal_id', p.reversal_id, 'target_journal_id', p.target_journal_id,",
+      replace: "    'target_journal_id', p.target_journal_id, -- UNSAFE: the digest leaves out the case\n   ",
+    }],
+    probes: [RETURN_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U286',
+    title: 'A returned refund frees its refund budget by itself',
+    property: 'The payer is not refunded again without a command that decides it',
+    foundation: 'Refund eligibility and budget: "An executed refund keeps the budget consumed"',
+    edits: [{
+      kind: 'function', fn: APPROVE_REVERSAL,
+      find: '  INSERT INTO vr.approval_consumption',
+      replace: '  UPDATE vr.collection SET refund_allocated = refund_allocated - r.amount -- UNSAFE: the budget is freed\n'
+             + '   WHERE collection_id = (SELECT x.refund_of_collection_id FROM vr.payment_order x WHERE x.order_id = r.order_id);\n'
+             + '  INSERT INTO vr.approval_consumption',
+    }],
+    probes: [RETURNED_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U287',
+    title: 'A posted return is not recorded as an external movement, and nothing compares it',
+    property: 'The credit line of a posted return is not recognised again as new money',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: APPROVE_REVERSAL,
+      find: "  VALUES (r.perimeter_id, r.movement_ref, c.tenant_id, 'CREDIT', r.amount, p.asset_id, r.instruction_id,\n"
+          + "          'EXECUTION_REVERSAL', r.statement_observation_id, v_journal);",
+      replace: "  SELECT r.perimeter_id, r.movement_ref, c.tenant_id, 'CREDIT', r.amount, p.asset_id, r.instruction_id,\n"
+             + "         'EXECUTION_REVERSAL', r.statement_observation_id, v_journal WHERE false; -- UNSAFE: no movement",
+    }, {
+      kind: 'function', fn: 'vr.assert_order_returns()',
+      find: '  SELECT o.returned_amount INTO v_shown FROM vr.payment_order o WHERE o.order_id = NEW.order_id;',
+      replace: '  RETURN NULL; -- UNSAFE: the returns are not compared with their cases and movements',
+    }],
+    probes: [RETURN_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U288',
+    title: 'The returned amount of a payment needs no posted case behind it',
+    property: 'Whoever writes it, what a payment shows as returned is the sum of its posted cases, each with its movement',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr.assert_order_returns()',
+      find: '  SELECT o.returned_amount INTO v_shown FROM vr.payment_order o WHERE o.order_id = NEW.order_id;',
+      replace: '  RETURN NULL; -- UNSAFE: the returns are not compared with their cases and movements',
+    }],
+    probes: [RETURN_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U289',
+    title: 'Every tenant reads the reversal cases of every other',
+    property: 'Each tenant sees only the returns of its own payments',
+    edits: [{ kind: 'policy', table: 'vr.payment_reversal', policy: 'tenant_scope', using: 'true' }],
+    probes: [RETURN_APPROVAL],
+    expect: 'killed',
+  },
 ];
 
 // Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).
@@ -3707,6 +3905,8 @@ const FENCED: ReadonlyArray<readonly [first: number, what: string, approve: stri
   [158, 'an invoice reversal', 'vr_api.approve_invoice_reversal(uuid,text)', 'vr.reversal_digest(vr.approval_proposal)'],
   // The credit note came with 0037.
   [263, 'a credit note', APPROVE_CREDIT_NOTE, 'vr.credit_note_digest(vr.approval_proposal)'],
+  // The payment reversal came with 0038.
+  [290, 'a payment reversal', APPROVE_REVERSAL, REVERSAL_DIGEST],
 ];
 
 function fenced(first: number, what: string, approve: string, digest: string): UnsafeVariant[] {
@@ -3763,7 +3963,7 @@ function fenced(first: number, what: string, approve: string, digest: string): U
 const LAYERED: ReadonlyArray<readonly [id: string, of: string]> = [
   ['U121', 'U09'], ['U122', 'U22'], ['U123', 'U25'], ['U124', 'U31'], ['U125', 'U35'], ['U126', 'U105'],
   ['U127', 'U113'], ['U128', 'U116'], ['U212', 'U211'], ['U241', 'U240'],
-  ['U267', 'U266'],
+  ['U267', 'U266'], ['U277', 'U276'],
 ];
 
 function layered(id: string, of: string): UnsafeVariant {

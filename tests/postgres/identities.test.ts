@@ -9,8 +9,8 @@ import type { Kernel } from '../../modules/finance/kernel.ts';
 import { deliverOnce } from '../../modules/notifications/worker.ts';
 import {
   admin, approveBatch, approveDestination, bound, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL,
-  merchantWorld, notificationChannel, payout, person, proposeBatch, rejectsWith, resume, scalar, settleBatch, uid,
-  type MerchantWorld,
+  merchantWorld, notificationChannel, payout, person, proposeBatch, rejectsWith, reportReturn, resume, scalar, settleBatch,
+  uid, type MerchantWorld, type Proposed,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -27,7 +27,7 @@ interface Readable { table: string; columns: string[] }
 interface Identity { table: string; column: string }
 
 const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'notification_channel',
-                  'observation', 'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
+                  'observation', 'payment_reversal', 'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
                   'settlement_batch', 'settlement_destination'];
 /** Service logins read delivery attempts too, which the merchant-facing group does not read at all. */
 const SERVICE_NARROWED = [...NARROWED, 'notification_attempt'].sort();
@@ -75,6 +75,7 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
 
 /** A merchant tenant after two people allowlist a destination and correct a prefund, a payout that a
  *  merchant's checker approved goes out through the gateway and one the checker rejected is released, two
+ *  people post the part of that payout that came back and one rejects the evidence of another part, two
  *  people approve a settlement batch that operations commits, a finance checker rejects another, a third
  *  finance person cancels one that two people approved, operations revokes the destination, the tenant is
  *  paused and resumed by two people, two people raise the book's payout limits, the notifications worker
@@ -94,7 +95,14 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
                                       [p.instruction_id]);
   await checker.call('approve_payout', [p.instruction_id, digest]);
   await dispatch(w, p.instruction_id);
-  await executed(w, p.provider_execution_id, '100');
+  const debit = `exec-${uid()}`;
+  await executed(w, p.provider_execution_id, '100', { movementRef: debit });
+  const paid = { provider_execution_id: p.provider_execution_id, debit };
+  const back = await reportReturn(w, { ...paid, amount: '60' }, { source: 'STATEMENT' });
+  const returned = await fin.makerA.call<Proposed>('propose_payment_reversal', [back.reversal_id, 'the bank returned a part', 600]);
+  await fin.checkerB.call('approve_payment_reversal', [returned.proposal_id, returned.payload_digest]);
+  const unproven = await reportReturn(w, { ...paid, amount: '40' });
+  await fin.checkerB.call('reject_reversal_evidence', [unproven.reversal_id, 'the statement shows no such credit']);
   const refused = await payout(w, { amount: '100' });
   const refusedDigest = await scalar<string>(
     'SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1', [refused.instruction_id]);

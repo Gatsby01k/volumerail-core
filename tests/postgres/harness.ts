@@ -812,6 +812,35 @@ export async function executed(w: MerchantWorld, providerExecutionId: string, am
   return w.recon.call('recognize_execution', [obs]);
 }
 
+/** A payout that was executed, and the debit line that executed it: a return names that line (0038). */
+export type ExecutedPayout = Accepted & { amount: string; debit: string };
+export async function executedPayout(w: MerchantWorld, amount: string): Promise<ExecutedPayout> {
+  const p = await payout(w, { amount });
+  await dispatch(w, p.instruction_id);
+  const debit = `exec-${uid()}`;
+  await executed(w, p.provider_execution_id, amount, { movementRef: debit });
+  return { ...p, amount, debit };
+}
+export interface ReversalCase { reversal_id: string; order_id: string; state: string; amount: string; replayed: boolean }
+/** Evidence that a payment came back, and its report. Without other words: a callback about the whole payment. */
+export async function reportReturn(w: MerchantWorld, p: Pick<ExecutedPayout, 'provider_execution_id' | 'amount' | 'debit'>,
+                                   o: Partial<ObservationInput> = {}): Promise<ReversalCase> {
+  const obs = await observe(w, {
+    assertion: 'EXECUTION_REVERSAL', amount: p.amount, providerExecutionId: p.provider_execution_id,
+    relatedMovementRef: p.debit, movementRef: `return-${uid()}`, ...o,
+  });
+  return w.recon.call<ReversalCase>('report_payment_reversal', [obs]);
+}
+export type ReversalProposal = Proposed & { reversal_id: string; order_id: string; amount: string };
+/** The return of a fresh executed payout of 700, shown by the processor's statement and proposed (0038). */
+export async function proposePaymentReversal(w: MerchantWorld, k: Kernel): Promise<ReversalProposal> {
+  await prefund(w, '700');
+  const r = await reportReturn(w, await executedPayout(w, '700'), { source: 'STATEMENT' });
+  return k.call<ReversalProposal>('propose_payment_reversal', [r.reversal_id, 'the bank returned the payment', 600]);
+}
+export const returnedAmount = (orderId: string, db: pg.Pool = admin): Promise<string> =>
+  scalar<string>('SELECT returned_amount::text FROM vr.payment_order WHERE order_id = $1', [orderId], db);
+
 export async function notExecuted(w: MerchantWorld, providerExecutionId: string): Promise<Record<string, unknown>> {
   const obs = await observe(w, { assertion: 'NO_EXECUTION', providerExecutionId, source: 'STATUS_QUERY' });
   return w.recon.call('recognize_no_execution', [obs]);

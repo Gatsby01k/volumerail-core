@@ -11,8 +11,8 @@ import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, approveBatch, approveResume, approveUnfreeze, assertBookIntegrity, bound, creditedTotal, executed, financeFor,
   invoiceState, journals, limitsOf, limitsWorld, merchantWorld, nonZero, PAYOUT_LIMITS, person, platformWorld, prefund,
-  proposeBatch, proposeCorrection, proposeCreditNote, proposeDestination, proposeLimits, proposeResume, proposeReversal,
-  proposeUnfreeze, rejectsWith, row, scalar, settle, settlementDestination, settlementFinance, sha, sleep, uid, uuid,
+  proposeBatch, proposeCorrection, proposeCreditNote, proposeDestination, proposeLimits, proposePaymentReversal,
+  proposeResume, proposeReversal, proposeUnfreeze, rejectsWith, returnedAmount, row, scalar, settle, settlementDestination, settlementFinance, sha, sleep, uid, uuid,
   waitsForLock, type MerchantWorld, type Proposed,
 } from './harness.ts';
 
@@ -152,7 +152,8 @@ describe('withdrawal by the maker', () => {
   });
 
   test('a withdrawal gives no authority: an expired proposal, an unfreeze of a frozen book, a resume of a paused '
-     + 'tenant, an invoice reversal and a credit note are withdrawn and stay as they were; a decided proposal is not withdrawn',
+     + 'tenant, an invoice reversal, a credit note and a payment reversal are withdrawn and stay as they were; a decided '
+     + 'proposal is not withdrawn',
   async () => {
     const w = await merchantWorld();
     const f = await financeFor(w.tenant);
@@ -207,16 +208,26 @@ describe('withdrawal by the maker', () => {
       'VR409', /this approval was already consumed/);
     assert.equal(await creditedTotal(credit.invoice_id), '0');
     assert.deepEqual(await journals(pw.book, 'R11'), []);
+    // A payment reversal too: nothing is posted, and its case stays open for another proposal.
+    const m = await merchantWorld();
+    const mf = await financeFor(m.tenant);
+    const back = await proposePaymentReversal(m, mf.makerA);
+    await rejectsWith(withdraw(mf.checkerB, back), 'VR403', /only its maker withdraws a proposal/);
+    assert.equal((await withdraw(mf.makerA2, back)).decision, 'WITHDRAWN');
+    await rejectsWith(mf.checkerB.call('approve_payment_reversal', [back.proposal_id, back.payload_digest]),
+      'VR409', /this approval was already consumed/);
+    assert.equal(await returnedAmount(back.order_id), '0');
+    assert.deepEqual(await journals(m.book, 'R07'), []);
 
-    assert.deepEqual(await decisions([lapsed, unfreeze, resumal, reversal, credit]), [
+    assert.deepEqual(await decisions([lapsed, unfreeze, resumal, reversal, credit, back]), [
       withdrawal('SETTLEMENT_DESTINATION', f.makerA, f.personA), withdrawal('BOOK_UNFREEZE', w.ops, ops),
       withdrawal('TENANT_RESUME', w.ops, ops), withdrawal('INVOICE_REVERSAL', pw.makerA2, pw.personA),
-      withdrawal('CREDIT_NOTE', pw.makerA2, pw.personA),
+      withdrawal('CREDIT_NOTE', pw.makerA2, pw.personA), withdrawal('PAYMENT_REVERSAL', mf.makerA2, mf.personA),
     ]);
-    assert.deepEqual(await events([lapsed, unfreeze, resumal, reversal, credit]), [
+    assert.deepEqual(await events([lapsed, unfreeze, resumal, reversal, credit, back]), [
       announced(lapsed, 'SETTLEMENT_DESTINATION', w.book), announced(unfreeze, 'BOOK_UNFREEZE', w.book),
       announced(resumal, 'TENANT_RESUME', null), announced(reversal, 'INVOICE_REVERSAL', pw.book),
-      announced(credit, 'CREDIT_NOTE', pw.book),
+      announced(credit, 'CREDIT_NOTE', pw.book), announced(back, 'PAYMENT_REVERSAL', m.book),
     ]);
     await assertBookIntegrity(w.book);
     await assertBookIntegrity(pw.book);

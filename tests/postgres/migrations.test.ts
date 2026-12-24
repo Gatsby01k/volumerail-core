@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0035).
+// rows written before them (0030 to 0038).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -9,15 +9,15 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
-import { COMMANDS } from '../../modules/finance/kernel.ts';
+import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
   assertBookIntegrity, batchFacts, bound, commitBatch, conn, copyDatabase, creditedTotal, databaseAt, dispatch,
-  dispatchReceipt, dropDatabase, executed, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsWorld, merchantWorld,
-  nonZero, notificationChannel, orderFacts, orderStates, payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch,
-  proposeBatchReconstruction, proposeCorrection, proposeDestination, proposeLimits, proposeReconstruction,
-  proposeResume, proposeReversal, provisioner, rejectsWith, row, SERVICE_SCOPES, settlementReceipt, state, uid, uuid,
-  worldIn,
+  dispatchReceipt, dropDatabase, executed, executedPayout, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsWorld,
+  merchantWorld, nonZero, notExecuted, notificationChannel, orderFacts, orderStates, payout, PAYOUT_LIMITS, platformWorld,
+  prefund, proposeBatch, proposeBatchReconstruction, proposeCorrection, proposeCreditNote, proposeDestination,
+  proposeLimits, proposeReconstruction, proposeResume, proposeReversal, provisioner, rejectsWith, reportReturn,
+  returnedAmount, row, SERVICE_SCOPES, settlementReceipt, state, uid, uuid, worldIn, type Proposed,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -309,6 +309,47 @@ describe('migrations', () => {
     // 200 + 500 was paid; 100 of the first is owed back, and 400 of the second is repaid.
     assert.deepEqual(await nonZero(pw.book, db), { C100: 300n, C110: 500n, C220: 100n, C400: 700n });
     await assertBookIntegrity(pw.book, db);
+  });
+
+  test('0038 applies over payments in every state: each stays as it was with nothing returned, a proposal made before it '
+     + 'is approved, and the return of a payment executed before it is reported and posted', async () => {
+    const database = await databaseAt('vr_upgrade', '0037');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const f = await financeFor(w.tenant, database);
+    const pw = await platformWorld(database);
+    await prefund(w, '5000');
+    const paid = await executedPayout(w, '1000');
+    const next = () => payout(w, { amount: '100' });
+    const [held, cancelled, unsent, sent, unknown, failed] = [await next(), await next(), await next(), await next(),
+                                                              await next(), await next()];
+    await w.api.call('cancel_order', [cancelled.order_id]);
+    await dispatch(w, unsent.instruction_id, null);
+    for (const p of [sent, failed]) await dispatch(w, p.instruction_id);
+    await dispatch(w, unknown.instruction_id, 'UNKNOWN');
+    await notExecuted(w, failed.provider_execution_id);
+    const correction = await proposeCorrection(w, f.makerA);
+    const credit = await proposeCreditNote(pw);
+    const orders = [paid, held, cancelled, unsent, sent, unknown, failed].map((p) => p.order_id);
+    const states = async () => (await db.query<{ state: string }>(
+      'SELECT state FROM vr.payment_order WHERE order_id = ANY ($1) ORDER BY array_position($1, order_id)', [orders]))
+      .rows.map((r) => r.state);
+    const before = await states();
+    assert.deepEqual(before, ['EXECUTED', 'RESERVED', 'CANCELLED', 'DISPATCH_COMMITTED', 'PROCESSING', 'UNKNOWN', 'NOT_EXECUTED']);
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0038_payment_reversals');
+    assert.deepEqual(await states(), before);
+    assert.deepEqual(await Promise.all(orders.map((id) => returnedAmount(id, db))), orders.map(() => '0'));
+    const approve = (k: Kernel, command: Command, p: Proposed) => k.call(command, [p.proposal_id, p.payload_digest]);
+    await approve(f.checkerB, 'approve_prefund_correction', correction);
+    await approve(pw.checkerB, 'approve_credit_note', credit);
+    const whole = await nonZero(w.book, db);
+    const r = await reportReturn(w, paid, { source: 'STATEMENT' });
+    await approve(f.checkerB, 'approve_payment_reversal', await f.makerA.call<Proposed>('propose_payment_reversal',
+      [r.reversal_id, 'the bank returned the payment', 600]));
+    assert.equal(await returnedAmount(paid.order_id, db), '1000');
+    assert.deepEqual(await nonZero(w.book, db), { ...whole, P100: whole.P100! + 1000n, M200: whole.M200! + 1000n });
+    await assertBookIntegrity(w.book, db);
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

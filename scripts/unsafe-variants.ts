@@ -9,17 +9,26 @@
 //   4. drops the copy.
 // A variant is KILLED when a probe fails; the failure is retained as its counterexample. It is
 // HELD when every probe passes. Each variant states which it must be.
-// Before any variant, every probe runs against an unmodified copy and must pass. So a probe
-// failure is caused by the edit alone.
+// Before any variant, every probe runs against an unmodified copy of its own and must pass. So a
+// probe failure is caused by the edit alone.
+//
+// Several copies are tested at the same time: VR_UNSAFE_JOBS, or half of the processors, from two
+// to four. Copies share the server, but no data and no login. Results are reported in the order of
+// the list, however the runs finish.
 //
 //   node scripts/unsafe-variants.ts               against the server of `npm run db:up`
 //   node scripts/unsafe-variants.ts --write-doc   also rewrite docs/UNSAFE-VARIANTS.md
 //   npm run verify                                runs it after the acceptance tests
 //
+// Under verify the variants are copied from the database as it was migrated, before the acceptance
+// tests used it. So its counterexamples are those of `--write-doc` on a fresh server, and verify
+// says which of them differ from the committed document.
+//
 // The source database must have no other connections while it is copied.
 
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -54,6 +63,8 @@ export interface VariantResult {
 
 export interface UnsafeReport {
   passed: boolean;
+  /** how many copies were tested at the same time */
+  jobs: number;
   control: ProbeResult[];
   variants: VariantResult[];
 }
@@ -96,17 +107,57 @@ function failure(output: string, test: string): string {
   return normalise(lines.join('\n'));
 }
 
-function runProbe(stateFile: string, probe: Probe): ProbeResult {
-  const r = spawnSync(process.execPath, [
+/** How many copies are tested at the same time. */
+export function jobs(setting = process.env.VR_UNSAFE_JOBS, processors = availableParallelism()): number {
+  if (setting === undefined || setting === '') return Math.min(4, Math.max(2, Math.floor(processors / 2)));
+  if (!/^[1-9]\d?$/.test(setting)) throw new Error(`VR_UNSAFE_JOBS must be a whole number from 1 to 99, not ${JSON.stringify(setting)}`);
+  return Number(setting);
+}
+
+/**
+ * `work` on every item, at most `limit` at a time; the results are in the order of the items. After a
+ * failure no further item starts, and those under way finish first, so each drops its copy.
+ */
+export async function pooled<T, R>(items: readonly T[], limit: number, work: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  const errors: unknown[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length && errors.length === 0) {
+      const index = next++;
+      try {
+        results[index] = await work(items[index]!, index);
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+  }));
+  if (errors.length) throw errors[0];
+  return results;
+}
+
+function runNode(args: string[], env: NodeJS.ProcessEnv): Promise<{ status: number | null; output: string }> {
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, args, { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+    child.on('error', fail);
+    child.on('close', (status) => done({ status, output: stdout + stderr }));
+  });
+}
+
+async function runProbe(stateFile: string, probe: Probe): Promise<ProbeResult> {
+  const { status, output } = await runNode([
     '--test', '--test-concurrency=1', '--test-timeout=180000', '--test-reporter=spec',
     `--test-name-pattern=${escapeRegExp(probe.test)}`, probe.file,
-  ], { cwd: ROOT, env: { ...process.env, VR_PG_STATE: stateFile }, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  const output = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+  ], { ...process.env, VR_PG_STATE: stateFile });
   const count = (label: string) => Number(new RegExp(`^ℹ ${label} (\\d+)`, 'm').exec(output)?.[1] ?? 0);
   if (count('pass') + count('fail') < 1) {
     throw new Error(`probe ran no test: ${probe.file} › ${probe.test}\n${output.slice(-2000)}`);
   }
-  return r.status === 0 ? { ...probe, passed: true } : { ...probe, passed: false, counterexample: failure(output, probe.test) };
+  return status === 0 ? { ...probe, passed: true } : { ...probe, passed: false, counterexample: failure(output, probe.test) };
 }
 
 function describeEdit(e: Edit): string {
@@ -136,10 +187,10 @@ async function applyEdit(db: pg.Client, e: Edit): Promise<void> {
   await db.query(def.replace(e.find, () => e.replace));
 }
 
-/** A disposable copy of the migrated database with the same connect grants. */
-// A disposable copy of the database under test with the variant's edits applied. The probes run
-// with no session of the runner open on it: a probe may copy it in turn (the restore exercise).
-async function withCopy<T>(state: DbState, name: string, edits: Edit[], run: (stateFile: string) => T): Promise<T> {
+// A disposable copy of the migrated database, with the same connect grants and the variant's edits
+// applied. The probes run with no session of the runner open on it: a probe may copy it in turn
+// (the restore exercise).
+async function withCopy<T>(state: DbState, name: string, edits: Edit[], run: (stateFile: string) => Promise<T>): Promise<T> {
   if (!IDENT.test(name) || !IDENT.test(state.database)) throw new Error('database names must be simple identifiers');
   const conn = { host: state.host, port: state.port, user: state.superuser, password: state.superPassword };
   const server = new pg.Client({ ...conn, database: 'postgres' });
@@ -160,7 +211,7 @@ async function withCopy<T>(state: DbState, name: string, edits: Edit[], run: (st
     }
     writeFileSync(stateFile, JSON.stringify({ ...state, database: name }, null, 2) + '\n', { mode: 0o600 });
     try {
-      return run(stateFile);
+      return await run(stateFile);
     } finally {
       rmSync(stateFile, { force: true });
     }
@@ -168,6 +219,20 @@ async function withCopy<T>(state: DbState, name: string, edits: Edit[], run: (st
     await server.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`).catch(() => undefined);
     await server.end();
   }
+}
+
+/** A copy of the migrated database, taken before anything uses it: the source of the variants under verify. */
+export async function keepPristine(state: DbState): Promise<DbState> {
+  const database = 'vr_unsafe_source';
+  if (!IDENT.test(state.database)) throw new Error('database names must be simple identifiers');
+  const server = new pg.Client({ host: state.host, port: state.port, user: state.superuser, password: state.superPassword, database: 'postgres' });
+  await server.connect();
+  try {
+    await server.query(`CREATE DATABASE ${database} TEMPLATE ${state.database} OWNER vr_owner`);
+  } finally {
+    await server.end();
+  }
+  return { ...state, database };
 }
 
 function uniqueProbes(variants: UnsafeVariant[]): Probe[] {
@@ -178,28 +243,37 @@ function uniqueProbes(variants: UnsafeVariant[]): Probe[] {
 
 export async function runUnsafeVariants(state: DbState, log: (line: string) => void = console.log): Promise<UnsafeReport> {
   mkdirSync(WORK, { recursive: true });
+  const limit = jobs();
   const probes = uniqueProbes(VARIANTS);
-  log(`control: ${probes.length} probe tests against the unmodified kernel`);
-  const control = await withCopy(state, 'vr_unsafe_control', [], (file) => probes.map((p) => runProbe(file, p)));
+  log(`control: ${probes.length} probe tests, each against its own unmodified copy; ${limit} at a time`);
+  const control = await pooled(probes, limit, (p, i) =>
+    withCopy(state, `vr_unsafe_control_${i + 1}`, [], (file) => runProbe(file, p)));
   const broken = control.filter((p) => !p.passed);
   if (broken.length) {
     for (const p of broken) log(`  control FAILED: ${p.file} › ${p.test}\n${p.counterexample ?? ''}`);
-    return { passed: false, control, variants: [] };
+    return { passed: false, jobs: limit, control, variants: [] };
   }
 
-  const variants: VariantResult[] = [];
-  for (const v of VARIANTS) {
-    const results = await withCopy(state, `vr_unsafe_${v.id.toLowerCase()}`, v.edits,
-      (file) => v.probes.map((p) => runProbe(file, p)));
+  const finished: VariantResult[] = [];
+  let logged = 0;
+  const variants = await pooled(VARIANTS, limit, async (v, i) => {
+    const results = await withCopy(state, `vr_unsafe_${v.id.toLowerCase()}`, v.edits, async (file) => {
+      const each: ProbeResult[] = [];
+      for (const p of v.probes) each.push(await runProbe(file, p));
+      return each;
+    });
     const outcome = results.some((p) => !p.passed) ? 'killed' : 'held';
-    const r: VariantResult = {
+    const result: VariantResult = {
       id: v.id, title: v.title, property: v.property, foundation: v.foundation, expect: v.expect, heldBy: v.heldBy,
       outcome, asExpected: outcome === v.expect, edits: v.edits.map(describeEdit), probes: results,
     };
-    variants.push(r);
-    log(`${v.id} ${outcome.toUpperCase().padEnd(6)}${r.asExpected ? '' : ` — expected ${v.expect.toUpperCase()}`}  ${v.title}`);
-  }
-  return { passed: variants.every((v) => v.asExpected), control, variants };
+    finished[i] = result;
+    for (let r = finished[logged]; r; r = finished[++logged]) {
+      log(`${r.id} ${r.outcome.toUpperCase().padEnd(6)}${r.asExpected ? '' : ` — expected ${r.expect.toUpperCase()}`}  ${r.title}`);
+    }
+    return result;
+  });
+  return { passed: variants.every((v) => v.asExpected), jobs: limit, control, variants };
 }
 
 export function renderDoc(report: UnsafeReport, generatedAt: string): string {
@@ -238,6 +312,15 @@ export function renderDoc(report: UnsafeReport, generatedAt: string): string {
     }
   }
   return out.join('\n');
+}
+
+/** The parts of two documents that differ, by variant id ('summary' for the text before the first); the date does not count. */
+export function changedVariants(committed: string, generated: string): string[] {
+  const parts = (doc: string): Map<string, string> => new Map(
+    doc.replace(/^(Generated by .*) on \d{4}-\d{2}-\d{2}\./m, '$1.').split(/^(?=## U\d+ )/m)
+      .map((part) => [/^## (U\d+) /.exec(part)?.[1] ?? 'summary', part]));
+  const [a, b] = [parts(committed), parts(generated)];
+  return [...new Set([...a.keys(), ...b.keys()])].filter((id) => a.get(id) !== b.get(id));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

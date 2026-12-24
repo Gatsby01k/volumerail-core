@@ -24,7 +24,7 @@ import { format } from 'node:util';
 import { loadMigrations } from '../db/migrate.ts';
 import { marker, Redactor, type Finding } from '../modules/redaction/redact.ts';
 import { down, readState, serverLog, serverRunning, up, type DbState } from './db.ts';
-import { runUnsafeVariants } from './unsafe-variants.ts';
+import { changedVariants, keepPristine, renderDoc, runUnsafeVariants } from './unsafe-variants.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const EVIDENCE = resolve(ROOT, '.tmp/evidence');
@@ -155,6 +155,7 @@ redactFile(unitJunit);
 results.unit = junitCounts(unitJunit);
 
 let state: DbState | undefined;
+let pristine: DbState | undefined;
 try {
   if (reuse) {
     if (!serverRunning()) throw new Error('no running database: run `npm run db:up` first or drop --reuse');
@@ -162,6 +163,7 @@ try {
   } else {
     console.log('\n=== database: fresh server ===');
     state = await up();
+    pristine = await keepPristine(state);
   }
   redactor.addSecret(state.superPassword);
   redactor.addSecret(state.migratorPassword);
@@ -178,16 +180,25 @@ try {
   } else {
     console.log('\n=== unsafe variants ===');
     const startedUnsafe = Date.now();
-    const unsafe = await runUnsafeVariants(state);
+    const unsafe = await runUnsafeVariants(pristine ?? state);
     writeEvidence('unsafe-variants.json', JSON.stringify(unsafe, null, 2) + '\n');
     const seconds = Math.round((Date.now() - startedUnsafe) / 1000);
+    // Only copies of a fresh database show the counterexamples of the committed document. A difference
+    // does not fail the run, but it says that the document is stale or cannot be reproduced.
+    const differs = pristine && changedVariants(readFileSync(DOC, 'utf8'), redactor.redact(renderDoc(unsafe, '0000-00-00')));
     results.unsafe = {
       variants: unsafe.variants.length,
       killed: unsafe.variants.filter((v) => v.outcome === 'killed').length,
       held: unsafe.variants.filter((v) => v.outcome === 'held').length,
       as_expected: unsafe.passed,
+      differs_from_committed: differs,
+      at_a_time: unsafe.jobs,
       seconds,
     };
+    if (differs) {
+      console.log(differs.length ? `counterexamples differ from docs/UNSAFE-VARIANTS.md: ${differs.join(', ')}`
+        : 'counterexamples: the same as in docs/UNSAFE-VARIANTS.md');
+    }
     console.log(`=== unsafe variants: ${unsafe.passed ? 'ok' : 'FAILED'} in ${seconds}s`);
     failed ||= !unsafe.passed;
   }

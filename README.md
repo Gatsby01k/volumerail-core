@@ -55,11 +55,11 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `modules/notifications/` | The notifications worker: it claims due deliveries, signs each body with HMAC-SHA256 under the channel's key IDs, sends it through a transport the deployment provides, and reports each attempt. `verifySignature` is the receiver's check. |
 | `modules/redaction/redact.ts` | Redaction of logs and evidence: known secrets, secret-shaped strings, personal data and local paths become markers. Also the repository scan. |
 | `contracts/` | Chart of accounts, journal kinds J01–J17 (+R01, R05, R11, R12, X01), state machines, error codes and event types, as reviewed JSON. |
-| `tests/unit/` | Money parsing, statement building, redaction with a scan of the repository, SCRAM verifiers against RFC 7677, notification signatures, the text of the unsafe-variant report, and an abstract model of a funding pool shared by several merchants (the SQL profile stays disabled). |
+| `tests/unit/` | Money parsing, statement building, redaction with a scan of the repository, SCRAM verifiers against RFC 7677, notification signatures, the runner of the unsafe variants and the text of its report, and an abstract model of a funding pool shared by several merchants (the SQL profile stays disabled). |
 | `tests/postgres/` | Acceptance tests against a real PostgreSQL, plus a COMMIT-loss TCP proxy, a seeded model test, a restore-from-backup exercise on scratch database copies, and the database side of redaction. |
 | `tests/unsafe/variants.ts` | Deliberately unsafe kernel variants and the tests that must notice them. |
 | `scripts/db.ts`, `scripts/state.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk), its state file, and full verification with redacted, scanned evidence. |
-| `scripts/unsafe-variants.ts` | Runs each unsafe variant in a disposable copy of the database and retains the counterexamples. |
+| `scripts/unsafe-variants.ts` | Runs each unsafe variant in a disposable copy of the database, several at a time, and retains the counterexamples. |
 | `docs/` | Evidence, traceability and the unsafe-variant counterexamples. |
 | `.github/workflows/verify.yml` | CI: `npm run verify` with the Docker engine on every push to `main` and every pull request. |
 
@@ -78,7 +78,7 @@ npm run test:unit
 - the typecheck and unit tests;
 - a fresh PostgreSQL 18 with bootstrap and migrations;
 - every PostgreSQL test;
-- every unsafe variant, after the tests have passed.
+- every unsafe variant, after the tests have passed. Each runs in a copy of the database as it was before the tests, several at a time. The run says which counterexamples differ from the committed ones.
 
 It removes the database at the end, also on failure. It keeps the evidence of the run in `.tmp/evidence/`:
 
@@ -132,7 +132,7 @@ npm run db:down
 
 - `db:up` keeps a server running, and `test:pg` runs the tests against it. Run the test files one at a time, as `test:pg` does: the restore exercise copies the database under test, which needs it idle.
 - `npm run migrate` applies pending migrations to the running server.
-- `npm run unsafe` runs the unsafe variants against it; `npm run unsafe -- --write-doc` also rewrites [docs/UNSAFE-VARIANTS.md](docs/UNSAFE-VARIANTS.md).
+- `npm run unsafe` runs the unsafe variants against it; `npm run unsafe -- --write-doc` also rewrites [docs/UNSAFE-VARIANTS.md](docs/UNSAFE-VARIANTS.md), for which the server must be fresh. `VR_UNSAFE_JOBS` sets how many run at a time, here and under `verify`; the default is half of the processors, from two to four.
 - `db:down` removes the server. It reads the engine from `.tmp/pg.json`.
 - `node scripts/verify.ts --reuse` runs the full check against the running server and leaves it in place.
 

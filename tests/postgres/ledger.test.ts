@@ -4,9 +4,10 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  admin, assertBookIntegrity, balances, beneficiary, collect, commitSettlement, correctedPrefund, dispatch, executed, fee,
-  financeFor, journals, lines, merchantWorld, nonZero, notExecuted, observe, payout, platformWorld, prefund,
-  proposeCollectionCorrection, proposeCreditNote, proposePaymentReversal, proposeReturn, readJson, rejectsWith, row, sha, uid, uuid, type Line,
+  admin, assertBookIntegrity, balances, beneficiary, collect, collectionFee, commitSettlement, correctedPrefund, dispatch, executed, fee,
+  feeStatement, financeFor, journals, lines, merchantWorld, nonZero, notExecuted, observe, payout, payoutFee, platformWorld, prefund,
+  proposeCollectionCorrection, proposeCreditNote, proposePaymentReversal, proposeReturn, readJson, rejectsWith, row, sha, uid, uuid,
+  type Line, type Proposed, type RecordedFee,
 } from './harness.ts';
 
 interface JournalContract {
@@ -16,7 +17,7 @@ interface JournalContract {
 const contract = readJson<JournalContract>('contracts/journals.json');
 
 describe('ledger', () => {
-  test('every journal kind J01-J17, R01-R03, R05, R07, R11, R12, X01 and X02 posts exactly its contract lines', async () => {
+  test('every journal kind J01-J17, R01-R05, R07-R09, R11, R12 and X01-X03 posts exactly its contract lines', async () => {
     const w = await merchantWorld();
     await prefund(w, '100000');                                                     // J01
     await correctedPrefund(w, '1000', '900');                                       // J01 + R01
@@ -43,6 +44,16 @@ describe('ledger', () => {
     await f.checkerB.call('approve_payment_reversal', [back.proposal_id, back.payload_digest]); // R07
     const lower = await proposeCollectionCorrection(w, f.makerA);                   // J02, J03
     await f.checkerB.call('approve_collection_correction', [lower.proposal_id, lower.payload_digest]); // J02, J03, R02, R03
+    const shows = async (of: RecordedFee, amount: string) => {
+      const p = await f.makerA.call<Proposed>('propose_fee_correction',
+        [await feeStatement(w, of, amount), 'the statement shows another fee', 600]);
+      await f.checkerB.call('approve_fee_correction', [p.proposal_id, p.payload_digest]);
+    };
+    const outgoing = await payoutFee(w, { amount: '100', feeCap: '50', fee: '40' }); // J05-J09
+    await shows(outgoing, '30');                                                    // R08, J08, J09
+    await shows(outgoing, '45');                                                    // R09, R08, J08
+    const taken = await collectionFee(w, col, '30');                                // J04
+    await shows(taken, '20');                                                       // R04, J04
     await assertBookIntegrity(w.book);
     // An unknown debit above what is accessible, and its return.
     const all = String((await nonZero(w.book)).P100! + 25n);
@@ -50,6 +61,9 @@ describe('ledger', () => {
     await executed(w, unknown.provider_execution_id, all, { movementRef: unknown.debit }); // X01
     const found = await proposeReturn(w, f.makerA, unknown);
     await f.checkerB.call('approve_payment_reversal', [found.proposal_id, found.payload_digest]); // X02
+    // A fee above what is accessible, and its correction.
+    await shows(taken, String((await nonZero(w.book)).P100! + 45n));                // R04, X01
+    await shows(taken, '20');                                                       // X03, J04
 
     const pw = await platformWorld();
     await pw.makerA.call('record_founder_funding', [`fund-${uid()}`, pw.book, '900000', 'bank-receipt-001']); // J17

@@ -1,6 +1,6 @@
 // The authority epoch of a proposal (0031): a correction, a settlement destination, a change of payout limits, an
-// invoice reversal, a credit note (0037), a payment reversal (0038) and the correction of a collection (0040) are approved
-// only under the epoch they were proposed under, as a settlement batch is (0030). After an advance, by a recovery or by a
+// invoice reversal, a credit note (0037), a payment reversal (0038) and the correction of a collection (0040) or of a fee
+// (0041) are approved only under the epoch they were proposed under, as a settlement batch is (0030). After an advance, by a recovery or by a
 // release cut-over, none of the older ones is approved any more. Each can still be taken back, and what is still wanted
 // is proposed anew. An approval and an advance at the same time wait for each other.
 
@@ -8,8 +8,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, assertBookIntegrity, behindTheTriggers, bound, collectedAmount, creditedTotal, financeFor, invoiceState, limitsOf, limitsWorld,
+  admin, assertBookIntegrity, behindTheTriggers, bound, collectedAmount, creditedTotal, feeConsumed, financeFor, invoiceState, limitsOf, limitsWorld,
   nonZero, PAYOUT_LIMITS, person, platformWorld, prefund, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
+  proposeFeeCorrection,
   proposeLimits, proposePaymentReversal, proposeResume, proposeReversal, provisioner, rejectsWith, returnedAmount, scalar,
   settle, waitsForLock, type Proposed,
 } from './harness.ts';
@@ -44,6 +45,8 @@ async function worlds() {
       checker: f.checkerB, command: 'approve_payment_reversal' },
     { action: 'COLLECTION_CORRECTION', tenant: w.tenant, propose: () => proposeCollectionCorrection(w, f.makerA),
       checker: f.checkerB, command: 'approve_collection_correction' },
+    { action: 'FEE_CORRECTION', tenant: w.tenant, propose: () => proposeFeeCorrection(w, f.makerA),
+      checker: f.checkerB, command: 'approve_fee_correction' },
   ];
   return { w, f, pw, kinds };
 }
@@ -64,6 +67,7 @@ describe('the authority epoch of a proposal', () => {
       credited: await creditedTotal((older[4] as Proposed & { invoice_id: string }).invoice_id),
       returned: await returnedAmount((older[5] as Proposed & { order_id: string }).order_id),
       collected: await collectedAmount((older[6] as Proposed & { collection_id: string }).collection_id),
+      fee: await feeConsumed((older[7] as Proposed & { order_id: string }).order_id),
     });
     const unchanged = await state();
     const named = async () => (await admin.query(
@@ -87,8 +91,8 @@ describe('the authority epoch of a proposal', () => {
     assert.deepEqual(await state(), unchanged);
 
     // Taking authority away needs no epoch: a checker rejects an older proposal, and its maker withdraws one.
-    const [correction, destination, raise, reversal, credit, returned, collected] =
-      older as [Proposed, Proposed, Proposed, Proposed, Proposed, Proposed, Proposed];
+    const [correction, destination, raise, reversal, credit, returned, collected, taken] =
+      older as [Proposed, Proposed, Proposed, Proposed, Proposed, Proposed, Proposed, Proposed];
     const reason = 'proposed under an older epoch';
     await f.checkerB.call('reject_proposal', [correction.proposal_id, correction.payload_digest, reason]);
     await f.makerA.call('withdraw_finance_proposal', [destination.proposal_id, destination.payload_digest, reason]);
@@ -97,6 +101,7 @@ describe('the authority epoch of a proposal', () => {
     await pw.makerA.call('withdraw_finance_proposal', [credit.proposal_id, credit.payload_digest, reason]);
     await f.checkerB.call('reject_proposal', [returned.proposal_id, returned.payload_digest, reason]);
     await f.makerA.call('withdraw_finance_proposal', [collected.proposal_id, collected.payload_digest, reason]);
+    await f.checkerB.call('reject_proposal', [taken.proposal_id, taken.payload_digest, reason]);
     assert.deepEqual(await state(), unchanged);
     // Proposed anew, each is approved under the current epoch.
     for (const kind of kinds) await approve(kind, await kind.propose());

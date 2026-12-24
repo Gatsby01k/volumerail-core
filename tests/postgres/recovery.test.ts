@@ -36,10 +36,10 @@ import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import type { Claimed } from '../../modules/notifications/worker.ts';
 import {
   adminFor, apiKey, approveBatch, approveDestination, approveReconstruction, approveResume, approveUnfreeze,
-  assertBookIntegrity, collectedAmount, commitBatch, copyDatabase, creditedTotal, dispatch, dispatchReceipt, dropDatabase, executed,
+  assertBookIntegrity, collectedAmount, commitBatch, copyDatabase, creditedTotal, dispatch, dispatchReceipt, dropDatabase, executed, feeConsumed,
   financeFor, invoiceState, journalsOf, limitsOf, limitsWorld, loginId, lowerLimits, merchantWorld, nonZero,
   notificationChannel, observe, orderFacts, orderStates, payout, PAYOUT_LIMITS, platformWorld, prefund, proposeBatch,
-  proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination, proposeLimits, proposePaymentReversal, proposeReconstruction,
+  proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction,
   proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, resume, returnedAmount, row, scalar, sleep, state, stopsAtCommit, uid,
   waitsForLock, worldIn, type BatchProposal, type ControlProposal, type DispatchReceipt, type MerchantWorld,
   type Proposed, type TenantExposure,
@@ -372,6 +372,7 @@ describe('restore from backup', () => {
     const credit = await proposeCreditNote(pw);
     const returned = await proposePaymentReversal(w, f.makerA);
     const collected = await proposeCollectionCorrection(w, f.makerA);
+    const taken = await proposeFeeCorrection(w, f.makerA);
     const backup = await copyDatabase('vr_backup', primary);
 
     // After the backup a person stops each of them, the destination and the limits too; then the primary is lost.
@@ -386,6 +387,7 @@ describe('restore from backup', () => {
     await pw.makerA.call('withdraw_finance_proposal', stopped(credit));
     await f.checkerB.call('reject_reversal_evidence', [returned.reversal_id, 'the statement line is a new deposit']);
     await f.checkerB.call('reject_proposal', stopped(collected));
+    await f.makerA.call('withdraw_finance_proposal', stopped(taken));
     await revoke(w.ops);
     await lower(w.ops);
     await cancel(f.checkerB);
@@ -411,11 +413,13 @@ describe('restore from backup', () => {
     await rejectsWith(approve(corporate.checkerB, 'approve_credit_note', credit), 'VR423', older);
     await rejectsWith(approve(g.checkerB, 'approve_payment_reversal', returned), 'VR423', older);
     await rejectsWith(approve(g.checkerB, 'approve_collection_correction', collected), 'VR423', older);
+    await rejectsWith(approve(g.checkerB, 'approve_fee_correction', taken), 'VR423', older);
     assert.deepEqual([await nonZero(w.book, db), await limitsOf(w.book, db)], unchanged);
     assert.equal(await invoiceState(reversal.invoice_id, db), 'ISSUED');
     assert.equal(await creditedTotal(credit.invoice_id, db), '0');
     assert.equal(await returnedAmount(returned.order_id, db), '0');
     assert.equal(await collectedAmount(collected.collection_id, db), '1000');
+    assert.equal(await feeConsumed(taken.order_id, db), '40');
 
     // --- What the backup brought back: the two people see it, and a person stops it again before the resume --------
     const shown = (p: ControlProposal<TenantExposure>) => {

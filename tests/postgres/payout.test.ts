@@ -105,11 +105,11 @@ describe('payout lifecycle', () => {
   test('a pre-dispatch hold expires exactly once; dispatch-committed or unknown authority never expires', async () => {
     const w = await merchantWorld();
     await prefund(w, '5000');
-    const expiring = await payout(w, { amount: '700', feeCap: '10', holdSeconds: 1 });
-    const unknown = await payout(w, { amount: '800', feeCap: '10', holdSeconds: 1 });
+    const expiring = await payout(w, { amount: '700', feeCap: '10', holdSeconds: 3 });
+    const unknown = await payout(w, { amount: '800', feeCap: '10', holdSeconds: 3 });
     await dispatch(w, unknown.instruction_id, 'UNKNOWN');
     await rejectsWith(w.gateway.call('expire_hold', [expiring.instruction_id]), 'VR412', /not expired/);
-    await sleep(1200);
+    await sleep(3200);
 
     await rejectsWith(w.gateway.call('commit_dispatch', [expiring.instruction_id]), 'VR412', /expired/);
     const e1 = await w.gateway.call<{ replayed: boolean }>('expire_hold', [expiring.instruction_id]);

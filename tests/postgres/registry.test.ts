@@ -10,7 +10,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, assertBookIntegrity, beneficiary, bound, commitSettlement, executed, lines, merchantWorld, payout, prefund,
-  provisioner, rejectsWith, row, scalar, sleep, uid, type Accepted,
+  provisioner, rejectsWith, row, scalar, sleep, uid, waitsForLock, type Accepted,
 } from './harness.ts';
 
 interface Role {
@@ -177,7 +177,7 @@ describe('registry', () => {
       let done = false;
       const revoking = prov.call<Role>('prov_revoke_party_role', [w.processorParty, 'FUND_HOLDER', w.asset, 'licence suspended'])
         .finally(() => { done = true; });
-      await sleep(400);
+      await waitsForLock(prov);
       assert.equal(done, false, 'the revocation waits for the acceptance in flight');
 
       release();

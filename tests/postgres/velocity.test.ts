@@ -179,7 +179,7 @@ describe('payout velocity caps', () => {
 
   test('the window: what payouts took leaves the caps once the window has passed, the count cap like the amount '
      + 'cap, and a replay keeps the review it had', async () => {
-    const w = await merchantWorld({ payoutReview: SMALL_UNCHECKED, payoutVelocity: { amount: '1000000', count: 2, seconds: 2 } });
+    const w = await merchantWorld({ payoutReview: SMALL_UNCHECKED, payoutVelocity: { amount: '1000000', count: 2, seconds: 3 } });
     await prefund(w, '10000');
     assert.equal((await payout(w, { amount: '1' })).review, null);
     assert.equal((await payout(w, { amount: '1' })).review, null);
@@ -188,7 +188,7 @@ describe('payout velocity caps', () => {
     assert.deepEqual((await payout(w, third)).review, OVER);
     assert.deepEqual(await taken(w), ['2', 2, '999998', 0]);
 
-    await sleep(2100);
+    await sleep(3100);
     assert.deepEqual(await taken(w), ['0', 0, '1000000', 2]);
     assert.equal((await payout(w, { amount: '1' })).review, null);
     assert.deepEqual(await taken(w), ['1', 1, '999999', 1]);

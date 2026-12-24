@@ -993,12 +993,13 @@ export async function behindTheTriggers(sql: string, params: unknown[], db: pg.P
   }
 }
 
-/** Until a login of `k` waits for a lock that another transaction holds; fails after about five seconds without one. */
-export async function waitsForLock(k: Kernel): Promise<void> {
+/** Until `sessions` of the login of `k` wait for a lock that another transaction holds; fails after about five seconds
+ *  without them. A test that waits for a fixed time instead would depend on how busy the machine is. */
+export async function waitsForLock(k: Kernel, sessions = 1): Promise<void> {
   for (let i = 0; i < 250; i++) {
     const waiting = await scalar<number>(
       `SELECT count(*)::int FROM pg_stat_activity WHERE usename = $1 AND wait_event_type = 'Lock'`, [k.login]);
-    if (waiting > 0) return;
+    if (waiting >= sessions) return;
     await sleep(20);
   }
   throw new Error(`${k.login} never waited for a lock`);

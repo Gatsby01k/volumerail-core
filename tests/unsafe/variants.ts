@@ -93,6 +93,7 @@ const T = {
   creditNotes: 'tests/postgres/credit-notes.test.ts',
   paymentReversals: 'tests/postgres/payment-reversals.test.ts',
   disputedReturns: 'tests/postgres/disputed-returns.test.ts',
+  collectionCorrections: 'tests/postgres/collection-corrections.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -207,6 +208,20 @@ const DISPUTED_SCOPE = { file: T.disputedReturns, test: 'a return names a disput
 const DISPUTED_LINE = { file: T.disputedReturns, test: 'one credit line is counted once, also when the debit names no execution' };
 const DISPUTED_RACE = { file: T.disputedReturns, test: 'two returns at the same time share one deficit' };
 const DISPUTED_TABLES = { file: T.disputedReturns, test: 'the tables refuse a case that does not match its debit' };
+const APPROVE_COLLECTION = 'vr_api.approve_collection_correction(uuid,text)';
+const COLLECTION_DIGEST = 'vr.collection_correction_digest(vr.approval_proposal)';
+const COLLECTION_EVIDENCE = 'vr.collection_correction_evidence(vr.collection,uuid,uuid)';
+const COLLECTION_JOURNALS = 'vr.assert_collection_journals()';
+const COLLECTED = { file: T.collectionCorrections, test: 'a released collection recorded too high is corrected by two people' };
+const COLLECTED_LATER = { file: T.collectionCorrections, test: 'a collection that is not released is corrected up or down' };
+const COLLECTED_RAISE = { file: T.collectionCorrections, test: 'a released collection is raised only with verified release evidence' };
+const COLLECTED_EVIDENCE = { file: T.collectionCorrections, test: 'a correction rests on a verified statement line about the same payment' };
+const COLLECTED_APPROVAL = { file: T.collectionCorrections, test: 'another person approves the exact digest, once' };
+const COLLECTED_LINE = { file: T.collectionCorrections, test: 'one credit line is one fact' };
+const COLLECTED_TABLES = { file: T.collectionCorrections, test: 'the tables refuse a collection that does not match its journals' };
+const RELEASE_EVIDENCE = 'J03 collection release: "Independent matching/accessibility evidence"';
+const ORIGINAL_PAYER = 'Proof of refunds: "The proof recognizes eligibility only from a matching accessible credit fact with '
+                     + 'the original payer binding"';
 const RECOVERY_CLAIM = 'Financial specification: "first debit discharges the intended entitlement; additional debit is an '
                      + 'exception/recovery claim under contract"';
 const REVERSAL_STATES = 'State machines, Reversal: "REPORTED → VALIDATING → POSTED or REJECTED_EVIDENCE"';
@@ -3961,7 +3976,8 @@ const LISTED: UnsafeVariant[] = [
       replace: '     THEN -- UNSAFE: a return with the facts of a prefund replays as one',
     }],
     probes: [DISPUTED_LINE],
-    expect: 'killed',
+    expect: 'held',
+    heldBy: 'the recognition of a prefund and of a collection compares what the line was recorded as (0040)',
   },
   {
     id: 'U297',
@@ -4018,6 +4034,247 @@ const LISTED: UnsafeVariant[] = [
     probes: [DISPUTED],
     expect: 'killed',
   },
+  {
+    id: 'U301',
+    title: 'The maker approves their own correction of a collection',
+    property: 'The correction of a collection needs a second person, not a second login',
+    foundation: 'Approval envelope: "Mandatory independent approval: financial corrections"',
+    edits: [{
+      kind: 'function', fn: APPROVE_COLLECTION,
+      find: '  IF c.person_id = p.maker_person_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the maker may approve their own correction',
+    }],
+    probes: [COLLECTED_APPROVAL],
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
+  },
+  {
+    id: 'U303',
+    title: 'The correction of a collection is approved under any digest',
+    property: 'The checker approves exactly what was proposed, and it is still what the store holds',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_COLLECTION,
+      find: '  IF p_payload_digest IS DISTINCT FROM p.payload_digest OR vr.collection_correction_digest(p) <> p.payload_digest THEN',
+      replace: '  IF false THEN -- UNSAFE: the digest is not compared',
+    }],
+    probes: [COLLECTED_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U304',
+    title: 'The digest of a collection\'s correction leaves out its release',
+    property: 'The checker approves the release that is corrected and the evidence behind it, not only the amounts',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: COLLECTION_DIGEST,
+      find: "    'release_journal_id', p.release_journal_id, 'amount'",
+      replace: "    -- UNSAFE: the digest leaves out the release\n    'amount'",
+    }, {
+      kind: 'function', fn: COLLECTION_DIGEST,
+      find: "    'release_observation_id', p.release_observation_id, 'reason'",
+      replace: "    'reason'",
+    }],
+    probes: [COLLECTED_APPROVAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U305',
+    title: 'Any message of the provider corrects a collection',
+    property: 'Only a line of the processor\'s own statement corrects what a player paid',
+    foundation: 'Adjustment: "No freeform balance overwrite"',
+    edits: [{
+      kind: 'function', fn: COLLECTION_EVIDENCE,
+      find: "  IF o.assertion <> 'COLLECTION_CREDIT' OR o.source <> 'STATEMENT' THEN",
+      replace: "  IF o.assertion <> 'COLLECTION_CREDIT' THEN -- UNSAFE: any source corrects a collection",
+    }],
+    probes: [COLLECTED_EVIDENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U306',
+    title: 'A statement line from another payer corrects a collection',
+    property: 'A correction changes only the amount: a refund still goes to the one who paid',
+    foundation: ORIGINAL_PAYER,
+    edits: [{
+      kind: 'function', fn: COLLECTION_EVIDENCE,
+      find: '  IF o.payer_ref <> p_col.payer_ref THEN',
+      replace: '  IF false THEN -- UNSAFE: the payer is not compared',
+    }],
+    probes: [COLLECTED_EVIDENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U307',
+    title: 'A statement line in another currency corrects a collection',
+    property: 'A correction is in the currency of the book that it corrects',
+    edits: [{
+      kind: 'function', fn: COLLECTION_EVIDENCE,
+      find: '  IF o.asset_id <> v_asset THEN',
+      replace: '  IF false THEN -- UNSAFE: the currency is not compared',
+    }],
+    probes: [COLLECTED_EVIDENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U308',
+    title: 'A statement line in another currency corrects a prefund',
+    property: 'A correction is in the currency of the book that it corrects',
+    edits: [{
+      kind: 'function', fn: 'vr.prefund_correction_target(vr.book,uuid,vr.observation)',
+      find: '  IF o.asset_id <> p_book.asset_id THEN',
+      replace: '  IF false THEN -- UNSAFE: the currency is not compared',
+    }],
+    probes: [CORRECTION_EVIDENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U309',
+    title: 'A credit line alone raises a released collection',
+    property: 'More money becomes spendable only on evidence that it is accessible',
+    foundation: RELEASE_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: COLLECTION_EVIDENCE,
+      find: "    IF p_col.state = 'AVAILABLE' AND o.amount > p_col.amount THEN",
+      replace: '    IF false THEN -- UNSAFE: no release evidence is asked for',
+    }],
+    probes: [COLLECTED_RAISE],
+    expect: 'killed',
+  },
+  {
+    id: 'U310',
+    title: 'Release evidence for another amount raises a released collection',
+    property: 'The evidence shows that the corrected amount is accessible, not some other one',
+    foundation: RELEASE_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: COLLECTION_EVIDENCE,
+      find: '     OR r.amount <> o.amount THEN',
+      replace: '     THEN -- UNSAFE: the released amount is not compared',
+    }],
+    probes: [COLLECTED_RAISE],
+    expect: 'killed',
+  },
+  {
+    id: 'U311',
+    title: 'A corrected collection keeps its old amount, and nothing compares it with its journals',
+    property: 'Refunds of a corrected collection are at most its corrected amount',
+    foundation: 'Flows, Refund: "Authorized aggregate pending/executed refund allocations cannot exceed eligible original amount"',
+    edits: [{
+      kind: 'function', fn: APPROVE_COLLECTION,
+      find: '  UPDATE vr.collection SET amount = p.corrected_amount, credit_journal_id = k.corrected_credit_journal_id,',
+      replace: '  UPDATE vr.collection SET credit_journal_id = k.corrected_credit_journal_id, -- UNSAFE: the amount is left as it was',
+    }, {
+      kind: 'function', fn: COLLECTION_JOURNALS,
+      find: '  SELECT * INTO STRICT c FROM vr.collection WHERE collection_id = NEW.collection_id;',
+      replace: '  RETURN NULL;',
+    }],
+    probes: [COLLECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U312',
+    title: 'Nothing compares a collection with its journals',
+    property: 'Whoever writes it, a collection has one credit journal and at most one release in force, both for its amount',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: COLLECTION_JOURNALS,
+      find: '  SELECT * INTO STRICT c FROM vr.collection WHERE collection_id = NEW.collection_id;',
+      replace: '  RETURN NULL; -- UNSAFE: the collection is not compared with its journals',
+    }],
+    probes: [COLLECTED_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U313',
+    title: 'The superseded observation of a corrected collection still replays',
+    property: 'After a correction the statement is the recorded fact, and the observation it replaced is a conflict',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: MOVEMENT_REPLAY,
+      find: "  IF m.classification = 'COLLECTION' THEN",
+      replace: '  IF false THEN -- UNSAFE: replays do not follow the correction',
+    }],
+    probes: [COLLECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U314',
+    title: 'A line recorded as a collection answers for a prefund',
+    property: 'One credit line is one fact: reported as another kind of credit, it is a conflict and not a replay',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: 'vr_api.recognize_prefund(uuid)',
+      find: "    IF m.classification <> 'PREFUND' THEN",
+      replace: '    IF false THEN -- UNSAFE: any credit of the same amount replays',
+    }],
+    probes: [COLLECTED_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U315',
+    title: 'A line recorded as a collection answers for another payer',
+    property: 'The payer of a collection is part of the fact, and refunds go to that payer',
+    foundation: ORIGINAL_PAYER,
+    edits: [{
+      kind: 'function', fn: 'vr_api.recognize_collection(uuid)',
+      find: "    IF m.classification <> 'COLLECTION' OR v_col.payer_ref <> o.payer_ref THEN",
+      replace: "    IF m.classification <> 'COLLECTION' THEN -- UNSAFE: the payer is not compared",
+    }],
+    probes: [COLLECTED_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U316',
+    title: 'The correction of a collection is approved after its release',
+    property: 'A collection released since the proposal is not what the checker saw: spendable money would change unseen',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: APPROVE_COLLECTION,
+      find: '  IF v_col.credit_journal_id <> p.target_journal_id OR v_col.amount <> p.amount\n'
+          + '     OR v_col.release_journal_id IS DISTINCT FROM p.release_journal_id THEN',
+      replace: '  IF v_col.credit_journal_id <> p.target_journal_id OR v_col.amount <> p.amount THEN -- UNSAFE: a release is not noticed',
+    }],
+    probes: [COLLECTED_LATER],
+    expect: 'killed',
+  },
+  {
+    id: 'U317',
+    title: 'A corrected collection is dated when it is corrected',
+    property: 'The corrected journal and the reversal keep the original event time',
+    foundation: 'Financial specification: "both retain original event time and actual recorded time"',
+    edits: [{
+      kind: 'function', fn: APPROVE_COLLECTION,
+      find: '  SELECT j.occurred_at INTO STRICT v_credited FROM vr.journal j WHERE j.journal_id = v_col.credit_journal_id;',
+      replace: '  v_credited := clock_timestamp(); -- UNSAFE: the original event time is lost',
+    }],
+    probes: [COLLECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U321',
+    title: 'Every tenant reads the corrections of collections of every other',
+    property: 'Each tenant sees only the corrections of its own collections',
+    edits: [{ kind: 'policy', table: 'vr.collection_correction', policy: 'tenant_scope', using: 'true' }],
+    probes: [COLLECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U322',
+    title: 'A posted return answers for a prefund of the same line, and the recognition does not compare them either',
+    property: 'The credit line of a posted return is not recognised again as new money, also when no payment tells it apart',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: MOVEMENT_REPLAY,
+      find: "     OR m.classification IN ('EXECUTION_REVERSAL', 'EXCEPTION_REVERSAL') THEN",
+      replace: '     THEN -- UNSAFE: a return with the facts of a prefund replays as one',
+    }, {
+      kind: 'function', fn: 'vr_api.recognize_prefund(uuid)',
+      find: "    IF m.classification <> 'PREFUND' THEN",
+      replace: '    IF false THEN -- UNSAFE: any credit of the same amount replays',
+    }],
+    probes: [DISPUTED_LINE],
+    expect: 'killed',
+  },
 ];
 
 // Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).
@@ -4031,6 +4288,8 @@ const FENCED: ReadonlyArray<readonly [first: number, what: string, approve: stri
   [263, 'a credit note', APPROVE_CREDIT_NOTE, 'vr.credit_note_digest(vr.approval_proposal)'],
   // The payment reversal came with 0038.
   [290, 'a payment reversal', APPROVE_REVERSAL, REVERSAL_DIGEST],
+  // The correction of a collection came with 0040.
+  [318, 'the correction of a collection', APPROVE_COLLECTION, COLLECTION_DIGEST],
 ];
 
 function fenced(first: number, what: string, approve: string, digest: string): UnsafeVariant[] {
@@ -4087,7 +4346,7 @@ function fenced(first: number, what: string, approve: string, digest: string): U
 const LAYERED: ReadonlyArray<readonly [id: string, of: string]> = [
   ['U121', 'U09'], ['U122', 'U22'], ['U123', 'U25'], ['U124', 'U31'], ['U125', 'U35'], ['U126', 'U105'],
   ['U127', 'U113'], ['U128', 'U116'], ['U212', 'U211'], ['U241', 'U240'],
-  ['U267', 'U266'], ['U277', 'U276'],
+  ['U267', 'U266'], ['U277', 'U276'], ['U302', 'U301'],
 ];
 
 function layered(id: string, of: string): UnsafeVariant {

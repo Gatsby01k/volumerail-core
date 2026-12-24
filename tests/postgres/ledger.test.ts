@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 import {
   admin, assertBookIntegrity, balances, beneficiary, collect, commitSettlement, correctedPrefund, dispatch, executed, fee,
   financeFor, journals, lines, merchantWorld, nonZero, notExecuted, observe, payout, platformWorld, prefund,
-  proposeCreditNote, proposePaymentReversal, proposeReturn, readJson, rejectsWith, row, sha, uid, uuid, type Line,
+  proposeCollectionCorrection, proposeCreditNote, proposePaymentReversal, proposeReturn, readJson, rejectsWith, row, sha, uid, uuid, type Line,
 } from './harness.ts';
 
 interface JournalContract {
@@ -16,7 +16,7 @@ interface JournalContract {
 const contract = readJson<JournalContract>('contracts/journals.json');
 
 describe('ledger', () => {
-  test('every journal kind J01-J17, R01, R05, R07, R11, R12, X01 and X02 posts exactly its contract lines', async () => {
+  test('every journal kind J01-J17, R01-R03, R05, R07, R11, R12, X01 and X02 posts exactly its contract lines', async () => {
     const w = await merchantWorld();
     await prefund(w, '100000');                                                     // J01
     await correctedPrefund(w, '1000', '900');                                       // J01 + R01
@@ -41,6 +41,8 @@ describe('ledger', () => {
     const f = await financeFor(w.tenant);
     const back = await proposePaymentReversal(w, f.makerA);                         // J01, J05-J07
     await f.checkerB.call('approve_payment_reversal', [back.proposal_id, back.payload_digest]); // R07
+    const lower = await proposeCollectionCorrection(w, f.makerA);                   // J02, J03
+    await f.checkerB.call('approve_collection_correction', [lower.proposal_id, lower.payload_digest]); // J02, J03, R02, R03
     await assertBookIntegrity(w.book);
     // An unknown debit above what is accessible, and its return.
     const all = String((await nonZero(w.book)).P100! + 25n);

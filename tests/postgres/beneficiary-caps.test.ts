@@ -27,6 +27,8 @@ interface Limits {
   payout_review_from: string; new_beneficiary_review_from: string; payout_velocity_amount: string;
   payout_velocity_count: number; payout_velocity_seconds: number; beneficiary_velocity_amount: string;
   beneficiary_velocity_count: number;
+  statement_alert_seconds: number;
+  statement_stop_seconds: number;
 }
 interface Proposal { proposal_id: string; payload_digest: string; raised: string[] }
 interface Changed { limits_version: number; limits: Limits; raised: string[] }
@@ -62,7 +64,7 @@ const limitsOf = async (book: string) =>
   (await row<{ limits: Limits }>('SELECT vr.payout_limits(b) AS limits FROM vr.book b WHERE book_id = $1', [book])).limits;
 const args = (l: Limits) => [l.payout_review_from, l.new_beneficiary_review_from, l.payout_velocity_amount,
                              l.payout_velocity_count, l.payout_velocity_seconds, l.beneficiary_velocity_amount,
-                             l.beneficiary_velocity_count];
+                             l.beneficiary_velocity_count, l.statement_alert_seconds, l.statement_stop_seconds];
 const propose = (w: MerchantWorld, l: Limits) => w.ops.call<Proposal>('propose_payout_limits',
   [w.book, ...args(l), 'onboarding names the caps per beneficiary', `risk-review-${uid()}`, 600]);
 const approveLimits = (k: Kernel, p: { proposal_id: string; payload_digest: string }) =>
@@ -278,7 +280,7 @@ describe('payout caps per beneficiary', () => {
     await rejectsWith(admin.query('UPDATE vr.payout_review SET over_beneficiary_velocity = false WHERE instruction_id = $1',
       [one.instruction_id]), 'VR500', /immutable columns/);
 
-    // A proposal made before 0021 names five limits, not the book's seven: its approval is refused,
+    // A proposal made before 0021 names five limits, not the book's nine: its approval is refused,
     // and the proposal it copies still applies.
     const fresh = await propose(w, { ...(await limitsOf(w.book)), payout_velocity_count: 2000 });
     const old = await row<{ proposal_id: string; payload_digest: string }>(FIVE_LIMITS, [fresh.proposal_id, uuid()]);

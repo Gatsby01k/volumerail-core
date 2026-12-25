@@ -54,6 +54,8 @@ const correct = async (f: FinancePair, what: 'prefund' | 'collection' | 'fee' | 
   await f.checkerB.call(`approve_${what}_correction`, [p.proposal_id, p.payload_digest]);
 };
 const REASON = 'the statement shows another amount';
+/** When payments stop without another statement (0044), by the kernel's own limit. */
+const fourDaysAfter = (iso: string) => new Date(Date.parse(iso) + 4 * 86_400_000).toISOString();
 
 describe('the statement of a period', () => {
   test('a statement that shows every movement of the books matches: funds, a collection, a payment, their fees, a return, a '
@@ -104,7 +106,8 @@ describe('the statement of a period', () => {
     // A period without a movement has a statement too.
     const quiet = await exportStatement(w, [], { from: next.to, opening: next.closing });
     assert.deepEqual(outcome(await compareStatement(w, quiet)), MATCHED);
-    assert.deepEqual(await exposed(w), { matched_until: `${quiet.to.slice(0, 23)}Z`, open: [] });
+    const until = `${quiet.to.slice(0, 23)}Z`;
+    assert.deepEqual(await exposed(w), { matched_until: until, complete_until: until, stops_at: fourDaysAfter(until), open: [] });
     await assertBookIntegrity(w.book);
   });
 
@@ -403,6 +406,7 @@ describe('the statement of a period', () => {
     const seen = await proposeUnfreeze(w) as ControlProposal<BookExposure>;
     // March matches, and still the statements match without a hole only until the end of January.
     assert.deepEqual(seen.exposure.statements, { matched_until: '2026-02-01T00:00:00.000Z',
+      complete_until: '2026-04-01T00:00:00.000Z', stops_at: '2026-04-05T00:00:00.000Z',
       open: [{ ...waiting, state: 'BREAKS', gaps: [], breaks: 1 }] });
     // A new export of February has not been compared with anything.
     const again = await exportStatement(w, [{ ...unknown, amount: '4' }], { from: t1, to: t2, opening: '100', closing: '97', collectedAt });

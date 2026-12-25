@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0043).
+// rows written before them (0030 to 0044).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -12,12 +12,12 @@ import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '..
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume, approveUnfreeze,
-  assertBookIntegrity, batchFacts, bound, collect, collectedAmount, collectionFee, collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, debitStatement, dispatch,
-  dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsWorld,
+  assertBookIntegrity, batchFacts, bound, collect, collectedAmount, collectionFee, collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement, dispatch,
+  dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsOf, limitsWorld,
   merchantWorld, nonZero, notExecuted, notificationChannel, orderFacts, orderState, orderStates, payout, payoutFee, PAYOUT_LIMITS, platformWorld,
   prefund, proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, reportReturn,
-  returnedAmount, row, scalar, SERVICE_SCOPES, settlementReceipt, state, uid, uuid, worldIn, type Proposed, type StatementLine,
+  returnedAmount, row, scalar, SERVICE_SCOPES, settlementReceipt, state, uid, uuid, worldIn, type ExportInput, type Proposed, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -92,14 +92,14 @@ describe('migrations', () => {
     const f = await financeFor(w.tenant, db);
     const pw = await platformWorld(db);
     await prefund(w, '1000');
-    const raise = () => proposeLimits(w.ops, w.book, { ...PAYOUT_LIMITS, payout_velocity_amount: '50000' });
-    const propose = async () => [
+    const propose = async (upgraded: boolean) => [
       [f.checkerB, 'approve_prefund_correction', await proposeCorrection(w, f.makerA)],
       [f.checkerB, 'approve_settlement_destination', await proposeDestination(f.makerA, w.book)],
-      [f.checkerB, 'approve_payout_limits', await raise()],
+      [f.checkerB, 'approve_payout_limits',
+       await proposeLimits(w.ops, w.book, { ...PAYOUT_LIMITS, payout_velocity_amount: '50000' }, !upgraded)],
       [pw.checkerB, 'approve_invoice_reversal', await proposeReversal(pw)],
     ] as const;
-    const before = await propose();
+    const before = await propose(false);
     await w.ops.call('pause_tenant', ['maintenance: release cut-over']);
     const resumal = await proposeResume(w);
 
@@ -111,7 +111,7 @@ describe('migrations', () => {
     }
     await rejectsWith(approveResume(f.checkerB, resumal), 'VR412', /exposure changed after the proposal; propose again/);
     await approveResume(f.checkerB, await proposeResume(w));
-    for (const [checker, command, p] of await propose()) await checker.call(command, [p.proposal_id, p.payload_digest]);
+    for (const [checker, command, p] of await propose(true)) await checker.call(command, [p.proposal_id, p.payload_digest]);
     await assertBookIntegrity(w.book, adminFor(db));
     await assertBookIntegrity(pw.book, adminFor(db));
   });
@@ -539,6 +539,40 @@ describe('migrations', () => {
     await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
     const lacking = await compareStatement(w, await exportStatement(w, lines.slice(0, 3), { to: whole.to, db }));
     assert.deepEqual([lacking.state, lacking.breaks, lacking.froze], ['BREAKS', 1, true]);
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0044 applies over books with old statements: they get the default limits, so an account that nobody showed for longer '
+     + 'stops until its next statement, and what was proposed before is proposed anew', async () => {
+    const database = await databaseAt('vr_upgrade', '0043');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const f = await financeFor(w.tenant, database);
+    const day = 86_400_000;
+    const [old, recent] = [new Date(Date.now() - 5 * day).toISOString(), new Date(Date.now() - day).toISOString()];
+    await prefund(w, '1000');
+    const movement_ref = await scalar<string>('SELECT movement_ref FROM vr.external_movement WHERE tenant_id = $1', [w.tenant], db);
+    const show = async (lines: StatementLine[], o: ExportInput) =>
+      (await compareStatement(w, await exportStatement(w, lines, { collectedAt: await dbTime(db), db, ...o }))).state;
+    assert.equal(await show([{ movement_ref, event_type: 'PREFUND_RECEIPT', direction: 'CREDIT', amount: '1000' }], { to: old }), 'MATCHED');
+    const held = await payout(w, { amount: '10' });
+    const { limits: seven } = await limitsOf(w.book, db);
+    const raise = await proposeLimits(w.ops, w.book, { ...seven, payout_velocity_seconds: 60 }, true);
+    await w.ops.call('pause_tenant', ['maintenance: release cut-over']);
+    const resumal = await proposeResume(w);
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0044_late_statements');
+    const { limits } = await limitsOf(w.book, db);
+    assert.deepEqual(limits, { ...seven, statement_alert_seconds: 172_800, statement_stop_seconds: 345_600 });
+    await rejectsWith(approveResume(f.checkerB, resumal), 'VR412', /exposure changed after the proposal; propose again/);
+    await approveResume(f.checkerB, await proposeResume(w));
+    await rejectsWith(f.checkerB.call('approve_payout_limits', [raise.proposal_id, raise.payload_digest]), 'VR412',
+      /does not name every payout limit the book has; propose again/);
+    await rejectsWith(w.gateway.call('commit_dispatch', [held.instruction_id]), 'VR423', /wait for a complete statement/);
+    assert.equal(await show([], { from: old, to: recent, opening: '1000' }), 'MATCHED');
+    await w.gateway.call('commit_dispatch', [held.instruction_id]);
+    const anew = await proposeLimits(w.ops, w.book, { ...limits, payout_velocity_seconds: 60 });
+    await f.checkerB.call('approve_payout_limits', [anew.proposal_id, anew.payload_digest]);
     await assertBookIntegrity(w.book, db);
   });
 

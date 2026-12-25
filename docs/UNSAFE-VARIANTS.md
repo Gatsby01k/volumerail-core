@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 359 killed, 43 held, 402 in total.**
+**Result: every variant behaved as expected — 380 killed, 43 held, 423 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -417,6 +417,27 @@ These variants show that these particular defects are detected. They do not show
 | U400 | A line is added to a statement that was recorded | Whoever writes it, the lines of a statement are what its header counts | KILLED | **KILLED** |
 | U401 | A comparison says less than it found | Whoever writes it, the breaks of a comparison are what it counts | KILLED | **KILLED** |
 | U402 | Every tenant reads the statements of every other | Each tenant sees only the statements of its own account | KILLED | **KILLED** |
+| U403 | Money goes out however old the last statement is | A book pays only as long as complete statements show the processor's account | KILLED | **KILLED** |
+| U404 | The stop is measured when the command began | The database's clock decides once the book is held: a payout that waited until the stop was over is refused | KILLED | **KILLED** |
+| U405 | A statement with a hole keeps the book going | Only a complete statement shows the account: not one whose pages are missing | KILLED | **KILLED** |
+| U406 | A statement keeps the book going before anybody compared it | A statement shows the account once it was compared with the books | KILLED | **KILLED** |
+| U407 | A statement with breaks holds the money after two people decided on them | What differs freezes the perimeter, and two people lift that; the stop is only for a statement that is not here | KILLED | **KILLED** |
+| U408 | A later statement covers for an earlier one | The statements are complete until the first that is not | KILLED | **KILLED** |
+| U409 | A time without a statement is passed over | A new version of a statement that leaves a hole behind it ends what the statements show, whenever the later one was compared | KILLED | **KILLED** |
+| U410 | An earlier version of a statement is read | A period is shown by the last export of it | KILLED | **KILLED** |
+| U411 | A book that never had a statement is never late | Without any statement the time counts from the first movement | KILLED | **KILLED** |
+| U412 | Each movement gives a book without a statement more time | Without any statement the time counts from the first movement, not from the last | KILLED | **KILLED** |
+| U413 | Any limit is raised past the stop, together with the two of the statements | Past the stop only the time without a statement may be raised | KILLED | **KILLED** |
+| U414 | A raise proposed in time is approved past the stop | The gate is asked again when the second person approves | KILLED | **KILLED** |
+| U415 | A book that stopped for want of a statement cannot be given more time | Two people may let a book go on when the processor cannot give a statement | KILLED | **KILLED** |
+| U416 | One person lets a book go on longer without a statement | A later stop raises the payout limits of the book, so it takes two people | KILLED | **KILLED** |
+| U417 | One person puts off the alert | A later alert leaves less time before the stop, so it takes two people | KILLED | **KILLED** |
+| U418 | A late statement is announced to nobody | A book that is late, stopped or current again is told of to whoever subscribed | KILLED | **KILLED** |
+| U419 | The same delay is announced at every check | Each change is announced once | KILLED | **KILLED** |
+| U420 | Nobody hears that a book goes on again | A book that is current after it was late or stopped is announced too | KILLED | **KILLED** |
+| U421 | Two checks at once announce one change twice | A check that waited for the book looks again | KILLED | **KILLED** |
+| U422 | Whoever lifts a freeze is not told when payments stop | Two people lift a freeze knowing until when the statements reach and when payments stop | KILLED | **KILLED** |
+| U423 | Every tenant reads how late the statements of every other are | Each tenant sees only the changes of its own books | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -733,7 +754,7 @@ Mirrors the foundation's control: ADR11: "No provider country list or source-cod
 
 Edits:
 
-- `vr.require_execution_open: IF false THEN -- UNSAFE: the fund holder's role is not checked`
+- `vr.require_execution_authority: IF false THEN -- UNSAFE: the fund holder's role is not checked`
 
 Probe `tests/postgres/registry.test.ts` › execution needs the merchant's and the fund holder's roles in force: **failed**
 
@@ -745,7 +766,7 @@ AssertionError [ERR_ASSERTION]: expected VR423 /fund holder holds no FUND_HOLDER
 
 Edits:
 
-- `vr.require_execution_open: -- UNSAFE: a role change does not wait for commands in flight`
+- `vr.require_execution_authority: -- UNSAFE: a role change does not wait for commands in flight`
 
 Probe `tests/postgres/registry.test.ts` › a role change waits for commands in flight: **failed**
 
@@ -1451,7 +1472,7 @@ Edits:
 Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /this change raises payout_velocity_seconds; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","payout_velocity_seconds":3599,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>","limits_version":1}
+AssertionError [ERR_ASSERTION]: expected VR412 /this change raises payout_velocity_seconds; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","statement_stop_seconds":345600,"payout_velocity_seconds":3599,"statement_alert_seconds":172800,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>
 ```
 
 ## U65 — A proposal outlives a change of the limits it was made for
@@ -1465,7 +1486,7 @@ Edits:
 Probe `tests/postgres/limits.test.ts` › a change invalidates every proposal made before it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /changed after the proposal; propose again/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":20,"payout_velocity_amount":"10000","payout_velocity_seconds":3600,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":["payout_velocity_count"],"book_id":"<uuid>","change_id":"<uuid>","limits_version
+AssertionError [ERR_ASSERTION]: expected VR412 /changed after the proposal; propose again/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":20,"payout_velocity_amount":"10000","statement_stop_seconds":345600,"payout_velocity_seconds":3600,"statement_alert_seconds":172800,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":["payout_velocity_count"],"book_id":"<uuid>","
 ```
 
 ## U66 — A raise is approved while the tenant is paused
@@ -1479,7 +1500,7 @@ Edits:
 Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /tenant execution is paused/, but the command succeeded: {"limits":{"payout_review_from":"900000","payout_velocity_count":3,"payout_velocity_amount":"30000","payout_velocity_seconds":7200,"beneficiary_velocity_count":900,"beneficiary_velocity_amount":"900000000","new_beneficiary_review_from":"400000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>","change_id":"<uuid>","limits_version":2
+AssertionError [ERR_ASSERTION]: expected VR423 /tenant execution is paused/, but the command succeeded: {"limits":{"payout_review_from":"900000","payout_velocity_count":3,"payout_velocity_amount":"30000","statement_stop_seconds":200000,"payout_velocity_seconds":7200,"statement_alert_seconds":100000,"beneficiary_velocity_count":900,"beneficiary_velocity_amount":"900000000","new_beneficiary_review_from":"400000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>","cha
 ```
 
 ## U67 — A book's limits change without a recorded change
@@ -1904,7 +1925,7 @@ Edits:
 Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /this change raises beneficiary_velocity_amount; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","payout_velocity_seconds":3600,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000001","new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>","limits_version":1}
+AssertionError [ERR_ASSERTION]: expected VR412 /this change raises beneficiary_velocity_amount; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","statement_stop_seconds":345600,"payout_velocity_seconds":3600,"statement_alert_seconds":172800,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000001","new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>
 ```
 
 ## U89 — A login bound without naming scopes pays out
@@ -2882,7 +2903,7 @@ Edits:
 Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2; propose again/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"50000","payout_velocity_seconds":3600,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>","change_id":"<uuid>","limits_versio
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2; propose again/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"50000","statement_stop_seconds":345600,"payout_velocity_seconds":3600,"statement_alert_seconds":172800,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>",
 ```
 
 ## U156 — The approval of a change of payout limits reads the authority epoch without holding it
@@ -2910,7 +2931,7 @@ Edits:
 Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"50000","payout_velocity_seconds":3600,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>","change_id":"<uuid>","limits_versio
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"50000","statement_stop_seconds":345600,"payout_velocity_seconds":3600,"statement_alert_seconds":172800,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":["payout_velocity_amount"],"book_id":"<uuid>",
 ```
 
 ## U158 — An invoice reversal proposed under an older authority epoch is approved
@@ -3214,7 +3235,7 @@ Edits:
 Probe `tests/postgres/settlement-receipts.test.ts` › a receipt the restored book cannot pay for yet is counted: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /a settlement committed after the backup is not in the ledger yet \(batch <uuid>\)/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_UNFUNDED","amount":"1100","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"matched_until":null},"merchant_role":{"in_force":1,"party_id":"<uuid>","versions":[{"status":"GRANTED","
+AssertionError [ERR_ASSERTION]: expected VR423 /a settlement committed after the backup is not in the ledger yet \(batch <uuid>\)/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_UNFUNDED","amount":"1100","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"stops_at":"<time>","matched_until":null,"complete_until":null},"merchant_role":{"in_force":1,"party_id":"<uuid>
 ```
 
 ## U176 — A receipt of the authority epoch in force is taken
@@ -4326,7 +4347,7 @@ AssertionError [ERR_ASSERTION]: expected VR423 /a debit that waited for its orde
 Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /a debit that waited for its order is not in the ledger yet/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"900","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_PENDING_DEBIT","amount":"900","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"matched_u
+AssertionError [ERR_ASSERTION]: expected VR423 /a debit that waited for its order is not in the ledger yet/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"900","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_PENDING_DEBIT","amount":"900","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"stops_at"
 ```
 
 ## U229 — A receipt is answered by any order under its identities
@@ -4716,13 +4737,13 @@ Edits:
 Probe `tests/postgres/batch-reconstruction.test.ts` › a batch approved and committed after the backup comes back: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /settlement batch committed after the backup is missing from the ledger \(batch <uuid> of receipt receipt-<id>\); it stays frozen until two people in finance reconstruct the batch/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"1000","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"matched_until":null},"merchant_role":{"in_force":1,"party_id":"<uuid>","versions":[{"status":"GR
+AssertionError [ERR_ASSERTION]: expected VR423 /settlement batch committed after the backup is missing from the ledger \(batch <uuid> of receipt receipt-<id>\); it stays frozen until two people in finance reconstruct the batch/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"1000","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"stops_at":"<time>","matched_until":null,"complete_until":null},"merchant_role":{"in_force":1,"party_id":"<uuid>
 ```
 
 Probe `tests/postgres/settlement-receipts.test.ts` › a settlement committed after the backup is rebuilt from its receipt: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /settlement batch committed after the backup is missing from the ledger \(batch <uuid> .*two people in finance reconstruct the batch/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"500","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"matched_until":null},"merchant_role":{"in_force":1,"party_id":"<uuid>","versions":[{"status":"GRA
+AssertionError [ERR_ASSERTION]: expected VR423 /settlement batch committed after the backup is missing from the ledger \(batch <uuid> .*two people in finance reconstruct the batch/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"500","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"stops_at":"<time>","matched_until":null,"complete_until":null},"merchant_role":{"in_force":1,"party_id":"<uuid>
 ```
 
 ## U252 — A settlement receipt is answered by any batch under its identities
@@ -7230,6 +7251,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 
 + null
 - {
+-   complete_until: '<time>',
 -   matched_until: '<time>',
 -   open: [
 -     {
@@ -7238,7 +7260,6 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -       period_from: '<time>',
 -       period_to: '<time>',
 -       state: 'BREAKS',
--       statement_id: '<uuid>',
 ```
 
 ## U399 — The statements match beyond one that does not
@@ -7256,6 +7277,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
   {
+    complete_until: '<time>',
 +   matched_until: '<time>',
 -   matched_until: '<time>',
     open: [
@@ -7308,6 +7330,374 @@ AssertionError [ERR_ASSERTION]: statement
   [
     1,
 +   1
+-   0
+  ]
+```
+
+## U403 — Money goes out however old the last statement is
+
+Mirrors the foundation's control: P3, failures: "missed coverage and unmatched money trigger defined pauses".
+
+Edits:
+
+- `vr.require_execution_open: IF false THEN -- UNSAFE: nobody asks for a statement`
+
+Probe `tests/postgres/late-statements.test.ts` › past the stop nothing new goes out, by any command: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /outgoing payments wait for a complete statement of the processor's account: the last one ends 20/, but the command succeeded: "accept_payout"
+```
+
+## U404 — The stop is measured when the command began
+
+Mirrors the foundation's control: Data model: "Use database time for lease/deadline checks".
+
+Edits:
+
+- `vr.require_execution_open: now() /* UNSAFE: the time at which the command began */`
+
+Probe `tests/postgres/late-statements.test.ts` › without any statement the time counts from the first movement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'VR423'
+- ]
+```
+
+## U405 — A statement with a hole keeps the book going
+
+Mirrors the foundation's control: Financial specification: "Missing or conflicting material evidence freezes new outgoing instructions in that funding perimeter while reconciliation continues".
+
+Edits:
+
+- `vr.statement_coverage: s.state <> 'NOT_COMPARED' /* UNSAFE: a hole in it does not matter */`
+
+Probe `tests/postgres/late-statements.test.ts` › only complete statements count, one after another: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'INCOMPLETE',
+    [
+      'PAGES'
+    ],
++   'CURRENT'
+-   'STOPPED'
+  ]
+```
+
+## U406 — A statement keeps the book going before anybody compared it
+
+Mirrors the foundation's control: Operational controls: "ingest every available statement period within one business day".
+
+Edits:
+
+- `vr.statement_coverage: s.state <> 'INCOMPLETE' /* UNSAFE: compared or not */`
+
+Probe `tests/postgres/late-statements.test.ts` › only complete statements count, one after another: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'CURRENT'
+- 'STOPPED'
+```
+
+## U407 — A statement with breaks holds the money after two people decided on them
+
+Edits:
+
+- `vr.statement_coverage: s.state = 'MATCHED' /* UNSAFE: breaks count as no statement */`
+
+Probe `tests/postgres/late-statements.test.ts` › only complete statements count, one after another: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'BREAKS',
+    true,
++   'STOPPED'
+-   'CURRENT'
+  ]
+```
+
+## U408 — A later statement covers for an earlier one
+
+Mirrors the foundation's control: Operational controls: "ingest every available statement period within one business day".
+
+Edits:
+
+- `vr.statement_coverage: s.state IN ('MATCHED', 'BREAKS') AS so_far /* UNSAFE: whatever came before */`
+
+Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ '<time>'
+- null
+```
+
+## U409 — A time without a statement is passed over
+
+Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `vr.statement_chain: WHEN false /* UNSAFE: only the last comparison knows of holes */ THEN 'INCOMPLETE'`
+
+Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'CURRENT'
+- 'STOPPED'
+```
+
+## U410 — An earlier version of a statement is read
+
+Edits:
+
+- `vr.statement_chain: ORDER BY z.period_from, z.version /* UNSAFE: the first export counts */`
+
+Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ '<time>'
+- null
+```
+
+## U411 — A book that never had a statement is never late
+
+Mirrors the foundation's control: Operational controls: "ingest every available statement period within one business day".
+
+Edits:
+
+- `vr.statement_coverage: (SELECT min(NULL::timestamptz) /* UNSAFE: nothing to count from */`
+
+Probe `tests/postgres/late-statements.test.ts` › without any statement the time counts from the first movement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+
+  assert.ok(start .stops_at)
+```
+
+## U412 — Each movement gives a book without a statement more time
+
+Mirrors the foundation's control: Operational controls: "ingest every available statement period within one business day".
+
+Edits:
+
+- `vr.statement_coverage: max(m.recorded_at) /* UNSAFE: the last one */`
+
+Probe `tests/postgres/late-statements.test.ts` › without any statement the time counts from the first movement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: another movement gives the book no more time
+```
+
+## U413 — Any limit is raised past the stop, together with the two of the statements
+
+Mirrors the foundation's control: P3, failures: "missed coverage and unmatched money trigger defined pauses".
+
+Edits:
+
+- `vr.require_raise_open: IF p_raised && ARRAY[ -- UNSAFE: one of the two is enough`
+
+Probe `tests/postgres/late-statements.test.ts` › two people let a book go on without a statement for longer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /outgoing payments wait for a complete statement of the processor's account: the last one ends 20/, but the command succeeded: {"raised":["payout_velocity_seconds","statement_stop_seconds"],"expires_at":"<time>","proposal_id":"<uuid>","limits_after":{"payout_review_from":"<hex>","payout_velocity_count":1000000000,"payout_velocity_amount":"<hex>","statement_stop_seconds":604800,"payout_velocity_seconds":60
+```
+
+## U414 — A raise proposed in time is approved past the stop
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_payout_limits: PERFORM vr.require_execution_authority(v_tenant, v_book); -- UNSAFE: the statements are not asked for again`
+
+Probe `tests/postgres/late-statements.test.ts` › two people let a book go on without a statement for longer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /outgoing payments wait for a complete statement of the processor's account: the last one ends 20/, but the command succeeded: {"limits":{"payout_review_from":"<hex>","payout_velocity_count":1000000000,"payout_velocity_amount":"<hex>","statement_stop_seconds":604800,"payout_velocity_seconds":60,"statement_alert_seconds":259200,"beneficiary_velocity_count":1000000000,"beneficiary_velocity_amount":"<hex>","new_beneficiary_revi
+```
+
+## U415 — A book that stopped for want of a statement cannot be given more time
+
+Edits:
+
+- `vr.require_raise_open: IF false THEN -- UNSAFE: past the stop there is no way on`
+
+Probe `tests/postgres/late-statements.test.ts` › two people let a book go on without a statement for longer: **failed**
+
+```text
+Error [KernelError]: propose_payout_limits: VR423 outgoing payments wait for a complete statement of the processor's account: the last one ends <time>
+```
+
+## U416 — One person lets a book go on longer without a statement
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections, new settlement destination, resumed compromised execution, risk-limit increase, release under exceptional evidence and route activation".
+
+Edits:
+
+- `vr.payout_limits_raised: (p_after->>'statement_stop_seconds')::integer < (p_before->>'statement_stop_seconds')::integer /* UNSAFE: the other way round */`
+
+Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this change raises statement_stop_seconds; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","statement_stop_seconds":345601,"payout_velocity_seconds":3600,"statement_alert_seconds":172800,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>
+```
+
+## U417 — One person puts off the alert
+
+Mirrors the foundation's control: Approval envelope: "Mandatory independent approval: financial corrections, new settlement destination, resumed compromised execution, risk-limit increase, release under exceptional evidence and route activation".
+
+Edits:
+
+- `vr.payout_limits_raised: (p_after->>'statement_alert_seconds')::integer < (p_before->>'statement_alert_seconds')::integer /* UNSAFE: the other way round */`
+
+Probe `tests/postgres/limits.test.ts` › what raises a limit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this change raises statement_alert_seconds; a raise needs a second person/, but the command succeeded: {"limits":{"payout_review_from":"1000000","payout_velocity_count":10,"payout_velocity_amount":"10000","statement_stop_seconds":345600,"payout_velocity_seconds":3600,"statement_alert_seconds":172801,"beneficiary_velocity_count":1000,"beneficiary_velocity_amount":"1000000000","new_beneficiary_review_from":"500000"},"raised":[],"book_id":"<uuid>","change_id":"<uuid>
+```
+
+## U418 — A late statement is announced to nobody
+
+Mirrors the foundation's control: Operational controls: "source coverage and overdue settlement matter as much as HTTP uptime".
+
+Edits:
+
+- `vr_api.check_statement_coverage: -- UNSAFE: nobody is told`
+
+Probe `tests/postgres/late-statements.test.ts` › each change is announced once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'LATE',
+-   'STOPPED',
+-   'CURRENT',
+-   'STOPPED'
+- ]
+```
+
+## U419 — The same delay is announced at every check
+
+Edits:
+
+- `vr.coverage_is_news: ELSE true /* UNSAFE: said before or not */ END`
+
+Probe `tests/postgres/late-statements.test.ts` › each change is announced once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+      alert_at: '<time>',
++     announced: true,
+-     announced: false,
+      book_id: '<uuid>',
+      complete_until: '<time>',
+      level: 'LATE',
+      stops_at: '<time>'
+    }
+```
+
+## U420 — Nobody hears that a book goes on again
+
+Edits:
+
+- `vr.coverage_is_news: WHEN p_level = 'CURRENT' THEN false /* UNSAFE: good news is not news */`
+
+Probe `tests/postgres/late-statements.test.ts` › each change is announced once: **failed**
+
+```text
+Error: t_reconciliation_<id> never waited for a lock
+```
+
+## U421 — Two checks at once announce one change twice
+
+Edits:
+
+- `vr_api.check_statement_coverage: IF true THEN -- UNSAFE: what the other check wrote is not looked at`
+
+Probe `tests/postgres/late-statements.test.ts` › each change is announced once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   false,
+    true,
++   true
+  ]
+```
+
+## U422 — Whoever lifts a freeze is not told when payments stop
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr.statement_exposure: 'stops_at', (SELECT NULL::text /* UNSAFE: the stop is not shown */`
+
+Probe `tests/postgres/late-statements.test.ts` › only complete statements count, one after another: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    '<time>',
++   null,
+-   '<time>',
+    '<time>'
+  ]
+```
+
+## U423 — Every tenant reads how late the statements of every other are
+
+Edits:
+
+- `policy tenant_scope on vr.statement_coverage_change: USING (true)`
+
+Probe `tests/postgres/late-statements.test.ts` › reconciliation checks the books of its own tenant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    1,
+    1,
++   1,
++   1
+-   0,
 -   0
   ]
 ```

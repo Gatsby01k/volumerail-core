@@ -1,6 +1,6 @@
 {
   "$comment": "Every event the kernel records (vr.event_type, migration 0019): the type of resource it is about and the version of its schema. The outbox refuses any other. A notification channel subscribes to these types and receives, for each event, this envelope: event_id, event_type, schema_version, tenant_id, resource {type, id}, sequence (the event's position in the outbox), recorded_at (UTC), payload and payload_hash. The body is signed with HMAC-SHA256 under the channel's key IDs (modules/notifications/signature.ts). Source: Master Foundation v1.2.0, system architecture §9.",
-  "version": "p0-2026-12-24.5",
+  "version": "p0-2026-12-25.1",
   "events": {
     "api_login.bound": { "resource": "api_login", "schema_version": 1 },
     "api_login.narrowed": { "resource": "api_login", "schema_version": 1 },
@@ -63,6 +63,8 @@
     "settlement_batch.received": { "resource": "settlement_batch", "schema_version": 1 },
     "settlement_destination.approved": { "resource": "book", "schema_version": 1 },
     "settlement_destination.revoked": { "resource": "book", "schema_version": 1 },
+    "statement.compared": { "resource": "statement", "schema_version": 1 },
+    "statement.recorded": { "resource": "statement", "schema_version": 1 },
     "tenant.paused": { "resource": "tenant", "schema_version": 1 },
     "tenant.resumed": { "resource": "tenant", "schema_version": 1 }
   }

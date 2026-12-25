@@ -8,8 +8,8 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import { deliverOnce } from '../../modules/notifications/worker.ts';
 import {
-  admin, approveBatch, approveDestination, bound, correctedPrefund, dispatch, executed, financeFor, IDENTITY_COLUMNS_SQL,
-  merchantWorld, notificationChannel, payout, person, proposeBatch, rejectsWith, reportReturn, resume, scalar, settleBatch,
+  admin, approveBatch, approveDestination, bound, compareStatement, correctedPrefund, dispatch, executed, exportStatement,
+  financeFor, IDENTITY_COLUMNS_SQL, merchantWorld, notificationChannel, payout, person, proposeBatch, rejectsWith, reportReturn, resume, scalar, settleBatch,
   uid, type MerchantWorld, type Proposed,
 } from './harness.ts';
 
@@ -28,7 +28,7 @@ interface Identity { table: string; column: string }
 
 const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'notification_channel',
                   'observation', 'payment_reversal', 'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
-                  'settlement_batch', 'settlement_destination'];
+                  'settlement_batch', 'settlement_destination', 'statement', 'statement_comparison'];
 /** Service logins read delivery attempts too, which the merchant-facing group does not read at all. */
 const SERVICE_NARROWED = [...NARROWED, 'notification_attempt'].sort();
 
@@ -79,7 +79,8 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
  *  people approve a settlement batch that operations commits, a finance checker rejects another, a third
  *  finance person cancels one that two people approved, operations revokes the destination, the tenant is
  *  paused and resumed by two people, two people raise the book's payout limits, the notifications worker
- *  delivers the tenant's events, and operations disables a channel. */
+ *  delivers the tenant's events, the processor's statement is recorded and compared, and operations disables a
+ *  channel. */
 async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>>;
                                        checker: { login: string; person: string };
                                        canceller: { login: string; person: string } }> {
@@ -130,6 +131,7 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   await fin.checkerB.call('approve_payout_limits', [raise.proposal_id, raise.payload_digest]);
   const sent = await deliverOnce(w.recon, { send: async () => ({ status: 200 }) }, new Map([['key-2026-12', randomBytes(32)]]));
   assert.ok(sent.length > 0 && sent.every((s) => s.state === 'DELIVERED'));
+  await compareStatement(w, await exportStatement(w, []));
   await w.ops.call('disable_notification_channel', [hooks.channel_id, 'the merchant moved to a new endpoint']);
   return { w, fin, checker: { login: checker.login, person: checkerPerson },
            canceller: { login: canceller.login, person: cancellerPerson } };

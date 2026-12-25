@@ -538,6 +538,12 @@ export interface BookExposure {
   incidents: { incident_id: string; kind: string; order_id: string | null; amount: string | null }[];
   disputed: string;
   deficit: string;
+  /** Since 0043: how far the processor's statements match without a hole, and each one in force that does not match. */
+  statements: {
+    matched_until: string | null;
+    open: { statement_id: string; version: number; period_from: string; period_to: string; state: string; gaps: string[];
+            breaks: number }[];
+  } | null;
   committed_unresolved: { instruction_id: string; order_id: string; state: string; amount: string }[];
   held_principal: string;
   unfrozen_before: number;
@@ -1096,6 +1102,55 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin): Pr
 }
 
 /** Run promises concurrently and split outcomes. */
+/** The time of the database, as the kernel stamps what it records, to the microsecond. */
+export const dbTime = (db: pg.Pool = admin): Promise<string> =>
+  scalar<string>(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, [], db);
+
+/** One line of the processor's statement of a period (0043). */
+export interface StatementLine {
+  movement_ref: string; event_type: string; direction: 'CREDIT' | 'DEBIT'; amount: string; related_ref?: string;
+  /** Without one: the beginning of the period. */
+  occurred_at?: string;
+}
+/** What an export says of itself. Without other words: a whole and verified export of one page, taken at the end of the
+ *  period, that begins with nothing and whose lines explain its closing balance. */
+export interface ExportInput {
+  ref?: string; account?: string; asset?: string; schema?: string; from?: string; to?: string; opening?: string;
+  closing?: string; lineCount?: number; pageCount?: number; pages?: string[]; collectedAt?: string;
+  authenticity?: 'VERIFIED' | 'UNVERIFIED';
+  /** The database of the world, if it is a copy. */
+  db?: pg.Pool;
+}
+export interface Exported {
+  statement_id: string; version: number; restated_lines: number; replayed: boolean;
+  from: string; to: string; closing: string;
+}
+export const STATEMENTS_BEGIN = '2026-01-01T00:00:00Z';
+export async function exportStatement(w: MerchantWorld, lines: StatementLine[], o: ExportInput = {}, k = w.evidence):
+  Promise<Exported> {
+  const from = o.from ?? STATEMENTS_BEGIN;
+  const to = o.to ?? await dbTime(o.db);
+  const closing = o.closing ?? String(lines.reduce(
+    (sum, l) => sum + (l.direction === 'CREDIT' ? BigInt(l.amount) : -BigInt(l.amount)), BigInt(o.opening ?? '0')));
+  const r = await k.call<Omit<Exported, 'from' | 'to' | 'closing'>>('record_statement', {
+    p_perimeter_id: w.perimeter, p_export_ref: o.ref ?? `export-${uid()}`,
+    p_account_ref: o.account ?? await scalar<string>(
+      'SELECT processor_account_ref FROM vr.funding_perimeter WHERE perimeter_id = $1', [w.perimeter], o.db),
+    p_asset_id: o.asset ?? w.asset, p_schema_version: o.schema ?? 'csv-1', p_period_from: from, p_period_to: to,
+    p_opening_balance: o.opening ?? '0', p_closing_balance: closing, p_line_count: o.lineCount ?? lines.length,
+    p_page_count: o.pageCount ?? 1, p_page_hashes: o.pages ?? [sha(JSON.stringify(lines))], p_collected_at: o.collectedAt ?? to,
+    p_authenticity: o.authenticity ?? 'VERIFIED',
+    p_lines: JSON.stringify(lines.map((l) => ({ occurred_at: from, ...l }))),
+  });
+  return { ...r, from, to, closing };
+}
+export interface Compared {
+  comparison_id: string; state: 'MATCHED' | 'BREAKS' | 'INCOMPLETE'; gaps: string[]; breaks: number; new_breaks: number;
+  froze: boolean; replayed: boolean;
+}
+export const compareStatement = (w: MerchantWorld, s: Pick<Exported, 'statement_id'>, k = w.recon): Promise<Compared> =>
+  k.call<Compared>('compare_statement', [s.statement_id]);
+
 export async function settle<T>(tasks: Promise<T>[]): Promise<{ ok: T[]; errors: (Error & { code?: string })[] }> {
   const r = await Promise.allSettled(tasks);
   return {

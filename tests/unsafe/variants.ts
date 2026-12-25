@@ -96,6 +96,7 @@ const T = {
   collectionCorrections: 'tests/postgres/collection-corrections.test.ts',
   feeCorrections: 'tests/postgres/fee-corrections.test.ts',
   debitCorrections: 'tests/postgres/debit-corrections.test.ts',
+  statements: 'tests/postgres/statements.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -250,6 +251,16 @@ const DEBIT_APPROVAL = { file: T.debitCorrections, test: 'another person approve
 const DEBIT_KNOWN = { file: T.debitCorrections, test: 'two people approve an execution knowingly' };
 const DEBIT_RETURNED = { file: T.debitCorrections, test: 'a debit with a return is not corrected' };
 const DEBIT_TABLES = { file: T.debitCorrections, test: 'the tables refuse an execution that its journal and its debit do not show' };
+// The statement of a period and its reconciliation (0043).
+const STATEMENT_BREAKS = { file: T.statements, test: 'a line that the books do not have, or have otherwise, is a break' };
+const STATEMENT_MISSING = { file: T.statements, test: 'a recorded movement that no statement shows is missing' };
+const STATEMENT_HOLES = { file: T.statements, test: 'a statement with a hole is incomplete, whatever its lines say' };
+const STATEMENT_VERSIONS = { file: T.statements, test: 'another export of a period replaces its statement' };
+const STATEMENT_SETTLED = { file: T.statements, test: 'a settlement leaves the account by lines that name it' };
+const STATEMENT_CORRECTED = { file: T.statements, test: 'the books are compared as they are after every correction' };
+const STATEMENT_EXPOSED = { file: T.statements, test: 'whoever lifts a freeze sees how far the statements match' };
+const STATEMENT_RECORDS = { file: T.statements, test: 'evidence records an export, reconciliation compares it' };
+const STATEMENT_TABLES = { file: T.statements, test: 'the tables refuse lines and breaks that their headers do not count' };
 const FEE_KEY = 'J08: "Evidence-linked processor charge, recognition key distinct from principal"';
 const FEE_DEFICIT = 'Financial specification: "Protected available accounts stay nonnegative. A factual external deficit is not '
                   + 'erased by rejecting a journal; it is represented in the exception model."';
@@ -327,6 +338,20 @@ const ACCEPT_PAYOUT = 'vr_api.accept_payout(text,text,uuid,text,text,uuid,intege
 const PAYOUT_THEFT = { file: T.review, test: 'session theft + new beneficiary' };
 const EXACT_DIGEST = { file: T.review, test: 'the checker approves the exact instruction digest' };
 const STAYS_NEW = { file: T.review, test: 'a beneficiary stays new until a checker approves a payout to it' };
+const COMPARE_STATEMENT = 'vr_api.compare_statement(uuid)';
+const RECORD_STATEMENT = 'vr_api.record_statement(uuid,text,text,text,text,timestamp with time zone,timestamp with time zone,'
+                       + 'text,text,integer,integer,text[],timestamp with time zone,text,jsonb)';
+const STATEMENT_GAPS_FN = 'vr.statement_gaps(vr.statement)';
+const STATEMENT_BREAKS_FN = 'vr.statement_breaks(vr.statement)';
+const WHOLE_STATEMENT = 'Financial specification: "Validate opening + credits - debits = closing in provider-native units; '
+                      + 'detect missing intervals, changed pages and duplicate IDs"';
+const CHECKSUM = 'Financial specification: "File checksum alone does not establish completeness"';
+const NO_TOLERANCE = 'Financial specification: "Match on processor account/reference/currency/amount/direction and event type, '
+                   + 'not amount alone. Tolerance for principal is zero"';
+const MISSING_EVIDENCE = 'Financial specification: "Missing or conflicting material evidence freezes new outgoing instructions '
+                       + 'in that funding perimeter while reconciliation continues"';
+const NOT_ALL_MATCHED = 'Screens, reconciliation: "Incomplete export cannot show \'all matched\'"';
+
 const VELOCITY_CAPS = 'Threat model, payout API key compromise: "velocity caps and merchant customer validation"';
 const WITHIN_CAPS = 'Approval envelope: "Ordinary small payouts can use policy-approved merchant API authority within caps '
                   + 'after onboarding"';
@@ -4814,6 +4839,412 @@ const LISTED: UnsafeVariant[] = [
     property: 'Each tenant sees only the corrections of its own debits',
     edits: [{ kind: 'policy', table: 'vr.debit_correction', policy: 'tenant_scope', using: 'true' }],
     probes: [DEBIT_TAKEN_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U371',
+    title: 'A statement with holes says that everything matches',
+    property: 'A statement matches only if it is the whole of its period',
+    foundation: NOT_ALL_MATCHED,
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: '  v_gaps := vr.statement_gaps(s);',
+      replace: '  v_gaps := \'{}\'; -- UNSAFE: the statement is taken as whole',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U372',
+    title: 'An export of an unverified source counts as a statement',
+    property: 'What nobody vouches for never shows that the books are right',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: '    (\'UNVERIFIED\', s.authenticity <> \'VERIFIED\'',
+      replace: '    -- UNSAFE: the source is not looked at\n    (\'UNVERIFIED\', false AND s.authenticity <> \'VERIFIED\'',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U373',
+    title: 'An export without one of its pages is whole',
+    property: 'Each page that the export says it has was collected',
+    foundation: CHECKSUM,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: '    (\'PAGES\', cardinality(s.page_hashes)',
+      replace: '    -- UNSAFE: the pages are not counted\n    (\'PAGES\', false AND cardinality(s.page_hashes)',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U374',
+    title: 'An export without one of its lines is whole',
+    property: 'As many lines came as the export says it has',
+    foundation: CHECKSUM,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: '    (\'LINES\', s.lines_received',
+      replace: '    -- UNSAFE: the lines are not counted\n    (\'LINES\', false AND s.lines_received',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U375',
+    title: 'Nobody adds up a statement',
+    property: 'The opening balance and the lines give the closing balance, to the last unit',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: '    (\'BALANCE\', s.opening_balance',
+      replace: '    -- UNSAFE: nobody adds up\n    (\'BALANCE\', false AND s.opening_balance',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U376',
+    title: 'An export taken before its period ended is whole',
+    property: 'What happens after the export was taken is not in it',
+    foundation: NOT_ALL_MATCHED,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: '    (\'PERIOD_OPEN\', s.collected_at',
+      replace: '    -- UNSAFE: an export may be early\n    (\'PERIOD_OPEN\', false AND s.collected_at',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U377',
+    title: 'A line of another time is in the statement',
+    property: 'Each line happened within the period, from its beginning until just before its end',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: '    (\'LINE_PERIOD\', EXISTS',
+      replace: '    -- UNSAFE: a line may be of any time\n    (\'LINE_PERIOD\', false AND EXISTS',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U378',
+    title: 'A movement is in the statements twice',
+    property: 'One movement is one line of one statement',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: '    (\'DUPLICATE\', EXISTS',
+      replace: '    -- UNSAFE: a line may be there twice\n    (\'DUPLICATE\', false AND EXISTS',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U379',
+    title: 'A statement matches after a time that no statement covers',
+    property: 'The statements are one chain from the first movement on',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: 'ELSE v_before.period_to < s.period_from END',
+      replace: 'ELSE false END -- UNSAFE: the hole before the period is not seen\n',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U380',
+    title: 'Money that was there before the first statement is not asked about',
+    property: 'The first statement begins with nothing, or its opening balance has a history that nobody showed',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: 'WHEN v_before.statement_id IS NULL THEN s.opening_balance <> 0',
+      replace: 'WHEN v_before.statement_id IS NULL THEN false /* UNSAFE: the money before is not asked about */',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U381',
+    title: 'Two statements tell of the same time',
+    property: 'A period is in one statement',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: '    (\'OVERLAP\', EXISTS',
+      replace: '    -- UNSAFE: periods may overlap\n    (\'OVERLAP\', false AND EXISTS',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U382',
+    title: 'A statement begins with another balance than the one before it ended with',
+    property: 'Neighbouring statements continue one balance',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: '    (\'CONTINUITY\', EXISTS',
+      replace: '    -- UNSAFE: balances need not continue\n    (\'CONTINUITY\', false AND EXISTS',
+    }],
+    probes: [STATEMENT_HOLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U383',
+    title: 'A line that the books do not have is passed over',
+    property: 'Every line of the processor is in the books, or it is shown',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: STATEMENT_BREAKS_FN,
+      find: '     AND (r.movement_ref IS NULL OR (l.event_type',
+      replace: '     AND (false /* UNSAFE: an unknown line is passed over */ OR (l.event_type',
+    }],
+    probes: [STATEMENT_BREAKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U384',
+    title: 'Another amount matches',
+    property: 'A movement matches only with the same amount',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: STATEMENT_BREAKS_FN,
+      find: '(l.event_type, l.direction, l.amount) <> (r.event_type, r.direction, r.amount)',
+      replace: '(l.event_type, l.direction) <> (r.event_type, r.direction) /* UNSAFE: any amount matches */',
+    }],
+    probes: [STATEMENT_BREAKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U385',
+    title: 'A line matches by its reference and its amount alone',
+    property: 'A movement matches only as the same event, in the same direction',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: STATEMENT_BREAKS_FN,
+      find: '(l.event_type, l.direction, l.amount) <> (r.event_type, r.direction, r.amount)',
+      replace: 'l.amount <> r.amount /* UNSAFE: any event and direction match */',
+    }],
+    probes: [STATEMENT_BREAKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U386',
+    title: 'The debit of another execution matches',
+    property: 'A debit matches only for the execution that the books name, if the statement names one',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: STATEMENT_BREAKS_FN,
+      find: '          OR l.related_ref <> r.related_ref)',
+      replace: '          OR false) /* UNSAFE: any execution matches */',
+    }],
+    probes: [STATEMENT_BREAKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U387',
+    title: 'A recorded movement that no statement shows is passed over',
+    property: 'What the books recorded, the processor shows, or it is missing',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: STATEMENT_BREAKS_FN,
+      find: '     AND NOT EXISTS (SELECT 1 FROM shown l WHERE l.movement_ref = r.movement_ref)',
+      replace: '     AND false /* UNSAFE: nothing is missing */',
+    }],
+    probes: [STATEMENT_MISSING],
+    expect: 'killed',
+  },
+  {
+    id: 'U388',
+    title: 'A movement of the next period is missing in this one',
+    property: 'A statement answers only for what the kernel heard of before the period ended',
+    edits: [{
+      kind: 'function', fn: STATEMENT_BREAKS_FN,
+      find: 'r.perimeter_id = s.perimeter_id AND r.received_at < s.period_to',
+      replace: 'r.perimeter_id = s.perimeter_id /* UNSAFE: whenever it was heard of */',
+    }],
+    probes: [STATEMENT_MISSING],
+    expect: 'killed',
+  },
+  {
+    id: 'U389',
+    title: 'A statement is compared with what was recorded before the corrections',
+    property: 'The books are what is in force, after every correction',
+    edits: [{
+      kind: 'function', fn: STATEMENT_BREAKS_FN,
+      find: '    LEFT JOIN vr.recorded_movement r ON r.perimeter_id',
+      replace: '    LEFT JOIN (SELECT v.perimeter_id, v.movement_ref, v.event_type, v.direction, v.related_ref, m.amount\n                 FROM vr.recorded_movement v JOIN vr.external_movement m USING (perimeter_id, movement_ref)) r -- UNSAFE: as first recorded\n      ON r.perimeter_id',
+    }],
+    probes: [STATEMENT_CORRECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U390',
+    title: 'More leaves the account for a settlement than is owed',
+    property: 'All the lines of an obligation are at most its amount',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: STATEMENT_BREAKS_FN,
+      find: '     AND (o.obligation IS NULL OR o.sent > o.amount)',
+      replace: '     AND o.obligation IS NULL /* UNSAFE: any amount leaves */',
+    }],
+    probes: [STATEMENT_SETTLED],
+    expect: 'killed',
+  },
+  {
+    id: 'U391',
+    title: 'The bank received a settlement that the processor does not show',
+    property: 'What arrived has left the account by a line of its statement',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: STATEMENT_BREAKS_FN,
+      find: 'FROM owed o WHERE o.arrived > coalesce(o.sent, 0)',
+      replace: 'FROM owed o WHERE false /* UNSAFE: what arrived is not compared */',
+    }],
+    probes: [STATEMENT_SETTLED],
+    expect: 'killed',
+  },
+  {
+    id: 'U392',
+    title: 'Nothing stops when the statement and the books differ',
+    property: 'What a comparison finds anew freezes the perimeter until two people lift it',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: '    PERFORM vr.freeze_book(',
+      replace: '    -- UNSAFE: the perimeter stays open\n    PERFORM concat(',
+    }],
+    probes: [STATEMENT_BREAKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U393',
+    title: 'What two people have seen freezes the perimeter again',
+    property: 'A freeze that two people lifted knowing a break comes back only with another finding',
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: '  v_froze := v_new > 0 OR',
+      replace: '  v_froze := jsonb_array_length(v_breaks) > 0 /* UNSAFE: known or not */ OR',
+    }],
+    probes: [STATEMENT_BREAKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U394',
+    title: 'A statement that was replaced is compared',
+    property: 'Only the latest export of a period speaks for it',
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: '  IF NOT EXISTS (SELECT 1 FROM vr.statement_in_force x WHERE x.statement_id = s.statement_id) THEN',
+      replace: '  IF false THEN -- UNSAFE: any version is compared',
+    }],
+    probes: [STATEMENT_VERSIONS],
+    expect: 'killed',
+  },
+  {
+    id: 'U395',
+    title: 'A comparison does not wait for the movement being recorded',
+    property: 'A comparison and a recognition of one perimeter come one after the other',
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: '  v_book := vr.lock_book_for_perimeter(c.tenant_id, s.perimeter_id, s.asset_id);',
+      replace: '  SELECT * INTO STRICT v_book FROM vr.book WHERE book_id = s.book_id; -- UNSAFE: the book is not locked',
+    }],
+    probes: [STATEMENT_VERSIONS],
+    expect: 'killed',
+  },
+  {
+    id: 'U396',
+    title: 'An export delivered again with other content passes for the first one',
+    property: 'One reference is one export; other content under it is a conflict',
+    foundation: CHECKSUM,
+    edits: [{
+      kind: 'function', fn: RECORD_STATEMENT,
+      find: '    IF s.payload_hash <> v_hash THEN',
+      replace: '    IF false THEN -- UNSAFE: the content is not compared',
+    }],
+    probes: [STATEMENT_VERSIONS],
+    expect: 'killed',
+  },
+  {
+    id: 'U397',
+    title: 'The statement of another account is recorded',
+    property: 'A statement is of the account that the perimeter names',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: RECORD_STATEMENT,
+      find: '  IF p_account_ref IS DISTINCT FROM v_account THEN',
+      replace: '  IF false THEN -- UNSAFE: the account is not compared',
+    }],
+    probes: [STATEMENT_RECORDS],
+    expect: 'killed',
+  },
+  {
+    id: 'U398',
+    title: 'Whoever lifts a freeze is not told of the statements',
+    property: 'Two people lift a freeze knowing which statements do not match',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: BOOK_EXPOSURE,
+      find: 'CASE b.book_class WHEN \'SERVICING\' THEN vr.statement_exposure(b.perimeter_id) END,',
+      replace: 'NULL, -- UNSAFE: the statements are not shown',
+    }],
+    probes: [STATEMENT_EXPOSED],
+    expect: 'killed',
+  },
+  {
+    id: 'U399',
+    title: 'The statements match beyond one that does not',
+    property: 'What is shown as matched has no hole before it',
+    foundation: NOT_ALL_MATCHED,
+    edits: [{
+      kind: 'function', fn: 'vr.statement_exposure(uuid)',
+      find: 'FILTER (WHERE x.matched_so_far)',
+      replace: 'FILTER (WHERE x.state = \'MATCHED\' /* UNSAFE: a hole before it is not seen */)',
+    }],
+    probes: [STATEMENT_EXPOSED],
+    expect: 'killed',
+  },
+  {
+    id: 'U400',
+    title: 'A line is added to a statement that was recorded',
+    property: 'Whoever writes it, the lines of a statement are what its header counts',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr.check_statement_lines(uuid)',
+      find: '  IF FOUND THEN',
+      replace: '  IF false THEN -- UNSAFE: the lines are not counted',
+    }],
+    probes: [STATEMENT_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U401',
+    title: 'A comparison says less than it found',
+    property: 'Whoever writes it, the breaks of a comparison are what it counts',
+    foundation: TYPED_COMMANDS,
+    edits: [{
+      kind: 'function', fn: 'vr.check_comparison_breaks(uuid)',
+      find: '  IF v_count IS DISTINCT FROM',
+      replace: '  RETURN; -- UNSAFE: the breaks are not counted\n  IF v_count IS DISTINCT FROM',
+    }],
+    probes: [STATEMENT_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U402',
+    title: 'Every tenant reads the statements of every other',
+    property: 'Each tenant sees only the statements of its own account',
+    edits: [{ kind: 'policy', table: 'vr.statement', policy: 'tenant_scope', using: 'true' }],
+    probes: [STATEMENT_RECORDS],
     expect: 'killed',
   },
 ];

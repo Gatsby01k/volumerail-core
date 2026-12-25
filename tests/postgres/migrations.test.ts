@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0039).
+// rows written before them (0030 to 0043).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -12,12 +12,12 @@ import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '..
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume, approveUnfreeze,
-  assertBookIntegrity, batchFacts, bound, collect, collectedAmount, collectionFee, collectionStatement, commitBatch, conn, copyDatabase, creditedTotal, databaseAt, debitStatement, dispatch,
-  dispatchReceipt, dropDatabase, executed, executedPayout, fee, feeStatement, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsWorld,
+  assertBookIntegrity, batchFacts, bound, collect, collectedAmount, collectionFee, collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, debitStatement, dispatch,
+  dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsWorld,
   merchantWorld, nonZero, notExecuted, notificationChannel, orderFacts, orderState, orderStates, payout, payoutFee, PAYOUT_LIMITS, platformWorld,
   prefund, proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, reportReturn,
-  returnedAmount, row, SERVICE_SCOPES, settlementReceipt, state, uid, uuid, worldIn, type Proposed,
+  returnedAmount, row, scalar, SERVICE_SCOPES, settlementReceipt, state, uid, uuid, worldIn, type Proposed, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -508,6 +508,37 @@ describe('migrations', () => {
     assert.deepEqual([await orderState(wrong.order_id, db), await orderState(paid.order_id, db), await orderState(held.order_id, db)],
       ['EXECUTED', 'UNKNOWN', 'RESERVED']);
     assert.equal((await nonZero(w.book, db)).X900, 175n);
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0043 applies over movements recorded before it: a statement is compared with them, and a freeze proposed to be lifted '
+     + 'before it is proposed anew', async () => {
+    const database = await databaseAt('vr_upgrade', '0042');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const f = await financeFor(w.tenant, database);
+    await prefund(w, '1000');
+    const paid = await executedPayout(w, '100');
+    const taken = await collect(w, '300');
+    const disputed = `exec-${uid()}`;
+    await executed(w, uuid(), '50', { movementRef: disputed });
+    const lift = await proposeUnfreeze(w);
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0043_statement_reconciliation');
+    await rejectsWith(approveUnfreeze(f.checkerB, lift), 'VR412', /exposure changed after the proposal; propose again/);
+    const funds = await scalar<string>(
+      `SELECT movement_ref FROM vr.external_movement WHERE classification = 'PREFUND' AND tenant_id = $1`, [w.tenant], db);
+    const lines: StatementLine[] = [
+      { movement_ref: funds, event_type: 'PREFUND_RECEIPT', direction: 'CREDIT', amount: '1000' },
+      { movement_ref: paid.debit, event_type: 'EXECUTED', direction: 'DEBIT', amount: '100', related_ref: paid.provider_execution_id },
+      { movement_ref: taken.movementRef, event_type: 'COLLECTION_CREDIT', direction: 'CREDIT', amount: '300' },
+      { movement_ref: disputed, event_type: 'EXECUTED', direction: 'DEBIT', amount: '50' },
+    ];
+    const whole = await exportStatement(w, lines, { db });
+    assert.equal((await compareStatement(w, whole)).state, 'MATCHED');
+    await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
+    const lacking = await compareStatement(w, await exportStatement(w, lines.slice(0, 3), { to: whole.to, db }));
+    assert.deepEqual([lacking.state, lacking.breaks, lacking.froze], ['BREAKS', 1, true]);
     await assertBookIntegrity(w.book, db);
   });
 

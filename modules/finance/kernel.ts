@@ -18,12 +18,12 @@ export const COMMANDS = [
   // gateway
   'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold',
   // evidence
-  'record_observation',
+  'record_observation', 'record_statement',
   // reconciliation
   'recognize_prefund', 'recognize_collection', 'release_collection', 'recognize_collection_fee',
   'recognize_execution', 'recognize_no_execution', 'recognize_fee', 'register_bank_receipt', 'allocate_receipt',
   'reconstruct_dispatch', 'reconstruct_settlement', 'claim_notifications', 'report_notification',
-  'report_payment_reversal',
+  'report_payment_reversal', 'compare_statement',
   // operations
   'pause_tenant', 'commit_settlement', 'apply_freeze', 'revoke_settlement_destination', 'propose_resume',
   'propose_unfreeze', 'propose_payout_limits', 'lower_payout_limits', 'disable_notification_channel',

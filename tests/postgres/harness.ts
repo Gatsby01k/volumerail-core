@@ -1179,6 +1179,9 @@ export async function behindTheTriggers(sql: string, params: unknown[], db: pg.P
     await client.query('SET LOCAL session_replication_role = replica');
     await client.query(sql, params);
     await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
   } finally {
     client.release();
   }

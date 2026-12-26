@@ -1,6 +1,6 @@
 {
   "$comment": "P0 journal kinds and the only (side, chart) lines each may post. Source: Master Foundation v1.2.0, financial specification §5 (J01-J17, deficit example); R05 and X01 are the P0 release and exception journals; R01 is the linked reversal of a corrected prefund (migration 0010); R02 and R03 are the linked reversals of a corrected collection and of its release (migration 0040); R04 and R08 are the linked reversals of a corrected collection fee and outgoing fee, R09 takes back the part of a released fee cap that a corrected fee needs, and X03 is the linked reversal of the disputed part of a corrected fee (migration 0041); R06 is the linked reversal of a corrected execution and X04 that of a corrected disputed debit (migration 0042); R07 is the external reversal of an executed payment (migration 0038); X02 is the return of a disputed debit that X01 recorded (migration 0039); R11 is the credit note of a paid invoice and R12 its repayment (migration 0037). Amount rules: integer minor units, every journal balances.",
-  "version": "p0-2026-12-25.2",
+  "version": "p0-2026-12-26.1",
   "kinds": {
     "J01": { "book_class": "SERVICING", "lines": [["D", "P100"], ["C", "M200"]] },
     "J02": { "book_class": "SERVICING", "lines": [["D", "P110"], ["C", "M210"]] },

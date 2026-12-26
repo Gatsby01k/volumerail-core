@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0044).
+// rows written before them (0030 to 0045).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -17,7 +17,7 @@ import {
   merchantWorld, nonZero, notExecuted, notificationChannel, orderFacts, orderState, orderStates, payout, payoutFee, PAYOUT_LIMITS, platformWorld,
   prefund, proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, reportReturn,
-  returnedAmount, row, scalar, SERVICE_SCOPES, settlementReceipt, state, uid, uuid, worldIn, type ExportInput, type Proposed, type StatementLine,
+  returnedAmount, row, scalar, SERVICE_SCOPES, settlementReceipt, sleep, state, uid, uuid, worldIn, type ExportInput, type Proposed, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -573,6 +573,54 @@ describe('migrations', () => {
     await w.gateway.call('commit_dispatch', [held.instruction_id]);
     const anew = await proposeLimits(w.ops, w.book, { ...limits, payout_velocity_seconds: 60 });
     await f.checkerB.call('approve_payout_limits', [anew.proposal_id, anew.payload_digest]);
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0045 applies over payments, holds, batches and channels that wait already: each stays as it was, and the next check '
+     + 'announces it since it began to wait', async () => {
+    const database = await databaseAt('vr_upgrade', '0044');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const f = await financeFor(w.tenant, database);
+    await notificationChannel(w.tenant, 'payouts', ['order.reserved'], { database });
+    await prefund(w, '5000');
+    const d = await approveDestination(w, f);
+    const late = await proposeBatch(f.makerA, w.book, d.destination_id, ['300'], { dueAt: new Date(Date.now() - 60_000) });
+    await approveBatch(f.checkerB, late);
+    await commitBatch(w.ops, late.proposal_id, late.payload_digest);
+    // Payments that were committed, executed, proven not executed and cancelled, and one held for a second.
+    const died = await payout(w, { amount: '100' });
+    await w.gateway.call('commit_dispatch', [died.instruction_id]);
+    await executedPayout(w, '50');
+    const failed = await payout(w, { amount: '30' });
+    await dispatch(w, failed.instruction_id);
+    await notExecuted(w, failed.provider_execution_id);
+    await w.api.call('cancel_order', [(await payout(w, { amount: '20' })).order_id]);
+    await payout(w, { amount: '10', holdSeconds: 1 });
+    const facts = async () => ({
+      orders: (await db.query('SELECT * FROM vr.payment_order ORDER BY created_at')).rows,
+      instructions: (await db.query('SELECT * FROM vr.execution_instruction ORDER BY instruction_id')).rows,
+      batches: (await db.query('SELECT * FROM vr.settlement_batch')).rows,
+      deliveries: (await db.query('SELECT * FROM vr.notification_delivery ORDER BY created_at')).rows,
+      balances: await nonZero(w.book, db),
+    });
+    const before = await facts();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0045_overdue_work');
+    assert.deepEqual(await facts(), before);
+    await sleep(2100);
+    const r = await w.recon.call<{ books: { announced: number }[]; channels: { level: string; waiting: number }[] }>(
+      'check_overdue_work', [1, 1]);
+    assert.deepEqual([r.books.map((b) => b.announced), r.channels.map((c) => [c.level, c.waiting])], [[3], [['BEHIND', 5]]]);
+    const { rows } = await db.query(
+      `SELECT a.kind, a.amount::int, a.waiting_since = coalesce(b.due_at, CASE a.kind WHEN 'HOLD' THEN h.expires_at
+                                                                                      ELSE i.dispatch_committed_at END) AS since
+         FROM vr.overdue_alert a LEFT JOIN vr.settlement_batch b USING (batch_id)
+         LEFT JOIN vr.reservation h USING (order_id) LEFT JOIN vr.execution_instruction i USING (order_id)
+        ORDER BY a.waiting_since`);
+    assert.deepEqual(rows, [{ kind: 'SETTLEMENT', amount: 300, since: true }, { kind: 'RESULT', amount: 100, since: true },
+                            { kind: 'HOLD', amount: 10, since: true }]);
+    assert.deepEqual(await facts(), before);
     await assertBookIntegrity(w.book, db);
   });
 

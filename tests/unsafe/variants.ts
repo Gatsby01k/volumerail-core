@@ -98,6 +98,7 @@ const T = {
   debitCorrections: 'tests/postgres/debit-corrections.test.ts',
   statements: 'tests/postgres/statements.test.ts',
   lateStatements: 'tests/postgres/late-statements.test.ts',
+  overdue: 'tests/postgres/overdue.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -370,6 +371,25 @@ const FIRST_MOVEMENT = { file: T.lateStatements, test: 'without any statement th
 const GO_ON_LONGER = { file: T.lateStatements, test: 'two people let a book go on without a statement for longer' };
 const TOLD_ONCE = { file: T.lateStatements, test: 'each change is announced once' };
 const OWN_BOOKS = { file: T.lateStatements, test: 'reconciliation checks the books of its own tenant' };
+const WAITS_TOO_LONG = 'Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement '
+                     + 'matter as much as HTTP uptime"';
+const UNKNOWN_AGE = 'Operational controls: "Unknown payout age >5 minutes is a proposed investigation trigger, not a '
+                  + 'declaration of failure"';
+const OVERDUE_RESIDUAL = 'Screens, merchant settlement: "Partial receipt shows remaining amount; no batch-wide success on one '
+                       + 'receipt; overdue residual value"';
+const OVERDUE_WORK = 'vr.overdue_work(uuid,timestamp with time zone,integer)';
+const CHANNEL_BACKLOG = 'vr.channel_backlog(uuid,uuid,timestamp with time zone,integer)';
+const BACKLOG_NEWS = 'vr.backlog_is_news(uuid,text,integer)';
+const CHECK_OVERDUE = 'vr_api.check_overdue_work(integer,integer,integer)';
+const NO_RESULT = { file: T.overdue, test: 'a payment without a result is announced once' };
+const WAITS_AGAIN = { file: T.overdue, test: 'a payment whose execution was taken back waits again' };
+const RESULT_RACE = { file: T.overdue, test: 'a result that comes while the check runs is not followed by an alert' };
+const EXPIRED_HOLD = { file: T.overdue, test: 'a hold that expired and was not released is announced' };
+const PAST_DUE = { file: T.overdue, test: 'a settlement past its due time is announced with what remains' };
+const SO_MANY = { file: T.overdue, test: 'one check announces at most so many' };
+const FALLS_BEHIND = { file: T.overdue, test: 'a channel that falls behind is announced once' };
+const CHANNEL_RACE = { file: T.overdue, test: 'two checks at once announce one change of a channel' };
+const OWN_ALERTS = { file: T.overdue, test: 'only the reconciliation login of a tenant checks' };
 
 const VELOCITY_CAPS = 'Threat model, payout API key compromise: "velocity caps and merchant customer validation"';
 const WITHIN_CAPS = 'Approval envelope: "Ordinary small payouts can use policy-approved merchant API authority within caps '
@@ -5534,6 +5554,386 @@ const LISTED: UnsafeVariant[] = [
     property: 'Each tenant sees only the changes of its own books',
     edits: [{ kind: 'policy', table: 'vr.statement_coverage_change', policy: 'tenant_scope', using: 'true' }],
     probes: [OWN_BOOKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U424',
+    title: 'A payment whose gateway died before the send waits unheard',
+    property: 'Every payment that was committed for dispatch is waited for, whatever the gateway did next',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'o.state IN (\'DISPATCH_COMMITTED\', \'PROCESSING\', \'UNKNOWN\')',
+      replace: 'o.state IN (\'PROCESSING\', \'UNKNOWN\') /* UNSAFE: only what was sent */',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U425',
+    title: 'An acknowledgement passes for a result',
+    property: 'A payment that the provider acknowledged is neither executed nor proven not executed',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'o.state IN (\'DISPATCH_COMMITTED\', \'PROCESSING\', \'UNKNOWN\')',
+      replace: 'o.state IN (\'DISPATCH_COMMITTED\', \'UNKNOWN\') /* UNSAFE: the provider answered */',
+    }],
+    probes: [SO_MANY],
+    expect: 'killed',
+  },
+  {
+    id: 'U426',
+    title: 'A refund without a result waits unheard',
+    property: 'A refund waits for its result as a payout does',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'o.state IN (\'DISPATCH_COMMITTED\', \'PROCESSING\', \'UNKNOWN\')',
+      replace: 'o.state IN (\'DISPATCH_COMMITTED\', \'PROCESSING\', \'UNKNOWN\') AND o.direction = \'PAYOUT\' /* UNSAFE */',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U427',
+    title: 'Every poll of the provider starts the time again',
+    property: 'A payment waits since its commitment for dispatch',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'greatest(i.dispatch_committed_at,',
+      replace: 'greatest(i.updated_at /* UNSAFE: since the last poll */,',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U428',
+    title: 'A payment whose execution was taken back waits unheard',
+    property: 'A payment that lost its execution waits again since then, and is announced again',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'WHERE k.instruction_id = i.instruction_id AND k.original_class = \'EXECUTION\'',
+      replace: 'WHERE false /* UNSAFE: the correction does not count */',
+    }],
+    probes: [WAITS_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U429',
+    title: 'The alert says that a payment was sent which never was',
+    property: 'Whoever investigates sees whether the send was ever authorized',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'EXISTS (SELECT 1 FROM vr.send_authorization z WHERE z.instruction_id = i.instruction_id)',
+      replace: 'true /* UNSAFE: not looked up */',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U430',
+    title: 'Time decides that a payment is unknown',
+    property: 'An alert changes nothing about a payment: it is no result',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: '        ELSE\n          PERFORM vr.emit(c.tenant_id, CASE w.kind WHEN \'HOLD\'',
+      replace: '        ELSE\n          UPDATE vr.payment_order SET state = \'UNKNOWN\' WHERE order_id = w.order_id AND state = \'DISPATCH_COMMITTED\'; -- UNSAFE\n          PERFORM vr.emit(c.tenant_id, CASE w.kind WHEN \'HOLD\'',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U431',
+    title: 'What was announced is announced at every check',
+    property: 'A payment is announced once for each time that it waits',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'AND a.waiting_since = w.since) END',
+      replace: 'AND a.waiting_since = w.since AND false /* UNSAFE: what was said is forgotten */) END',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U432',
+    title: 'A result and its alert cross each other',
+    property: 'A book with news is locked and looked at again: no alert follows the result',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: '      PERFORM vr.lock_servicing_book(c.tenant_id, v_book);',
+      replace: '      -- UNSAFE: the book is not locked',
+    }],
+    probes: [RESULT_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U433',
+    title: 'A hold that nobody releases waits unheard',
+    property: 'An expired hold that still takes money from what is available is announced',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'o.state = \'RESERVED\'',
+      replace: 'false /* UNSAFE: holds are not looked at */',
+    }],
+    probes: [EXPIRED_HOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U434',
+    title: 'A hold in time is announced as overdue',
+    property: 'A hold waits for its release only since it expired',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'r.expires_at, make_interval(secs => p_result_seconds)',
+      replace: 'r.created_at /* UNSAFE */, make_interval(secs => p_result_seconds)',
+    }],
+    probes: [EXPIRED_HOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U435',
+    title: 'An expired hold is announced without its fee cap',
+    property: 'The alert names all the money that the hold takes',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'r.principal_amount + r.fee_cap',
+      replace: 'r.principal_amount /* UNSAFE: the fee is held too */',
+    }],
+    probes: [EXPIRED_HOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U436',
+    title: 'The monitoring that names no time pages at once',
+    property: 'Without another word from the monitoring five minutes pass before an alert',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: 'p_result_seconds integer DEFAULT 300',
+      replace: 'p_result_seconds integer DEFAULT 1 /* UNSAFE */',
+    }],
+    probes: [EXPIRED_HOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U437',
+    title: 'A settlement that nobody committed is never late',
+    property: 'An approved batch is overdue after its due time, committed or not',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.state IN (\'APPROVED\', \'COMMITTED\', \'PARTIAL\')',
+      replace: 'b.state IN (\'COMMITTED\', \'PARTIAL\') /* UNSAFE: only what was sent */',
+    }],
+    probes: [PAST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U438',
+    title: 'One receipt hides that the rest is late',
+    property: 'A batch that arrived in part is overdue with its remainder',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.state IN (\'APPROVED\', \'COMMITTED\', \'PARTIAL\')',
+      replace: 'b.state IN (\'APPROVED\', \'COMMITTED\') /* UNSAFE: money arrived */',
+    }],
+    probes: [PAST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U439',
+    title: 'A cancelled settlement is late for ever',
+    property: 'A cancelled batch owes nothing',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.state IN (\'APPROVED\', \'COMMITTED\', \'PARTIAL\')',
+      replace: 'b.state <> \'RECEIVED\' /* UNSAFE: also a cancelled one */',
+    }],
+    probes: [PAST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U440',
+    title: 'An overdue settlement is announced with its whole total',
+    property: 'The alert names what remains after the receipts',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.total - b.discharged_total, b.due_at',
+      replace: 'b.total /* UNSAFE: receipts do not count */, b.due_at',
+    }],
+    probes: [PAST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U441',
+    title: 'A late settlement is given the time of a payment on top',
+    property: 'A batch is overdue at its own due time',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.due_at, make_interval()',
+      replace: 'b.due_at, make_interval(secs => p_result_seconds) /* UNSAFE */',
+    }],
+    probes: [PAST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U442',
+    title: 'One check announces without an end',
+    property: 'One check holds a book for at most so many announcements',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: 'LIMIT v_left LOOP',
+      replace: 'LOOP -- UNSAFE: all at once',
+    }],
+    probes: [SO_MANY],
+    expect: 'killed',
+  },
+  {
+    id: 'U443',
+    title: 'The oldest payment is announced last',
+    property: 'The oldest is announced first',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: 'ORDER BY y.waiting_since,',
+      replace: 'ORDER BY y.waiting_since DESC /* UNSAFE */,',
+    }],
+    probes: [SO_MANY],
+    expect: 'killed',
+  },
+  {
+    id: 'U444',
+    title: 'A channel that fails announces itself for ever',
+    property: 'The announcement of a backlog does not count in any backlog',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHANNEL_BACKLOG,
+      find: 'AND o.event_type <> \'notification_channel.backlog_changed\'',
+      replace: '/* UNSAFE: every event counts */',
+    }],
+    probes: [FALLS_BEHIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U445',
+    title: 'A channel that gave up on everything passes for current',
+    property: 'A channel that delivered nothing since it gave up is behind, also when nothing waits',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHANNEL_BACKLOG,
+      find: 'WHEN d.given_up > 0 AND NOT EXISTS',
+      replace: 'WHEN false /* UNSAFE */ AND NOT EXISTS',
+    }],
+    probes: [FALLS_BEHIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U446',
+    title: 'An event that is lost between two checks is lost in silence',
+    property: 'Whoever reads a channel hears that it gave up on an event, also when the next one arrived',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: BACKLOG_NEWS,
+      find: 'OR (p_level = \'CURRENT\' AND p_given_up > x.given_up)',
+      replace: '/* UNSAFE: only the level counts */',
+    }],
+    probes: [FALLS_BEHIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U447',
+    title: 'Every check announces a channel that is behind',
+    property: 'A channel that stays behind is announced once',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: BACKLOG_NEWS,
+      find: 'SELECT x.level <> p_level OR',
+      replace: 'SELECT x.level <> p_level OR p_level = \'BEHIND\' /* UNSAFE */ OR',
+    }],
+    probes: [FALLS_BEHIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U448',
+    title: 'A channel that was disabled is behind for ever',
+    property: 'Only an active channel owes a delivery',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHANNEL_BACKLOG,
+      find: 'AND ch.state = \'ACTIVE\'',
+      replace: '/* UNSAFE: also a disabled one */',
+    }],
+    probes: [FALLS_BEHIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U449',
+    title: 'Two checks at once announce one channel twice',
+    property: 'A check that waited for the channel looks again',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: '      IF vr.backlog_is_news(v.channel_id, v.level, v.given_up) THEN\n        INSERT',
+      replace: '      IF true THEN -- UNSAFE: what the other check wrote is not looked at\n        INSERT',
+    }],
+    probes: [CHANNEL_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U450',
+    title: 'Two checks at once read one channel before either wrote',
+    property: 'A check holds the channel that it has news about: another one waits and then sees it',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: '      PERFORM 1 FROM vr.notification_channel ch WHERE ch.channel_id = v.channel_id FOR NO KEY UPDATE;',
+      replace: '      -- UNSAFE: the channel is not held',
+    }],
+    probes: [CHANNEL_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U451',
+    title: 'The check of one tenant covers every tenant',
+    property: 'A reconciliation login checks the books of its own tenant',
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: 'WHERE b.tenant_id = c.tenant_id AND b.book_class = \'SERVICING\'',
+      replace: 'WHERE b.book_class = \'SERVICING\' /* UNSAFE: of every tenant */',
+    }],
+    probes: [OWN_ALERTS],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U452',
+    title: 'Every tenant reads which payments of every other wait',
+    property: 'Each tenant sees only the announcements about its own books',
+    edits: [{ kind: 'policy', table: 'vr.overdue_alert', policy: 'tenant_scope', using: 'true' }],
+    probes: [OWN_ALERTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U453',
+    title: 'Every tenant reads how far the channels of every other are behind',
+    property: 'Each tenant sees only the announcements about its own channels',
+    edits: [{ kind: 'policy', table: 'vr.channel_backlog_change', policy: 'tenant_scope', using: 'true' }],
+    probes: [OWN_ALERTS],
     expect: 'killed',
   },
 ];

@@ -31,7 +31,8 @@ const roleVersion = (party: string, role: 'MERCHANT' | 'FUND_HOLDER', version: n
     + 'FROM vr.party_role WHERE party_id = $1 AND role = $2 AND version = $3', [party, role, version]);
 
 /** What a book's exposure says of the roles, the settlements and the limits (0031, 0033) while both parties hold the role
- *  they were first granted and the book has no destination, no approved batch and no statement (0043). */
+ *  they were first granted and the book has no destination, no approved batch and no statement (0043): payments stop four days
+ *  after its first movement (0044). */
 const standing = async (w: MerchantWorld) => {
   const { limits, version } = await limitsOf(w.book);
   return {
@@ -39,7 +40,8 @@ const standing = async (w: MerchantWorld) => {
     fund_holder_role: { party_id: w.processorParty, in_force: 1,
                         versions: [await roleVersion(w.processorParty, 'FUND_HOLDER', 1)] },
     settlement_destination: null, payout_limits: { ...limits, version }, approved_batches: [],
-    statements: { matched_until: null, open: [] },
+    statements: { matched_until: null, open: [], complete_until: null, stops_at: await scalar<string | null>(
+      `SELECT vr.utc_text(min(recorded_at) + interval '96 hours') FROM vr.external_movement WHERE perimeter_id = $1`, [w.perimeter]) },
   };
 };
 

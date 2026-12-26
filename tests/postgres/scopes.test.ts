@@ -98,8 +98,8 @@ describe('api key scopes', () => {
 
     // Nor reach another tenant, nor raise a limit: no book of its own to change, and no command for it.
     await rejectsWith(refund(key, theirs.collectionId, '100'), 'VR403', /original payment is not in the caller's scope/);
-    await rejectsWith(key.pool.query('SELECT vr_api.propose_payout_limits($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
-      [w.book, '1', '1', '1', 1, 3600, '1', 1, 'more', `risk-${uid()}`, 600]), '42501');
+    await rejectsWith(key.pool.query('SELECT vr_api.propose_payout_limits($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
+      [w.book, '1', '1', '1', 1, 3600, '1', 1, 1, 1, 'more', `risk-${uid()}`, 600]), '42501');
 
     // Without read, it reads none of its tenant's rows: what it did, it learned from the results.
     assert.equal((await key.pool.query('SELECT order_id FROM vr.payment_order')).rowCount, 0);

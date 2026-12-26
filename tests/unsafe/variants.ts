@@ -97,6 +97,7 @@ const T = {
   feeCorrections: 'tests/postgres/fee-corrections.test.ts',
   debitCorrections: 'tests/postgres/debit-corrections.test.ts',
   statements: 'tests/postgres/statements.test.ts',
+  lateStatements: 'tests/postgres/late-statements.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -105,6 +106,8 @@ const RECONSTRUCT = 'vr_api.reconstruct_dispatch(text,uuid,uuid,uuid,uuid,text,t
 // Since 0035 the dispatch that a receipt shows is recorded by one function, for a surviving order and a reconstructed one.
 const REBUILD_DISPATCH = 'vr.rebuild_dispatch(uuid,uuid,text,jsonb)';
 const GATE = 'vr.require_execution_open(vr.tenant,vr.book)';
+// Since 0044 the gate asks for a complete statement as well; what it asked before is here.
+const AUTHORITY_GATE = 'vr.require_execution_authority(vr.tenant,vr.book)';
 const CORRECTION_EVIDENCE = { file: T.corrections, test: 'a correction rests on a verified statement line about the same movement' };
 const APPROVE_DESTINATION = 'vr_api.approve_settlement_destination(uuid,text)';
 const DESTINATION_CHANGE = { file: T.destinations, test: 'a change of destination needs its own approval' };
@@ -351,6 +354,22 @@ const NO_TOLERANCE = 'Financial specification: "Match on processor account/refer
 const MISSING_EVIDENCE = 'Financial specification: "Missing or conflicting material evidence freezes new outgoing instructions '
                        + 'in that funding perimeter while reconciliation continues"';
 const NOT_ALL_MATCHED = 'Screens, reconciliation: "Incomplete export cannot show \'all matched\'"';
+const COVERAGE_PAUSES = 'P3, failures: "missed coverage and unmatched money trigger defined pauses"';
+const EVERY_PERIOD = 'Operational controls: "ingest every available statement period within one business day"';
+const SOURCE_COVERAGE = 'Operational controls: "source coverage and overdue settlement matter as much as HTTP uptime"';
+const DATABASE_TIME = 'Data model: "Use database time for lease/deadline checks"';
+const COVERAGE = 'vr.statement_coverage(vr.book,timestamp with time zone)';
+const STATEMENT_CHAIN = 'vr.statement_chain(uuid)';
+const RAISE_GATE = 'vr.require_raise_open(vr.tenant,vr.book,text[])';
+const COVERAGE_NEWS = 'vr.coverage_is_news(uuid,text,timestamp with time zone,timestamp with time zone)';
+const CHECK_COVERAGE = 'vr_api.check_statement_coverage()';
+const PAST_STOP = { file: T.lateStatements, test: 'past the stop nothing new goes out, by any command' };
+const ONLY_COMPLETE = { file: T.lateStatements, test: 'only complete statements count, one after another' };
+const LEAVES_HOLE = { file: T.lateStatements, test: 'a shorter export of an earlier period leaves a hole' };
+const FIRST_MOVEMENT = { file: T.lateStatements, test: 'without any statement the time counts from the first movement' };
+const GO_ON_LONGER = { file: T.lateStatements, test: 'two people let a book go on without a statement for longer' };
+const TOLD_ONCE = { file: T.lateStatements, test: 'each change is announced once' };
+const OWN_BOOKS = { file: T.lateStatements, test: 'reconciliation checks the books of its own tenant' };
 
 const VELOCITY_CAPS = 'Threat model, payout API key compromise: "velocity caps and merchant customer validation"';
 const WITHIN_CAPS = 'Approval envelope: "Ordinary small payouts can use policy-approved merchant API authority within caps '
@@ -361,7 +380,7 @@ const WINDOW = { file: T.velocity, test: 'the window: what payouts took leaves t
 const TOGETHER = { file: T.velocity, test: 'payouts accepted at the same time cannot pass the caps together' };
 const RISK_LIMIT = 'Approval envelope: "Mandatory independent approval: financial corrections, new settlement destination, '
                  + 'resumed compromised execution, risk-limit increase, release under exceptional evidence and route activation"';
-const LOWER_LIMITS = 'vr_api.lower_payout_limits(uuid,text,text,text,integer,integer,text,integer,text)';
+const LOWER_LIMITS = 'vr_api.lower_payout_limits(uuid,text,text,text,integer,integer,text,integer,integer,integer,text)';
 const KEY_THEFT_KNOWN = { file: T.beneficiaryCaps, test: 'payout API key compromise with a known beneficiary' };
 const PER_BENEFICIARY = { file: T.beneficiaryCaps, test: 'what counts against a beneficiary\'s caps' };
 const BENEFICIARY_USED = 'vr.beneficiary_velocity_used(uuid,vr.beneficiary_version,timestamp with time zone)';
@@ -671,7 +690,7 @@ const LISTED: UnsafeVariant[] = [
     property: "Execution needs the merchant's and the fund holder's roles in force (ADR11 registry)",
     foundation: 'ADR11: "No provider country list or source-code connector grants merchant eligibility"',
     edits: [{
-      kind: 'function', fn: GATE,
+      kind: 'function', fn: AUTHORITY_GATE,
       find: "    IF (vr.role_in_force(v_holder, 'FUND_HOLDER', p_book.asset_id, v_at)).party_role_id IS NULL THEN",
       replace: "    IF false THEN -- UNSAFE: the fund holder's role is not checked",
     }],
@@ -683,7 +702,7 @@ const LISTED: UnsafeVariant[] = [
     title: 'A role change does not wait for commands in flight',
     property: 'Once a role change has taken effect, nothing commits under the previous version',
     edits: [{
-      kind: 'function', fn: GATE,
+      kind: 'function', fn: AUTHORITY_GATE,
       find: '    PERFORM 1 FROM vr.party p WHERE p.party_id IN (p_book.merchant_party_id, v_holder) ORDER BY p.party_id FOR SHARE;',
       replace: '    -- UNSAFE: a role change does not wait for commands in flight',
     }],
@@ -5245,6 +5264,276 @@ const LISTED: UnsafeVariant[] = [
     property: 'Each tenant sees only the statements of its own account',
     edits: [{ kind: 'policy', table: 'vr.statement', policy: 'tenant_scope', using: 'true' }],
     probes: [STATEMENT_RECORDS],
+    expect: 'killed',
+  },
+  {
+    id: 'U403',
+    title: 'Money goes out however old the last statement is',
+    property: 'A book pays only as long as complete statements show the processor\'s account',
+    foundation: COVERAGE_PAUSES,
+    edits: [{
+      kind: 'function', fn: GATE,
+      find: '    IF v.level = \'STOPPED\' THEN',
+      replace: '    IF false THEN -- UNSAFE: nobody asks for a statement',
+    }],
+    probes: [PAST_STOP],
+    expect: 'killed',
+  },
+  {
+    id: 'U404',
+    title: 'The stop is measured when the command began',
+    property: 'The database\'s clock decides once the book is held: a payout that waited until the stop was over is refused',
+    foundation: DATABASE_TIME,
+    edits: [{
+      kind: 'function', fn: GATE,
+      find: 'clock_timestamp()',
+      replace: 'now() /* UNSAFE: the time at which the command began */',
+    }],
+    probes: [FIRST_MOVEMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U405',
+    title: 'A statement with a hole keeps the book going',
+    property: 'Only a complete statement shows the account: not one whose pages are missing',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: COVERAGE,
+      find: 's.state IN (\'MATCHED\', \'BREAKS\')',
+      replace: 's.state <> \'NOT_COMPARED\' /* UNSAFE: a hole in it does not matter */',
+    }],
+    probes: [ONLY_COMPLETE],
+    expect: 'killed',
+  },
+  {
+    id: 'U406',
+    title: 'A statement keeps the book going before anybody compared it',
+    property: 'A statement shows the account once it was compared with the books',
+    foundation: EVERY_PERIOD,
+    edits: [{
+      kind: 'function', fn: COVERAGE,
+      find: 's.state IN (\'MATCHED\', \'BREAKS\')',
+      replace: 's.state <> \'INCOMPLETE\' /* UNSAFE: compared or not */',
+    }],
+    probes: [ONLY_COMPLETE],
+    expect: 'killed',
+  },
+  {
+    id: 'U407',
+    title: 'A statement with breaks holds the money after two people decided on them',
+    property: 'What differs freezes the perimeter, and two people lift that; the stop is only for a statement that is not '
+            + 'here',
+    edits: [{
+      kind: 'function', fn: COVERAGE,
+      find: 's.state IN (\'MATCHED\', \'BREAKS\')',
+      replace: 's.state = \'MATCHED\' /* UNSAFE: breaks count as no statement */',
+    }],
+    probes: [ONLY_COMPLETE],
+    expect: 'killed',
+  },
+  {
+    id: 'U408',
+    title: 'A later statement covers for an earlier one',
+    property: 'The statements are complete until the first that is not',
+    foundation: EVERY_PERIOD,
+    edits: [{
+      kind: 'function', fn: COVERAGE,
+      find: 'bool_and(s.state IN (\'MATCHED\', \'BREAKS\')) OVER (ORDER BY s.period_from) AS so_far',
+      replace: 's.state IN (\'MATCHED\', \'BREAKS\') AS so_far /* UNSAFE: whatever came before */',
+    }],
+    probes: [LEAVES_HOLE],
+    expect: 'killed',
+  },
+  {
+    id: 'U409',
+    title: 'A time without a statement is passed over',
+    property: 'A new version of a statement that leaves a hole behind it ends what the statements show, whenever the later '
+            + 'one was compared',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'function', fn: STATEMENT_CHAIN,
+      find: 'WHEN y.hole IS NOT NULL THEN \'INCOMPLETE\'',
+      replace: 'WHEN false /* UNSAFE: only the last comparison knows of holes */ THEN \'INCOMPLETE\'',
+    }],
+    probes: [LEAVES_HOLE],
+    expect: 'killed',
+  },
+  {
+    id: 'U410',
+    title: 'An earlier version of a statement is read',
+    property: 'A period is shown by the last export of it',
+    edits: [{
+      kind: 'function', fn: STATEMENT_CHAIN,
+      find: 'ORDER BY z.period_from, z.version DESC',
+      replace: 'ORDER BY z.period_from, z.version /* UNSAFE: the first export counts */',
+    }],
+    probes: [LEAVES_HOLE],
+    expect: 'killed',
+  },
+  {
+    id: 'U411',
+    title: 'A book that never had a statement is never late',
+    property: 'Without any statement the time counts from the first movement',
+    foundation: EVERY_PERIOD,
+    edits: [{
+      kind: 'function', fn: COVERAGE,
+      find: '(SELECT min(m.recorded_at)',
+      replace: '(SELECT min(NULL::timestamptz) /* UNSAFE: nothing to count from */',
+    }],
+    probes: [FIRST_MOVEMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U412',
+    title: 'Each movement gives a book without a statement more time',
+    property: 'Without any statement the time counts from the first movement, not from the last',
+    foundation: EVERY_PERIOD,
+    edits: [{
+      kind: 'function', fn: COVERAGE,
+      find: 'min(m.recorded_at)',
+      replace: 'max(m.recorded_at) /* UNSAFE: the last one */',
+    }],
+    probes: [FIRST_MOVEMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U413',
+    title: 'Any limit is raised past the stop, together with the two of the statements',
+    property: 'Past the stop only the time without a statement may be raised',
+    foundation: COVERAGE_PAUSES,
+    edits: [{
+      kind: 'function', fn: RAISE_GATE,
+      find: '  IF p_raised <@ ARRAY[',
+      replace: '  IF p_raised && ARRAY[ -- UNSAFE: one of the two is enough\n                    ',
+    }],
+    probes: [GO_ON_LONGER],
+    expect: 'killed',
+  },
+  {
+    id: 'U414',
+    title: 'A raise proposed in time is approved past the stop',
+    property: 'The gate is asked again when the second person approves',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: APPROVE_LIMITS,
+      find: '    PERFORM vr.require_raise_open(v_tenant, v_book, vr.payout_limits_raised(p.limits_before, p.limits_after));',
+      replace: '    PERFORM vr.require_execution_authority(v_tenant, v_book); -- UNSAFE: the statements are not asked for '
+             + 'again',
+    }],
+    probes: [GO_ON_LONGER],
+    expect: 'killed',
+  },
+  {
+    id: 'U415',
+    title: 'A book that stopped for want of a statement cannot be given more time',
+    property: 'Two people may let a book go on when the processor cannot give a statement',
+    edits: [{
+      kind: 'function', fn: RAISE_GATE,
+      find: '  IF p_raised <@ ARRAY[\'statement_alert_seconds\', \'statement_stop_seconds\'] THEN',
+      replace: '  IF false THEN -- UNSAFE: past the stop there is no way on',
+    }],
+    probes: [GO_ON_LONGER],
+    expect: 'killed',
+  },
+  {
+    id: 'U416',
+    title: 'One person lets a book go on longer without a statement',
+    property: 'A later stop raises the payout limits of the book, so it takes two people',
+    foundation: RISK_LIMIT,
+    edits: [{
+      kind: 'function', fn: 'vr.payout_limits_raised(jsonb,jsonb)',
+      find: '(p_after->>\'statement_stop_seconds\')::integer > (p_before->>\'statement_stop_seconds\')::integer',
+      replace: '(p_after->>\'statement_stop_seconds\')::integer < (p_before->>\'statement_stop_seconds\')::integer /* '
+             + 'UNSAFE: the other way round */',
+    }],
+    probes: [WHAT_RAISES],
+    expect: 'killed',
+  },
+  {
+    id: 'U417',
+    title: 'One person puts off the alert',
+    property: 'A later alert leaves less time before the stop, so it takes two people',
+    foundation: RISK_LIMIT,
+    edits: [{
+      kind: 'function', fn: 'vr.payout_limits_raised(jsonb,jsonb)',
+      find: '(p_after->>\'statement_alert_seconds\')::integer > (p_before->>\'statement_alert_seconds\')::integer',
+      replace: '(p_after->>\'statement_alert_seconds\')::integer < (p_before->>\'statement_alert_seconds\')::integer /* '
+             + 'UNSAFE: the other way round */',
+    }],
+    probes: [WHAT_RAISES],
+    expect: 'killed',
+  },
+  {
+    id: 'U418',
+    title: 'A late statement is announced to nobody',
+    property: 'A book that is late, stopped or current again is told of to whoever subscribed',
+    foundation: SOURCE_COVERAGE,
+    edits: [{
+      kind: 'function', fn: CHECK_COVERAGE,
+      find: '        PERFORM vr.emit(c.tenant_id, \'book.statement_coverage_changed\', \'book\', x.book_id,\n              '
+          + '          jsonb_build_object(\'book_id\', x.book_id, \'change_no\', x.change_no, \'level\', x.level,\n        '
+          + '                                   \'complete_until\', vr.utc_text(x.complete_until),\n                       '
+          + '                    \'alert_at\', vr.utc_text(x.alert_at), \'stops_at\', vr.utc_text(x.stops_at)));',
+      replace: '        -- UNSAFE: nobody is told',
+    }],
+    probes: [TOLD_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U419',
+    title: 'The same delay is announced at every check',
+    property: 'Each change is announced once',
+    edits: [{
+      kind: 'function', fn: COVERAGE_NEWS,
+      find: 'ELSE (x.level, x.alert_at, x.stops_at) <> (p_level, p_alert_at, p_stops_at) END',
+      replace: 'ELSE true /* UNSAFE: said before or not */ END',
+    }],
+    probes: [TOLD_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U420',
+    title: 'Nobody hears that a book goes on again',
+    property: 'A book that is current after it was late or stopped is announced too',
+    edits: [{
+      kind: 'function', fn: COVERAGE_NEWS,
+      find: 'WHEN p_level = \'CURRENT\' THEN x.level <> \'CURRENT\'',
+      replace: 'WHEN p_level = \'CURRENT\' THEN false /* UNSAFE: good news is not news */',
+    }],
+    probes: [TOLD_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U421',
+    title: 'Two checks at once announce one change twice',
+    property: 'A check that waited for the book looks again',
+    edits: [{
+      kind: 'function', fn: CHECK_COVERAGE,
+      find: '      IF vr.coverage_is_news(v_book.book_id, v.level, v.alert_at, v.stops_at) THEN\n        INSERT',
+      replace: '      IF true THEN -- UNSAFE: what the other check wrote is not looked at\n        INSERT',
+    }],
+    probes: [TOLD_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U422',
+    title: 'Whoever lifts a freeze is not told when payments stop',
+    property: 'Two people lift a freeze knowing until when the statements reach and when payments stop',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: 'vr.statement_exposure(uuid)',
+      find: '\'stops_at\', (SELECT vr.utc_text(c.stops_at)',
+      replace: '\'stops_at\', (SELECT NULL::text /* UNSAFE: the stop is not shown */',
+    }],
+    probes: [ONLY_COMPLETE],
+    expect: 'killed',
+  },
+  {
+    id: 'U423',
+    title: 'Every tenant reads how late the statements of every other are',
+    property: 'Each tenant sees only the changes of its own books',
+    edits: [{ kind: 'policy', table: 'vr.statement_coverage_change', policy: 'tenant_scope', using: 'true' }],
+    probes: [OWN_BOOKS],
     expect: 'killed',
   },
 ];

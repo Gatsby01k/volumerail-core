@@ -258,6 +258,9 @@ export async function merchantWorld(opts: {
    *  0 and 0, which reviews every payout. Unless a test names them, its world's payouts stay within caps no
    *  test reaches, as before 0021. */
   beneficiaryVelocity?: { amount: string; count: number } | 'default';
+  /** How long the book goes on without a complete statement, in seconds (0044): until the alert, and until nothing
+   *  goes out. The kernel's default is two days and four. */
+  statementLimits?: { alert: number; stop: number };
 } = {}): Promise<MerchantWorld> {
   const database = opts.database ?? state.database;
   const prov = await provisioner(database);
@@ -289,6 +292,9 @@ export async function merchantWorld(opts: {
     }),
     ...(perBeneficiary === 'default' ? {} : {
       p_beneficiary_velocity_amount: perBeneficiary.amount, p_beneficiary_velocity_count: perBeneficiary.count,
+    }),
+    ...(opts.statementLimits === undefined ? {} : {
+      p_statement_alert_seconds: opts.statementLimits.alert, p_statement_stop_seconds: opts.statementLimits.stop,
     }),
   });
   return { tenant, merchantParty, processorParty, recordingEntity, perimeter, book, asset,
@@ -496,11 +502,13 @@ export interface PayoutLimits {
   payout_review_from: string; new_beneficiary_review_from: string; payout_velocity_amount: string;
   payout_velocity_count: number; payout_velocity_seconds: number; beneficiary_velocity_amount: string;
   beneficiary_velocity_count: number;
+  /** Since 0044: how long the book goes on without a complete statement before the alert, and before nothing goes out. */
+  statement_alert_seconds: number; statement_stop_seconds: number;
 }
 export const PAYOUT_LIMITS: PayoutLimits = {
   payout_review_from: '1000000', new_beneficiary_review_from: '500000', payout_velocity_amount: '10000',
   payout_velocity_count: 10, payout_velocity_seconds: 3600, beneficiary_velocity_amount: '1000000000',
-  beneficiary_velocity_count: 1000,
+  beneficiary_velocity_count: 1000, statement_alert_seconds: 172_800, statement_stop_seconds: 345_600,
 };
 export const limitsWorld = (database = state.database): Promise<MerchantWorld> => merchantWorld({
   database,
@@ -511,9 +519,10 @@ export const limitsWorld = (database = state.database): Promise<MerchantWorld> =
 });
 const limitArgs = (book: string, l: PayoutLimits) => [book, l.payout_review_from, l.new_beneficiary_review_from,
   l.payout_velocity_amount, l.payout_velocity_count, l.payout_velocity_seconds, l.beneficiary_velocity_amount,
-  l.beneficiary_velocity_count];
-export const proposeLimits = (k: Kernel, book: string, l: PayoutLimits): Promise<Proposed> =>
-  k.call<Proposed>('propose_payout_limits', [...limitArgs(book, l),
+  l.beneficiary_velocity_count, l.statement_alert_seconds, l.statement_stop_seconds];
+/** A database older than 0044 knows seven limits, without the two of the statements. */
+export const proposeLimits = (k: Kernel, book: string, l: PayoutLimits, before0044 = false): Promise<Proposed> =>
+  k.call<Proposed>('propose_payout_limits', [...limitArgs(book, l).slice(0, before0044 ? 8 : undefined),
     'the merchant\'s volume grew; risk review asks for larger caps', `risk-review-${uid()}`, 600]);
 export const lowerLimits = (k: Kernel, book: string, l: PayoutLimits): Promise<unknown> =>
   k.call('lower_payout_limits', [...limitArgs(book, l), 'risk review asks for smaller caps']);
@@ -538,8 +547,11 @@ export interface BookExposure {
   incidents: { incident_id: string; kind: string; order_id: string | null; amount: string | null }[];
   disputed: string;
   deficit: string;
-  /** Since 0043: how far the processor's statements match without a hole, and each one in force that does not match. */
+  /** Since 0043: how far the processor's statements match without a hole, and each one in force that does not match.
+   *  Since 0044: until when they are complete, and when payments stop without another one. */
   statements: {
+    complete_until: string | null;
+    stops_at: string | null;
     matched_until: string | null;
     open: { statement_id: string; version: number; period_from: string; period_to: string; state: string; gaps: string[];
             breaks: number }[];

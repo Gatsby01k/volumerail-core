@@ -45,6 +45,11 @@ interface Order {
   movementRef?: string;
 }
 
+/** What payment_status says follows, by the model's state. */
+const NEXT: Record<Order['state'], string> = {
+  PREPARED: 'AWAIT_DISPATCH', COMMITTED: 'AWAIT_RESULT', EXECUTED: 'NONE', NOEXEC: 'NEW_PAYMENT', CANCELLED: 'NEW_PAYMENT',
+};
+
 class Model {
   readonly b = new Map<string, bigint>();
   readonly orders: Order[] = [];
@@ -237,6 +242,14 @@ async function run(seed: number): Promise<{ steps: string[] }> {
     }
   }
   await assertBookIntegrity(w.book);
+  // What the merchant may know about each payment follows from the same history (0046), the permission to pay again too.
+  for (const o of m.orders) {
+    const s = await w.api.call<{ observed: { debited: string }; fee: { charged: string | null }; next_action: string;
+                                 may_pay_again: boolean }>('payment_status', [o.id]);
+    assert.deepEqual([s.observed.debited, s.fee.charged !== null, s.next_action, s.may_pay_again],
+      [o.state === 'EXECUTED' ? o.amount.toString() : '0', o.feeResolved, NEXT[o.state], NEXT[o.state] === 'NEW_PAYMENT'],
+      `payment_status of a ${o.state} payment, seed ${seed}`);
+  }
   return { steps };
 }
 

@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 409 killed, 44 held, 453 in total.**
+**Result: every variant behaved as expected — 472 killed, 46 held, 518 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -468,6 +468,71 @@ These variants show that these particular defects are detected. They do not show
 | U451 | The check of one tenant covers every tenant | A reconciliation login checks the books of its own tenant | HELD | **HELD** |
 | U452 | Every tenant reads which payments of every other wait | Each tenant sees only the announcements about its own books | KILLED | **KILLED** |
 | U453 | Every tenant reads how far the channels of every other are behind | Each tenant sees only the announcements about its own channels | KILLED | **KILLED** |
+| U454 | The state alone gives the permission to pay again | A payment is paid again only when nothing says that it took money, whatever its state | KILLED | **KILLED** |
+| U455 | A conflict leaves the permission to pay again | A payment that a lost primary may have sent is not paid again, although the backup says that it was cancelled | KILLED | **KILLED** |
+| U456 | Evidence that nobody decided leaves the permission to pay again | Whoever says that the payment took money takes the permission until it is decided | KILLED | **KILLED** |
+| U457 | An exception that is over gives the permission back at once | After an exception the payment is paid again only when the statements show all that happened to it | KILLED | **KILLED** |
+| U458 | A payment whose result nobody knows may be paid again | No answer is no proof: only the evidence of a result ends the wait | KILLED | **KILLED** |
+| U459 | A part that came back gives the permission for the whole | A payout is paid again only when all of it came back | KILLED | **KILLED** |
+| U460 | A refund that came back gives the permission to pay again | The answer permits only what the kernel takes: a refund that came back needs a person | KILLED | **KILLED** |
+| U461 | A payer whose refund had a contradictory result gets another one | The answer permits only what the kernel takes: no refund after a contradictory one | KILLED | **KILLED** |
+| U462 | A disputed debit is no conflict | Money that nobody ordered is a conflict until it is corrected or comes back | KILLED | **KILLED** |
+| U463 | A disputed fee is no conflict | A fee above its cap and a second fee are conflicts until they are corrected or come back | KILLED | **KILLED** |
+| U464 | What a fee took above its cap is left out | The answer shows what the provider took above the cap | KILLED | **KILLED** |
+| U465 | A statement that shows the payment otherwise is no conflict | The payment is as the processor's complete statements show it, or it is a conflict | KILLED | **KILLED** |
+| U466 | A line that the books lack is no conflict | What only a complete statement says of the payment is a conflict | KILLED | **KILLED** |
+| U467 | A receipt that the restored ledger does not explain is ignored | A payment that the lost primary sent is a conflict where the backup says otherwise | KILLED | **KILLED** |
+| U468 | An executed payment that the processor calls not executed stays green | Two results of the processor that exclude each other are a conflict | KILLED | **KILLED** |
+| U469 | The statement of the same day settles two results that exclude each other | Only a complete statement that begins after the contradiction settles it | KILLED | **KILLED** |
+| U470 | A payment proven not executed matches the statement of that day | A debit that was booked after midnight is on the next statement: only that one matches the proof | KILLED | **KILLED** |
+| U471 | A payment without a result is matched | There is nothing to match before the payment has its result | KILLED | **KILLED** |
+| U472 | A payment is matched although evidence about it is open | Evidence that nobody decided keeps the payment open | KILLED | **KILLED** |
+| U473 | What was heard of a cancelled payment is not told | A payment that was never sent has something to compare as soon as anybody says that it took money | KILLED | **KILLED** |
+| U474 | A movement that no statement shows yet is matched | Only the line of a complete statement matches a movement | KILLED | **KILLED** |
+| U475 | A debit that the statement lacks waits for the next one | A movement that was heard of before the end of the statements and is on none of them is a conflict | KILLED | **KILLED** |
+| U476 | The amount of the line is not compared | A line matches a movement only with the same amount | KILLED | **KILLED** |
+| U477 | The payment that the line names is not compared | A line that names another payment does not match this one | KILLED | **KILLED** |
+| U478 | A corrected debit is answered as it was first recorded | A debit that was corrected to another amount is disputed: the payment has no result | KILLED | **KILLED** |
+| U479 | Evidence that could not be verified does not count | Whoever says that the payment took money is heard before it is paid again | KILLED | **KILLED** |
+| U480 | A fee or a return of a payment is no sign of its debit | A fee and a return say that the payment took money | KILLED | **KILLED** |
+| U481 | The statement of the same day answers what was heard | Only a complete statement that begins after the evidence shows that no debit came | KILLED | **KILLED** |
+| U482 | A statement that nobody compared yet is not read | A line that names the payment counts from the moment that it is recorded | KILLED | **KILLED** |
+| U483 | The return of a debit that the books lack is not told | A line that names a debit of the payment is about the payment | KILLED | **KILLED** |
+| U484 | A statement with a hole matches a payment | Only a complete statement matches a payment | KILLED | **KILLED** |
+| U485 | A statement matches a payment before anybody compared it | Only a statement that was compared matches a payment | KILLED | **KILLED** |
+| U486 | A statement behind a hole counts | Each statement counts only if every one before it is complete: the debit can be in the hole | KILLED | **KILLED** |
+| U487 | Only a receipt that names the order counts | A receipt that names the payment's execution is about the payment, whichever order it names | KILLED | **KILLED** |
+| U488 | A second receipt of a rebuilt payment is forgotten | A payment that was rebuilt from one receipt is a conflict as long as another one says something else | KILLED | **KILLED** |
+| U489 | The backup answers before the resume | After a restore nobody hears of a payment before the receipts are complete and two people resume | KILLED | **KILLED** |
+| U490 | A payment that the backup lost is called unknown | A payment that a receipt shows is not unknown: whoever hears so would pay again | KILLED | **KILLED** |
+| U491 | A payment of an earlier epoch waits to be sent | A hold that was taken before the restore can no longer be sent: it is cancelled first | KILLED | **KILLED** |
+| U492 | A payment whose hold is over waits to be sent | A hold that is over can no longer be sent: it is cancelled first | KILLED | **KILLED** |
+| U493 | A debit rewrites what was proven | The state of the payment stays as it was proven; the debit is told beside it | KILLED | **KILLED** |
+| U494 | What was debited is shown as what was asked | What the merchant asked never changes; what was debited is told beside it | KILLED | **KILLED** |
+| U495 | A fee that nobody knows reads as no fee | A fee that is not resolved has no amount | KILLED | **KILLED** |
+| U496 | An executed payment reads as final | The kernel holds no rules of a payment method, so it claims no finality | KILLED | **KILLED** |
+| U497 | Evidence that could not be verified is shown as evidence | The age of the evidence is that of what was verified | KILLED | **KILLED** |
+| U498 | A conflict with a statement has no reference | A conflict names the incidents to ask about, those of the statements too | KILLED | **KILLED** |
+| U499 | A conflict with a receipt has no reference | A conflict names the incidents to ask about, those of the receipts too | KILLED | **KILLED** |
+| U500 | The answer names the execution at the provider | The merchant's answer holds nothing of the provider's own records | KILLED | **KILLED** |
+| U501 | The answer is put together from several moments | A result that comes while the answer is read is in all of it or in none | KILLED | **KILLED** |
+| U502 | The question waits for whoever holds the payment | Asking for a payment waits for no recognition and holds none up | KILLED | **KILLED** |
+| U503 | The question looks for the payment in every tenant | A merchant hears only of its own payments and receipts | HELD | **HELD** |
+| U504 | Evidence on another account is not heard | Whoever says on any account of the merchant that the payment took money takes the permission | KILLED | **KILLED** |
+| U505 | A statement of another account is not read | A line on any account of the merchant that names the payment is about the payment | KILLED | **KILLED** |
+| U506 | What another account took for the payment is nobody's money | A debit that verified evidence gives to the payment is a conflict, also if the books of its account record it for nobody | KILLED | **KILLED** |
+| U507 | What another account took and gave back is forgotten at once | After an exception on any account the payment is paid again only when the statements show all that happened | KILLED | **KILLED** |
+| U508 | A conflict on another account has no reference | A conflict names the incidents to ask about, those of the other accounts too | KILLED | **KILLED** |
+| U509 | Evidence that nobody verified gives the payment a debit of nobody | Only verified evidence says whose debit it was: the amounts are what was observed | KILLED | **KILLED** |
+| U510 | The return of a debit of nobody is enough | The return of a debit is shown by a complete statement before the payment is paid again | KILLED | **KILLED** |
+| U511 | A line that does not say its payment is about nobody | A debit that evidence gives to the payment is its own when a statement shows it, whether the line names the payment or not | KILLED | **KILLED** |
+| U512 | A debit that nobody can explain keeps no payment from being paid again | A debit of its amount without a name can be of any payment that has no money out: it is explained first | KILLED | **KILLED** |
+| U513 | A debit that nobody can explain is looked for only until the day of the result | A debit that was booked after midnight is on the next statement: that one is read too | KILLED | **KILLED** |
+| U514 | A payout that came back cannot have been debited twice | A debit without a name can also be the second one of a payout that came back | KILLED | **KILLED** |
+| U515 | What is said on the accounts of every merchant is heard | A merchant hears nothing that was said on another merchant's account | HELD | **HELD** |
+| U516 | The clock of the processor is the clock of the kernel | A debit right after midnight can be on the statement of the day before: that one is read too | KILLED | **KILLED** |
+| U517 | Another amount of a debit that the books have is no news | Evidence that says more of a payment's own debit than the books ever had takes the permission until the statements show it | KILLED | **KILLED** |
+| U518 | The books are right about whose debit it was | A debit that verified evidence gives to one payment and the books to another one is a conflict until a statement names the payment | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -8482,4 +8547,1458 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 +     1
 -     0
     ]
+```
+
+## U454 — The state alone gives the permission to pay again
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_view: CASE /* UNSAFE: the state decides */ WHEN`
+
+Probe `tests/postgres/payment-status.test.ts` › a payment proven not executed may be paid again at once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'NOT_EXECUTED, CONFLICT: NEW_PAYMENT'
+- 'NOT_EXECUTED, CONFLICT: INVESTIGATE'
+                           ^
+```
+
+## U455 — A conflict leaves the permission to pay again
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_view: v_again := NOT v_claimed /* UNSAFE: whatever the conflict */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, CONFLICT: NEW_PAYMENT',
+-   'CANCELLED, CONFLICT: INVESTIGATE',
+    'RESERVED, CONFLICT: INVESTIGATE',
+    'RESERVED, CONFLICT: INVESTIGATE',
+    'UNKNOWN, PENDING: AWAIT_RESULT',
+    'RESERVED, NOT_APPLICABLE: CANCEL',
+    'PROCESSING, PENDING: AWAIT_RESULT'
+```
+
+## U456 — Evidence that nobody decided leaves the permission to pay again
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_view: v_again := v_reconciliation <> 'CONFLICT' /* UNSAFE: only what is recognised counts */`
+
+Probe `tests/postgres/payment-status.test.ts` › evidence that nobody decided takes the permission: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, PENDING: NEW_PAYMENT',
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT'
+-   'CANCELLED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE'
+  ]
+```
+
+## U457 — An exception that is over gives the permission back at once
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_view: true /* UNSAFE: the return is enough */`
+
+Probe `tests/postgres/payment-status.test.ts` › a payment proven not executed may be paid again at once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'NOT_EXECUTED, PENDING: NEW_PAYMENT'
+- 'NOT_EXECUTED, PENDING: INVESTIGATE'
+                          ^
+```
+
+## U458 — A payment whose result nobody knows may be paid again
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr.payment_view: CASE WHEN o.state IN ('CANCELLED', 'NOT_EXECUTED', 'UNKNOWN') /* UNSAFE: nobody answered */`
+
+Probe `tests/postgres/payment-status.test.ts` › one payout from its review to its match: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'UNKNOWN, PENDING: NEW_PAYMENT'
+- 'UNKNOWN, PENDING: AWAIT_RESULT'
+                     ^
+```
+
+## U459 — A part that came back gives the permission for the whole
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_view: o.returned_amount > 0 END /* UNSAFE: a part is enough */`
+
+Probe `tests/postgres/payment-status.test.ts` › a payout that came back is paid again only when all of it did: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'EXECUTED, PENDING: NEW_PAYMENT',
+-   'EXECUTED, PENDING: NONE',
+    [
+      '100',
+      '0',
+      '40'
+    ]
+```
+
+## U460 — A refund that came back gives the permission to pay again
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_view: o.returned_amount /* UNSAFE: of a refund too */`
+
+Probe `tests/postgres/payment-status.test.ts` › a payout that came back is paid again only when all of it did: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'EXECUTED, PENDING: NEW_PAYMENT'
+- 'EXECUTED, PENDING: INVESTIGATE'
+                      ^
+```
+
+## U461 — A payer whose refund had a contradictory result gets another one
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_view: AND false) /* UNSAFE: the contradiction does not count */`
+
+Probe `tests/postgres/payment-status.test.ts` › a refund that was not executed is made again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
++   'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT'
+-   'NOT_EXECUTED, MATCHED: INVESTIGATE',
+-   'CANCELLED, NOT_APPLICABLE: INVESTIGATE'
+  ]
+```
+
+## U462 — A disputed debit is no conflict
+
+Mirrors the foundation's control: Public API: "An external debit after a prior no-execution certificate preserves historical state but forces reconciliation CONFLICT, an exception reference and a clear next action".
+
+Edits:
+
+- `vr.payment_view: WHEN v_fee_disputed > 0 /* UNSAFE: the debit does not count */`
+
+Probe `tests/postgres/payment-status.test.ts` › a payment proven not executed may be paid again at once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'NOT_EXECUTED, PENDING: INVESTIGATE'
+- 'NOT_EXECUTED, CONFLICT: INVESTIGATE'
+                 ^
+```
+
+## U463 — A disputed fee is no conflict
+
+Mirrors the foundation's control: Merchant-visible exceptions: "an API view must surface the conflict".
+
+Edits:
+
+- `vr.payment_view: WHEN v_disputed > 0 /* UNSAFE: a fee does not count */`
+
+Probe `tests/postgres/payment-status.test.ts` › money that nobody ordered is disputed until it is corrected: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'PROCESSING, CONFLICT: INVESTIGATE',
+      '100',
+      '90',
+...
+    [
++     'EXECUTED, PENDING: NONE',
+-     'EXECUTED, CONFLICT: INVESTIGATE',
+      '300',
+```
+
+## U464 — What a fee took above its cap is left out
+
+Mirrors the foundation's control: Merchant-visible exceptions: "an API view must surface the conflict".
+
+Edits:
+
+- `vr.payment_view: /* UNSAFE: only a second fee is disputed */`
+
+Probe `tests/postgres/payment-status.test.ts` › money that nobody ordered is disputed until it is corrected: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'PROCESSING, CONFLICT: INVESTIGATE',
+      '100',
+      '90',
+...
+    [
++     'EXECUTED, PENDING: NONE',
+-     'EXECUTED, CONFLICT: INVESTIGATE',
+      '300',
+```
+
+## U465 — A statement that shows the payment otherwise is no conflict
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.payment_view: OR v_unrecorded /* UNSAFE: another amount does not count */`
+
+Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED, MATCHED: NONE',
++   'EXECUTED, PENDING: NONE',
++   'EXECUTED, PENDING: NONE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
++   'EXECUTED, PENDING: NONE',
+-   'EXECUTED, CONFLICT: INVESTIGATE',
+-   'EXECUTED, CONFLICT: INVESTIGATE',
+-   'EXECUTED, CONFLICT: INVESTIGATE',
+    'CANCELLED, CONFLICT: INVESTIGATE'
+```
+
+## U466 — A line that the books lack is no conflict
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.payment_view: OR v_contradicted /* UNSAFE: what the books lack does not count */`
+
+Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED, MATCHED: NONE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
++   'EXECUTED, PENDING: INVESTIGATE',
++   'EXECUTED, PENDING: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
++   'CANCELLED, PENDING: INVESTIGATE'
+-   'EXECUTED, CONFLICT: INVESTIGATE',
+-   'EXECUTED, CONFLICT: INVESTIGATE',
+-   'CANCELLED, CONFLICT: INVESTIGATE'
+```
+
+## U467 — A receipt that the restored ledger does not explain is ignored
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr.payment_view: /* UNSAFE: the receipt does not count */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
++   'RESERVED, NOT_APPLICABLE: CANCEL',
++   'RESERVED, NOT_APPLICABLE: CANCEL',
+-   'CANCELLED, CONFLICT: INVESTIGATE',
+-   'RESERVED, CONFLICT: INVESTIGATE',
+-   'RESERVED, CONFLICT: INVESTIGATE',
+    'UNKNOWN, PENDING: AWAIT_RESULT',
+    'RESERVED, NOT_APPLICABLE: CANCEL',
+    'PROCESSING, PENDING: AWAIT_RESULT'
+  ]
+```
+
+## U468 — An executed payment that the processor calls not executed stays green
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.payment_view: false /* UNSAFE: the first result stands */`
+
+Probe `tests/postgres/payment-status.test.ts` › an executed payment that the processor calls not executed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'EXECUTED, MATCHED: NONE'
+- 'EXECUTED, CONFLICT: INVESTIGATE'
+             ^
+```
+
+## U469 — The statement of the same day settles two results that exclude each other
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.payment_view: f.created_at < v_until /* UNSAFE: it ends after it */`
+
+Probe `tests/postgres/payment-status.test.ts` › an executed payment that the processor calls not executed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'EXECUTED, MATCHED: NONE'
+- 'EXECUTED, CONFLICT: INVESTIGATE'
+             ^
+```
+
+## U470 — A payment proven not executed matches the statement of that day
+
+Mirrors the foundation's control: Money and obligation flows, payout: "independent record matching clears reconciliation; legal finality remains method-specific".
+
+Edits:
+
+- `vr.payment_view: i.terminal_at < v_until /* UNSAFE: it ends after it */`
+
+Probe `tests/postgres/payment-status.test.ts` › a payment proven not executed may be paid again at once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'NOT_EXECUTED, MATCHED: NEW_PAYMENT'
+- 'NOT_EXECUTED, PENDING: NEW_PAYMENT'
+                 ^
+```
+
+## U471 — A payment without a result is matched
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.payment_view: WHEN v_shown /* UNSAFE: no debit is a match too */`
+
+Probe `tests/postgres/payment-status.test.ts` › one payout from its review to its match: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'DISPATCH_COMMITTED, MATCHED: AWAIT_RESULT'
+- 'DISPATCH_COMMITTED, PENDING: AWAIT_RESULT'
+```
+
+## U472 — A payment is matched although evidence about it is open
+
+Mirrors the foundation's control: Money and obligation flows, payout: "independent record matching clears reconciliation; legal finality remains method-specific".
+
+Edits:
+
+- `vr.payment_view: WHEN i.terminal_at IS NOT NULL AND v_shown /* UNSAFE: only what is recognised counts */`
+
+Probe `tests/postgres/payment-status.test.ts` › evidence that nobody decided takes the permission: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, MATCHED: INVESTIGATE',
++   'NOT_EXECUTED, MATCHED: INVESTIGATE'
+-   'CANCELLED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE'
+  ]
+```
+
+## U473 — What was heard of a cancelled payment is not told
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.payment_view: WHEN NOT v_sent AND NOT v_moved /* UNSAFE: it was never sent */`
+
+Probe `tests/postgres/payment-status.test.ts` › evidence that nobody decided takes the permission: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, NOT_APPLICABLE: INVESTIGATE',
+-   'CANCELLED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE'
+  ]
+```
+
+## U474 — A movement that no statement shows yet is matched
+
+Mirrors the foundation's control: Money and obligation flows, payout: "independent record matching clears reconciliation; legal finality remains method-specific".
+
+Edits:
+
+- `vr.payment_movements: ELSE 'SHOWN' END /* UNSAFE: the books are enough */`
+
+Probe `tests/postgres/payment-status.test.ts` › one payout from its review to its match: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'EXECUTED, MATCHED: NONE'
+- 'EXECUTED, PENDING: NONE'
+             ^
+```
+
+## U475 — A debit that the statement lacks waits for the next one
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.payment_movements: /* UNSAFE: it will come */`
+
+Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED, MATCHED: NONE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
++   'EXECUTED, PENDING: NONE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+-   'EXECUTED, CONFLICT: INVESTIGATE',
+    'CANCELLED, CONFLICT: INVESTIGATE'
+  ]
+```
+
+Probe `tests/postgres/payment-status.test.ts` › a result that is recognised after the statements should have shown it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'EXECUTED, PENDING: NONE',
+-   'EXECUTED, CONFLICT: INVESTIGATE',
+    [
+      '100',
+      '0',
+      '0'
+    ],
+```
+
+## U476 — The amount of the line is not compared
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.payment_movements: (y.event_type, y.direction) = (r.event_type, r.direction) /* UNSAFE: whatever the amount */`
+
+Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED, MATCHED: NONE',
++   'EXECUTED, MATCHED: NONE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+-   'EXECUTED, CONFLICT: INVESTIGATE',
+    'CANCELLED, CONFLICT: INVESTIGATE'
+  ]
+```
+
+## U477 — The payment that the line names is not compared
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.payment_movements: /* UNSAFE: whichever payment it names */`
+
+Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED, MATCHED: NONE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
+    'EXECUTED, CONFLICT: INVESTIGATE',
++   'EXECUTED, MATCHED: NONE',
+-   'EXECUTED, CONFLICT: INVESTIGATE',
+    'CANCELLED, CONFLICT: INVESTIGATE'
+  ]
+```
+
+## U478 — A corrected debit is answered as it was first recorded
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.payment_movements: JOIN vr.external_movement m /* UNSAFE: before its correction */ ON`
+
+Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'EXECUTED, MATCHED: NONE',
++     'UNKNOWN, PENDING: AWAIT_RESULT',
+-     'UNKNOWN, CONFLICT: INVESTIGATE',
+      'EXECUTED, MATCHED: NONE',
+      'EXECUTED, MATCHED: NONE',
+      'EXECUTED, MATCHED: NONE',
+      'EXECUTED, MATCHED: NONE',
+      'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT'
+```
+
+## U479 — Evidence that could not be verified does not count
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: AND o.authenticity = 'VERIFIED' /* UNSAFE: the rest is noise */) e`
+
+Probe `tests/postgres/payment-status.test.ts` › evidence that nobody decided takes the permission: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
+-   'CANCELLED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE'
+  ]
+```
+
+## U480 — A fee or a return of a payment is no sign of its debit
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: AND o.assertion = 'EXECUTED' /* UNSAFE: only a debit counts */) e`
+
+Probe `tests/postgres/payment-status.test.ts` › evidence that nobody decided takes the permission: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
++   'NOT_EXECUTED, MATCHED: NEW_PAYMENT'
+-   'CANCELLED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE'
+  ]
+```
+
+## U481 — The statement of the same day answers what was heard
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_account: m.debited = m.returned, s.complete, s.until /* UNSAFE: it ends after it */)`
+
+Probe `tests/postgres/payment-status.test.ts` › evidence that nobody decided takes the permission: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the statement of that day is not enough
++ actual - expected
+
+  [
++   'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
++   'NOT_EXECUTED, MATCHED: NEW_PAYMENT'
+-   'CANCELLED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE'
+  ]
+```
+
+## U482 — A statement that nobody compared yet is not read
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: WHERE s.perimeter_id = p_account AND l.statement_id = ANY (p_complete) /* UNSAFE */ AND l.event_type`
+
+Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED, PENDING: NONE',
+    'EXECUTED, PENDING: NONE',
+    'EXECUTED, PENDING: NONE',
+-   'EXECUTED, PENDING: INVESTIGATE',
+-   'EXECUTED, PENDING: INVESTIGATE',
+    'EXECUTED, PENDING: NONE',
++   'EXECUTED, PENDING: NONE',
++   'EXECUTED, PENDING: NONE',
++   'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT'
+-   'CANCELLED, PENDING: INVESTIGATE'
+```
+
+## U483 — The return of a debit that the books lack is not told
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.payment_claims: l.related_ref = i.provider_execution_id::text /* UNSAFE: only its own lines */`
+
+Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED, PENDING: NONE',
+    'EXECUTED, PENDING: NONE',
+    'EXECUTED, PENDING: NONE',
+    'EXECUTED, PENDING: INVESTIGATE',
+-   'EXECUTED, PENDING: INVESTIGATE',
+    'EXECUTED, PENDING: NONE',
++   'EXECUTED, PENDING: NONE',
+    'CANCELLED, PENDING: INVESTIGATE'
+  ]
+```
+
+## U484 — A statement with a hole matches a payment
+
+Mirrors the foundation's control: Screens, reconciliation: "Incomplete export cannot show 'all matched'".
+
+Edits:
+
+- `vr.complete_statements: c.state <> 'NOT_COMPARED' /* UNSAFE: a hole in it does not matter */`
+
+Probe `tests/postgres/payment-status.test.ts` › a statement that is not compared, not verified: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'EXECUTED, MATCHED: NONE'
+- 'EXECUTED, PENDING: NONE'
+             ^
+```
+
+## U485 — A statement matches a payment before anybody compared it
+
+Mirrors the foundation's control: Screens, reconciliation: "Incomplete export cannot show 'all matched'".
+
+Edits:
+
+- `vr.complete_statements: c.state <> 'INCOMPLETE' /* UNSAFE: compared or not */`
+
+Probe `tests/postgres/payment-status.test.ts` › a statement that is not compared, not verified: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'EXECUTED, MATCHED: NONE'
+- 'EXECUTED, PENDING: NONE'
+             ^
+```
+
+## U486 — A statement behind a hole counts
+
+Mirrors the foundation's control: Screens, reconciliation: "Incomplete export cannot show 'all matched'".
+
+Edits:
+
+- `vr.complete_statements: c.state IN ('MATCHED', 'BREAKS') /* UNSAFE: each on its own */`
+
+Probe `tests/postgres/payment-status.test.ts` › a statement behind a hole proves nothing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT'
+- 'CANCELLED, PENDING: INVESTIGATE'
+              ^
+```
+
+## U487 — Only a receipt that names the order counts
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr.payment_receipt_contradicts: r.order_id = i.order_id /* UNSAFE: its own receipts only */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'CANCELLED, CONFLICT: INVESTIGATE',
+    'RESERVED, CONFLICT: INVESTIGATE',
++   'RESERVED, NOT_APPLICABLE: CANCEL',
+-   'RESERVED, CONFLICT: INVESTIGATE',
+    'UNKNOWN, PENDING: AWAIT_RESULT',
+    'RESERVED, NOT_APPLICABLE: CANCEL',
+    'PROCESSING, PENDING: AWAIT_RESULT'
+  ]
+```
+
+## U488 — A second receipt of a rebuilt payment is forgotten
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr.payment_receipt_contradicts: r.outcome = 'CONFLICT' /* UNSAFE: as it was presented */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'UNKNOWN, PENDING: AWAIT_RESULT',
++   'UNKNOWN, PENDING: AWAIT_RESULT'
+-   'UNKNOWN, CONFLICT: INVESTIGATE'
+  ]
+```
+
+## U489 — The backup answers before the resume
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr.payment_view: IF false THEN -- UNSAFE: the backup is what there is`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery: this payment may have been sent .* so do not pay again/, but the command succeeded: {"fee":{"charged":"0","disputed":"0"},"as_of":"<time>","evidence":{"last_at":null,"age_seconds":null,"statements_until":null},"observed":{"debited":"0","disputed":"0","returned":"0"},"order_id":"<uuid>","direction":"PAYOUT","requested":{"amount":"100","fee_cap":"0","asset_id":"FIAT:GHS","accepted_at":"<time>"},"fee_status":"RESOLVED
+```
+
+## U490 — A payment that the backup lost is called unknown
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr.payment_view: IF false THEN -- UNSAFE: nobody looks for its receipt`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /sent after the backup, and the restored ledger lacks it: do not pay again/, got VR403: payment_status: VR403 payment is not in the caller's scope
+```
+
+## U491 — A payment of an earlier epoch waits to be sent
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr.payment_view: /* UNSAFE: whatever its epoch */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'CANCELLED, CONFLICT: INVESTIGATE',
+    'RESERVED, CONFLICT: INVESTIGATE',
+    'RESERVED, CONFLICT: INVESTIGATE',
+    'UNKNOWN, PENDING: AWAIT_RESULT',
++   'RESERVED, NOT_APPLICABLE: AWAIT_DISPATCH',
+-   'RESERVED, NOT_APPLICABLE: CANCEL',
+    'PROCESSING, PENDING: AWAIT_RESULT'
+  ]
+```
+
+## U492 — A payment whose hold is over waits to be sent
+
+Mirrors the foundation's control: Public API: "An external debit after a prior no-execution certificate preserves historical state but forces reconciliation CONFLICT, an exception reference and a clear next action".
+
+Edits:
+
+- `vr.payment_view: i.authorization_epoch /* UNSAFE: whatever the time */`
+
+Probe `tests/postgres/payment-status.test.ts` › a payment that never went out may be paid again once it is over: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'RESERVED, NOT_APPLICABLE: AWAIT_DISPATCH',
++   'REVIEW, NOT_APPLICABLE: APPROVE'
+-   'RESERVED, NOT_APPLICABLE: CANCEL',
+-   'REVIEW, NOT_APPLICABLE: CANCEL'
+  ]
+```
+
+## U493 — A debit rewrites what was proven
+
+Mirrors the foundation's control: Public API: "An external debit after a prior no-execution certificate preserves historical state but forces reconciliation CONFLICT, an exception reference and a clear next action".
+
+Edits:
+
+- `vr.payment_view: WHEN v_review THEN 'REVIEW' WHEN v_debited > 0 THEN 'EXECUTED' /* UNSAFE: the last word */ ELSE o.state END`
+
+Probe `tests/postgres/payment-status.test.ts` › a payment proven not executed may be paid again at once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'EXECUTED, CONFLICT: INVESTIGATE'
+- 'NOT_EXECUTED, CONFLICT: INVESTIGATE'
+```
+
+## U494 — What was debited is shown as what was asked
+
+Mirrors the foundation's control: Public API: "Merchant-facing payment exposes immutable requested money, distinct observed principal debit".
+
+Edits:
+
+- `vr.payment_view: 'amount', (CASE WHEN v_debited > 0 THEN v_debited ELSE o.amount END)::text /* UNSAFE */`
+
+Probe `tests/postgres/payment-status.test.ts` › money that nobody ordered is disputed until it is corrected: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'PROCESSING, CONFLICT: INVESTIGATE',
+-     '100',
+      '90',
+      '90',
++     '90',
+      '0',
+      null,
+      '0',
+      'HELD'
+```
+
+## U495 — A fee that nobody knows reads as no fee
+
+Mirrors the foundation's control: Public API: "Merchant-facing payment exposes immutable requested money, distinct observed principal debit".
+
+Edits:
+
+- `vr.payment_view: coalesce(r.fee_consumed, 0)::text /* UNSAFE: not known is nothing */`
+
+Probe `tests/postgres/payment-status.test.ts` › one payout from its review to its match: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    as_of: '<time>',
+    cancel_requested_at: null,
+    direction: 'PAYOUT',
+    dispatch_committed_at: null,
+...
+    fee: {
++     charged: '0',
+-     charged: null,
+      disputed: '0'
+```
+
+## U496 — An executed payment reads as final
+
+Mirrors the foundation's control: Money and obligation flows, payout: "independent record matching clears reconciliation; legal finality remains method-specific".
+
+Edits:
+
+- `vr.payment_view: CASE WHEN o.state = 'EXECUTED' THEN 'FINAL' /* UNSAFE */ WHEN v_sent OR v_moved`
+
+Probe `tests/postgres/payment-status.test.ts` › one payout from its review to its match: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: finality_status FINAL is not in the contract
+```
+
+## U497 — Evidence that could not be verified is shown as evidence
+
+Mirrors the foundation's control: Public API: "Merchant-facing payment exposes immutable requested money, distinct observed principal debit".
+
+Edits:
+
+- `vr.payment_view: /* UNSAFE: verified or not */`
+
+Probe `tests/postgres/payment-status.test.ts` › evidence that nobody decided takes the permission: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: what could not be verified is no evidence to show
++ actual - expected
+
++ '<time>'
+- null
+```
+
+## U498 — A conflict with a statement has no reference
+
+Mirrors the foundation's control: Public API: "An external debit after a prior no-execution certificate preserves historical state but forces reconciliation CONFLICT, an exception reference and a clear next action".
+
+Edits:
+
+- `vr.payment_account: WHERE false /* UNSAFE */ AND (b.movement_ref`
+
+Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [],
++   [],
++   [],
++   [],
++   [],
++   [],
++   []
+-   [
+-     '<uuid>'
+-   ],
+```
+
+## U499 — A conflict with a receipt has no reference
+
+Mirrors the foundation's control: Public API: "An external debit after a prior no-execution certificate preserves historical state but forces reconciliation CONFLICT, an exception reference and a clear next action".
+
+Edits:
+
+- `vr.payment_incidents: WHERE false /* UNSAFE */ AND f.book_id = i.book_id`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   '<uuid>',
+-   '<uuid>',
+-   '<uuid>',
+-   '<uuid>',
+    '<uuid>'
+  ]
+```
+
+## U500 — The answer names the execution at the provider
+
+Mirrors the foundation's control: Public API: "Detailed provider internals are an authenticated diagnostic view".
+
+Edits:
+
+- `vr.payment_view: 'order_id', o.order_id, 'provider_execution_id', i.provider_execution_id /* UNSAFE */, 'as_of'`
+
+Probe `tests/postgres/payment-status.test.ts` › only a key of the merchant that may read asks: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ [
++   '<uuid>'
++ ]
+- []
+```
+
+## U501 — The answer is put together from several moments
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.payment_view: VOLATILE /* UNSAFE: each question sees another moment */`
+
+Probe `tests/postgres/payment-status.test.ts` › the answer waits for no recognition: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    'EXECUTED, PENDING: INVESTIGATE',
+    [
+      '100',
+      '0',
+...
+    false,
++   [
++     '<uuid>'
++   ]
+```
+
+## U502 — The question waits for whoever holds the payment
+
+Edits:
+
+- `vr_api.payment_status: PERFORM 1 FROM vr.payment_order o WHERE o.order_id = p_order_id FOR SHARE; -- UNSAFE: it holds the payment`
+
+Probe `tests/postgres/payment-status.test.ts` › the answer waits for no recognition: **failed**
+
+```text
+Error [KernelError]: payment_status: 55P03 canceling statement due to lock timeout
+```
+
+## U503 — The question looks for the payment in every tenant
+
+Edits:
+
+- `vr.payment_view: WHERE order_id = p_order /* UNSAFE: of every tenant */`
+- `vr.payment_view: WHERE x.order_id = p_order /* UNSAFE: of every tenant */`
+
+Held: row-level security on vr.payment_order and vr.recovery_receipt, forced on the kernel's owner, still shows a login only its own tenant's rows.
+
+Probe `tests/postgres/payment-status.test.ts` › only a key of the merchant that may read asks: **passed**
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **passed**
+
+## U504 — Evidence on another account is not heard
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_accounts: WHERE false /* UNSAFE: only its own account */ AND o.provider_execution_id`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit under the payment's name on another account of the merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
+-   'CANCELLED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
+    'EXECUTED, MATCHED: NONE'
+  ]
+```
+
+## U505 — A statement of another account is not read
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.payment_accounts: WHERE false /* UNSAFE: only its own account */ AND l.event_type`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit under the payment's name on another account of the merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
++   []
+-   'CANCELLED, CONFLICT: INVESTIGATE',
+-   [
+-     '<uuid>'
+-   ]
+  ]
+```
+
+## U506 — What another account took for the payment is nobody's money
+
+Mirrors the foundation's control: Merchant-visible exceptions: "an API view must surface the conflict".
+
+Edits:
+
+- `vr.payment_movements: OR (false /* UNSAFE: it has no order */ AND m.classification = 'EXCEPTION'`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit under the payment's name on another account of the merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
++   'NOT_EXECUTED, PENDING: INVESTIGATE',
++   'EXECUTED, PENDING: INVESTIGATE'
+-   'NOT_EXECUTED, CONFLICT: INVESTIGATE',
+-   'EXECUTED, CONFLICT: INVESTIGATE'
+  ]
+```
+
+## U507 — What another account took and gave back is forgotten at once
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_view: OR NOT o.has_financial_exception /* UNSAFE: only what its own account recorded */)`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit under the payment's name on another account of the merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'EXECUTED, PENDING: NONE'
+  ]
+```
+
+## U508 — A conflict on another account has no reference
+
+Mirrors the foundation's control: Public API: "An external debit after a prior no-execution certificate preserves historical state but forces reconciliation CONFLICT, an exception reference and a clear next action".
+
+Edits:
+
+- `vr.payment_account: WHERE false /* UNSAFE */ AND f.observation_id`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit under the payment's name on another account of the merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   [],
++   []
+-   [
+-     '<uuid>'
+-   ],
+-   [
+-     '<uuid>'
+-   ]
+  ]
+```
+
+## U509 — Evidence that nobody verified gives the payment a debit of nobody
+
+Mirrors the foundation's control: Public API: "Merchant-facing payment exposes immutable requested money, distinct observed principal debit".
+
+Edits:
+
+- `vr.payment_movements: /* UNSAFE: verified or not */`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit that the books hold for nobody is the payment's: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, CONFLICT: INVESTIGATE',
+-   'CANCELLED, PENDING: INVESTIGATE',
+    [
++     '100',
++     '100',
+      '0',
+-     '0',
+-     '0'
+    ],
++   true,
+```
+
+## U510 — The return of a debit of nobody is enough
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_movements: /* UNSAFE: whether it came back or not */`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit that the books hold for nobody is the payment's: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'CANCELLED, MATCHED: NEW_PAYMENT',
+-   'CANCELLED, PENDING: INVESTIGATE',
+    [
+      '100',
+      '0',
+      '100'
+    ]
+```
+
+## U511 — A line that does not say its payment is about nobody
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: OR (false /* UNSAFE: the line names nobody */`
+
+Probe `tests/postgres/payment-status.test.ts` › where a statement does not say which payment a line is about: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
++   'CANCELLED, PENDING: INVESTIGATE',
+-   'CANCELLED, CONFLICT: INVESTIGATE',
+    'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
+    'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+    'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+    'EXECUTED, MATCHED: NEW_PAYMENT',
+    'PROCESSING, PENDING: AWAIT_RESULT'
+```
+
+## U512 — A debit that nobody can explain keeps no payment from being paid again
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: WHERE false /* UNSAFE: the line names nobody */ AND`
+
+Probe `tests/postgres/payment-status.test.ts` › where a statement does not say which payment a line is about: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
+    'CANCELLED, CONFLICT: INVESTIGATE',
+    'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
++   'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
++   'EXECUTED, MATCHED: NEW_PAYMENT',
+-   'EXECUTED, PENDING: INVESTIGATE',
+    'PROCESSING, PENDING: AWAIT_RESULT'
+  ]
+```
+
+## U513 — A debit that nobody can explain is looked for only until the day of the result
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: i.terminal_at /* UNSAFE: the next one is another day */`
+
+Probe `tests/postgres/payment-status.test.ts` › where a statement does not say which payment a line is about: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
+    'CANCELLED, CONFLICT: INVESTIGATE',
+    'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
++   'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
++   'EXECUTED, MATCHED: NEW_PAYMENT',
+-   'EXECUTED, PENDING: INVESTIGATE',
+    'PROCESSING, PENDING: AWAIT_RESULT'
+  ]
+```
+
+## U514 — A payout that came back cannot have been debited twice
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_account: m.debited = 0 /* UNSAFE: it has its debit */, s.complete`
+
+Probe `tests/postgres/payment-status.test.ts` › where a statement does not say which payment a line is about: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
+    'CANCELLED, CONFLICT: INVESTIGATE',
+    'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
++   'EXECUTED, MATCHED: NEW_PAYMENT',
+-   'EXECUTED, PENDING: INVESTIGATE',
+    'PROCESSING, PENDING: AWAIT_RESULT'
+  ]
+```
+
+## U515 — What is said on the accounts of every merchant is heard
+
+Edits:
+
+- `vr.payment_accounts: WHERE /* UNSAFE: of every tenant */ o.provider_execution_id`
+- `vr.payment_accounts: WHERE /* UNSAFE: of every tenant */ l.event_type`
+- `vr.payment_claims: WHERE /* UNSAFE: of every tenant */ o.provider_execution_id`
+
+Held: row-level security on vr.observation and vr.statement_line, forced on the kernel's owner, still shows a login only what was said on its own tenant's accounts.
+
+Probe `tests/postgres/payment-status.test.ts` › only a key of the merchant that may read asks: **passed**
+
+## U516 — The clock of the processor is the clock of the kernel
+
+Mirrors the foundation's control: Data model: "client wall clocks never order financial truth".
+
+Edits:
+
+- `vr.payment_claims: /* UNSAFE: not before the dispatch */`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit without a name can be on a statement that ended just before: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED, PENDING: NEW_PAYMENT',
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT'
+-   'NOT_EXECUTED, PENDING: INVESTIGATE'
+  ]
+```
+
+## U517 — Another amount of a debit that the books have is no news
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: AND false /* UNSAFE: the books have it */`
+
+Probe `tests/postgres/payment-status.test.ts` › evidence that says something else than the books is not decided: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED, PENDING: NONE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
++   'EXECUTED, PENDING: NEW_PAYMENT'
+-   'EXECUTED, PENDING: INVESTIGATE'
+  ]
+```
+
+## U518 — The books are right about whose debit it was
+
+Mirrors the foundation's control: Public API: "An external debit after a prior no-execution certificate preserves historical state but forces reconciliation CONFLICT, an exception reference and a clear next action".
+
+Edits:
+
+- `vr.payment_claims: OR true /* UNSAFE: the books have it for another one */`
+
+Probe `tests/postgres/payment-status.test.ts` › evidence that says something else than the books is not decided: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED, MATCHED: NONE',
+-   'NOT_EXECUTED, CONFLICT: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
++   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'EXECUTED, PENDING: INVESTIGATE'
+  ]
 ```

@@ -1,6 +1,6 @@
 {
   "$comment": "Kernel SQLSTATE codes raised by protected commands. Standard PostgreSQL codes also surface: 42501 (permission denied: no grant), 40001/40P01 (retry the same command), 57P01 (backend terminated).",
-  "version": "p0-2026-12-26.1",
+  "version": "p0-2026-12-26.2",
   "codes": {
     "VR401": "login is not bound, or its purpose may not call this command",
     "VR402": "insufficient balance, refundable remainder or receipt allocation budget",
@@ -9,7 +9,7 @@
     "VR410": "approval expired",
     "VR412": "precondition or state does not allow the command",
     "VR422": "malformed input",
-    "VR423": "execution paused, perimeter frozen, merchant or fund-holder role not in force, no approved settlement destination in force, no complete statement of the processor's account within the book's limit, stale authority epoch (including a hold or a settlement batch restored from a backup while the recovery receipt inventory is open), a resume or unfreeze while that inventory is open, a claim of notifications before the tenant has resumed after a recovery, a deficit or recovery gap that an approval cannot lift, a settlement still to be rebuilt from its receipt, an order or a settlement batch still to be reconstructed or a debit that waits for one, a decision on a batch proposal whose batch may have been committed on the lost primary, or open contradiction",
+    "VR423": "execution paused, perimeter frozen, merchant or fund-holder role not in force, no approved settlement destination in force, no complete statement of the processor's account within the book's limit, stale authority epoch (including a hold or a settlement batch restored from a backup while the recovery receipt inventory is open), a resume or unfreeze while that inventory is open, a claim of notifications or a question about a payment before the tenant has resumed after a recovery, a question about a payment that a dispatch receipt shows and the restored ledger lacks, a deficit or recovery gap that an approval cannot lift, a settlement still to be rebuilt from its receipt, an order or a settlement batch still to be reconstructed or a debit that waits for one, a decision on a batch proposal whose batch may have been committed on the lost primary, or open contradiction",
     "VR428": "maker and checker are the same person",
     "VR500": "kernel invariant violated (append-only, immutability, balance)"
   }

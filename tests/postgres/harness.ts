@@ -39,7 +39,10 @@ server.on('error', () => undefined);
 const kernels = new Map<string, Set<Kernel>>(); // by database
 const admins = new Map<string, pg.Pool>([[state.database, admin]]);
 const scratch = new Set<string>();
+const held = new Set<() => void>(); // the commits that stopsAtCommit holds
 after(async () => {
+  // A test that failed may still hold one: its session would never end, and neither would the run.
+  for (const release of held) release();
   for (const name of scratch) await dropDatabase(name).catch(() => undefined);
   await Promise.allSettled([...kernels.values()].flatMap((set) => [...set]).map((k) => k.close()));
   await Promise.allSettled([...admins.values(), server].map((p) => p.end()));
@@ -140,6 +143,7 @@ export async function stopsAtCommit(purpose: Purpose, tenant: string | null, per
   let release!: () => void;
   const atCommit = new Promise<void>((r) => { reached = r; });
   const gate = new Promise<void>((r) => { release = r; });
+  held.add(release);
   const k = await bound(purpose, tenant, person, { beforeCommit: async () => { reached(); await gate; } }, 10, database);
   return { k, atCommit, release };
 }

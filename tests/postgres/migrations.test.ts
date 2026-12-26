@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0045).
+// rows written before them (0030 to 0046).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -620,6 +620,43 @@ describe('migrations', () => {
         ORDER BY a.waiting_since`);
     assert.deepEqual(rows, [{ kind: 'SETTLEMENT', amount: 300, since: true }, { kind: 'RESULT', amount: 100, since: true },
                             { kind: 'HOLD', amount: 10, since: true }]);
+    assert.deepEqual(await facts(), before);
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0046 applies over payments in every state: each stays as it was, and the merchant hears what follows from it', async () => {
+    const database = await databaseAt('vr_upgrade', '0045');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    await prefund(w, '5000');
+    const held = await payout(w, { amount: '10' });
+    const cancelled = await payout(w, { amount: '20' });
+    await w.api.call('cancel_order', [cancelled.order_id]);
+    const paid = await executedPayout(w, '50');
+    const [waiting, failed, contradicted] = [
+      await payout(w, { amount: '30' }), await payout(w, { amount: '40' }), await payout(w, { amount: '60' })];
+    for (const p of [waiting, failed, contradicted]) await dispatch(w, p.instruction_id);
+    for (const p of [failed, contradicted]) await notExecuted(w, p.provider_execution_id);
+    await executed(w, contradicted.provider_execution_id, '60');
+    const facts = async () => ({
+      orders: (await db.query('SELECT * FROM vr.payment_order ORDER BY created_at')).rows,
+      instructions: (await db.query('SELECT * FROM vr.execution_instruction ORDER BY instruction_id')).rows,
+      incidents: (await db.query('SELECT * FROM vr.financial_incident')).rows,
+      events: await scalar<number>('SELECT count(*)::int FROM vr.outbox', [], db),
+      balances: await nonZero(w.book, db),
+    });
+    const before = await facts();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0046_payment_status');
+    const said = [];
+    for (const p of [held, cancelled, waiting, paid, failed, contradicted]) {
+      const s = await w.api.call<Record<string, unknown>>('payment_status', [p.order_id]);
+      said.push([s.execution_status, s.reconciliation_status, s.next_action]);
+    }
+    assert.deepEqual(said, [
+      ['RESERVED', 'NOT_APPLICABLE', 'AWAIT_DISPATCH'], ['CANCELLED', 'NOT_APPLICABLE', 'NEW_PAYMENT'],
+      ['PROCESSING', 'PENDING', 'AWAIT_RESULT'], ['EXECUTED', 'PENDING', 'NONE'],
+      ['NOT_EXECUTED', 'PENDING', 'NEW_PAYMENT'], ['NOT_EXECUTED', 'CONFLICT', 'INVESTIGATE']]);
     assert.deepEqual(await facts(), before);
     await assertBookIntegrity(w.book, db);
   });

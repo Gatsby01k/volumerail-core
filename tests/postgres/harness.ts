@@ -20,6 +20,7 @@ import { loadMigrations, migrate } from '../../db/migrate.ts';
 import { scramVerifier } from '../../db/scram.ts';
 import { type Command, Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
+import { cutShort } from './shown.ts';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const state = readState();
@@ -994,7 +995,7 @@ export async function rejectsWith(p: Promise<unknown>, code: string, message?: R
   } catch {
     shown = String(result);
   }
-  assert.fail(`expected ${code}${message ? ` ${message}` : ''}, but the command succeeded: ${shown.slice(0, 400)}`);
+  assert.fail(`expected ${code}${message ? ` ${message}` : ''}, but the command succeeded: ${cutShort(shown)}`);
 }
 
 export const isKernelError = (e: unknown, code?: string): boolean => e instanceof KernelError && (!code || e.code === code);

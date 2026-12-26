@@ -28,7 +28,7 @@ interface Identity { table: string; column: string }
 
 const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'notification_channel',
                   'observation', 'payment_reversal', 'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
-                  'settlement_batch', 'settlement_destination', 'statement', 'statement_comparison'];
+                  'send_exchange', 'settlement_batch', 'settlement_destination', 'statement', 'statement_comparison'];
 /** Service logins read delivery attempts too, which the merchant-facing group does not read at all. */
 const SERVICE_NARROWED = [...NARROWED, 'notification_attempt'].sort();
 

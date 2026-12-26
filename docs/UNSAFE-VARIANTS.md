@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 521 killed, 47 held, 568 in total.**
+**Result: every variant behaved as expected — 567 killed, 47 held, 614 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -556,7 +556,7 @@ These variants show that these particular defects are detected. They do not show
 | U539 | The event does not say that a payment pays another one again | Whoever hears of a reissue hears what it reissues | KILLED | **KILLED** |
 | U540 | The dispatch does not ask about the other attempts | A payment goes out only while nothing says that its debt was paid | KILLED | **KILLED** |
 | U541 | The send does not ask about the other attempts | A gateway that stopped after the commit sends nothing for a debt that was paid since | KILLED | **KILLED** |
-| U542 | A send that was authorised is asked again | The answer about a payment that left does not change: it may have been paid | KILLED | **KILLED** |
+| U542 | An answer that is given again does not ask about the other attempts | A sender that still has the request in hand sends nothing for a debt that was paid since | KILLED | **KILLED** |
 | U543 | Nobody looks at a payout that may be a reissue | A payout that looks like one in doubt waits for a person | KILLED | **KILLED** |
 | U544 | A payment that names another one hides the one in doubt | Naming an old failed payment does not answer for an equal one on its way | KILLED | **KILLED** |
 | U545 | An unknown refund goes out again as a payout | A payout that equals a refund without a result waits for a person | KILLED | **KILLED** |
@@ -583,6 +583,52 @@ These variants show that these particular defects are detected. They do not show
 | U566 | The instruction does not say what it pays again | The receipt of a dispatch proves the first attempt | KILLED | **KILLED** |
 | U567 | The checker of a reconstruction does not approve what it pays again | The second person approves every fact of the payment, the first attempt too | KILLED | **KILLED** |
 | U568 | A lost reissue waits for a first attempt that nothing can bring back | A first attempt that was never sent has no receipt, and what followed it comes back all the same | KILLED | **KILLED** |
+| U569 | A payment goes out though nothing is recorded of the processor | Nothing goes out without an integration in force | KILLED | **KILLED** |
+| U570 | A payment goes out though its fee may have no bound | The hold covers the fee, so a fee is known to stay within its cap | KILLED | **KILLED** |
+| U571 | A payment goes out though its debit may carry the reference of another | A debit is recognised by a reference of its own | KILLED | **KILLED** |
+| U572 | A guarantee under conditions opens the way out | Only YES permits: the adapter meets the condition, or the answer is not YES | KILLED | **KILLED** |
+| U573 | What nobody answered counts as a yes | A guarantee that is not named is UNKNOWN | KILLED | **KILLED** |
+| U574 | A guarantee under conditions permits a second send | Only YES permits: the adapter meets the condition, or the answer is not YES | KILLED | **KILLED** |
+| U575 | Any rejection releases the hold | The hold ends with a rejection that is final, or not at all | KILLED | **KILLED** |
+| U576 | Any callback executes the payment | A payment is executed by a report that is final, or by the statement | KILLED | **KILLED** |
+| U577 | A report that contradicts the books waits until it is final | A debit that the books do not expect stops them at once | KILLED | **KILLED** |
+| U578 | A movement is recorded though another one may have its reference | A movement is new because nothing recorded has its reference | KILLED | **KILLED** |
+| U579 | Only the commands that recognise evidence ask for a reference of its own | A return that two people approve is a movement like every other | KILLED | **KILLED** |
+| U580 | A statement counts as complete though a missing line would not be noticed | What a statement does not show, it shows only if it is complete | KILLED | **KILLED** |
+| U581 | A payment is dispatched through another integration than its own | A payment goes out only through the integration that it was written for | KILLED | **KILLED** |
+| U582 | A committed payment is sent through another integration than its own | A payment goes out only through the integration that it was written for | KILLED | **KILLED** |
+| U583 | A payment does not say which integration it was written for | Every payment names its integration | KILLED | **KILLED** |
+| U584 | A payment that was sent follows the answers of whatever is in force | What was sent is decided by what is known of its own integration | KILLED | **KILLED** |
+| U585 | A payment follows what was known when it was written | What is learned of a processor counts for every payment that is still open | KILLED | **KILLED** |
+| U586 | A payment whose integration was replaced still says that it waits to be sent | A payment that will never go out is to be cancelled, and says so | KILLED | **KILLED** |
+| U587 | The same request is sent again though it may be paid twice | A second send needs a processor that takes the same request once | KILLED | **KILLED** |
+| U588 | A request is sent again after the processor may have forgotten the first one | The same request is taken once only for the time that is guaranteed | KILLED | **KILLED** |
+| U589 | The time for a second send begins again with every send | The processor counts from the first request that it got | KILLED | **KILLED** |
+| U590 | The first sender gets the request again after another one may have sent it | Nothing has left only while nobody else was given the request | KILLED | **KILLED** |
+| U591 | A sender that gives no name gets the request again | Whoever does not name its send cannot say that it has not sent | KILLED | **KILLED** |
+| U592 | An answer that is given again passes no stop | A pause holds for a sender that still has the request in hand | KILLED | **KILLED** |
+| U593 | A request that has arrived is sent again | What the processor has acknowledged is not sent again | KILLED | **KILLED** |
+| U594 | A send that was reported is handed out as the first one again | A sender that reported its send has sent | KILLED | **KILLED** |
+| U595 | A send from before 0048 is forgotten | A payment that was authorised for a send may have left | KILLED | **KILLED** |
+| U596 | A receipt that names another integration than the backup is taken | A receipt that contradicts the restored ledger freezes its book | KILLED | **KILLED** |
+| U597 | A receipt is presented again with another integration | The same receipt reference always says the same | KILLED | **KILLED** |
+| U598 | A payment comes back though nothing is known of its integration | A payment that names an integration is rebuilt after that is recorded again | KILLED | **KILLED** |
+| U599 | Whoever resumes does not see what the restore knows of the processor | The person who approves a resume sees which integration it opens | KILLED | **KILLED** |
+| U600 | A retired integration still sends | Nothing goes out through an integration that was retired | KILLED | **KILLED** |
+| U601 | What is learned of an old integration takes the new one out of force | What is only recorded changes nothing about what is in force | KILLED | **KILLED** |
+| U602 | What is learned of the integration in force takes it out of force | The integration in force stays so until it is replaced or retired | KILLED | **KILLED** |
+| U603 | A guarantee that does not exist is dropped without a word | Whoever misspells a guarantee hears of it | KILLED | **KILLED** |
+| U604 | A change of what is known does not wait for what is on its way out | What goes out after a change was decided by it | KILLED | **KILLED** |
+| U605 | The tenants do not hear that their processor changed | Every tenant with an account at the processor hears of the change | KILLED | **KILLED** |
+| U606 | The tenants read what the processor answered to us | A tenant hears the answers and not the evidence for them | KILLED | **KILLED** |
+| U607 | What is known in one currency counts in another | A processor is asked about every currency, and each answer holds for its own | KILLED | **KILLED** |
+| U608 | Every tenant reads the sends of every other | Each tenant sees only the sends of its own payments | KILLED | **KILLED** |
+| U609 | A payment that was debited before its dispatch goes out once its freeze is lifted | A payment whose money has moved is not dispatched | KILLED | **KILLED** |
+| U610 | A payment that was debited with another amount, or whose execution was taken back, is sent again | The request of a payment whose money has moved is not handed out, whatever is known of the processor | KILLED | **KILLED** |
+| U611 | A payment goes out although its debit was reported, because nobody has recorded it | A report that nobody decided stops the payment that it names | KILLED | **KILLED** |
+| U612 | A statement that names a payment does not stop it unless the kernel heard of the debit itself | A statement is evidence of the payments that its lines name | KILLED | **KILLED** |
+| U613 | A payment goes out after its money came back | A payment that was debited has been sent, also when all of it came back: it is paid again under a new identity | KILLED | **KILLED** |
+| U614 | A payment that will never go out because its money had moved says that it waits to be sent | A payment that will never go out is to be cancelled, and says so | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -704,7 +750,7 @@ Edits:
 Probe `tests/postgres/payout.test.ts` › pause blocks new reservations, dispatch and sends: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /paused/, but the command succeeded: {"payload":{"amount":"1000","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null,"provider_execution_id":"<uuid>
+AssertionError [ERR_ASSERTION]: expected VR423 /paused/, but the command succeeded: {"payload":{"amount":"1000","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":nu
 ```
 
 ## U08 — An instruction committed under an older authority epoch is sent
@@ -716,7 +762,7 @@ Edits:
 Probe `tests/postgres/payout.test.ts` › the authority epoch fences instructions prepared or committed under an older epoch: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /epoch/, but the command succeeded: {"payload":{"amount":"200","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null,"provider_execution_id":"<uuid>
+AssertionError [ERR_ASSERTION]: expected VR423 /epoch/, but the command succeeded: {"payload":{"amount":"200","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":nul
 ```
 
 ## U09 — The maker approves their own reversal
@@ -3392,7 +3438,7 @@ Edits:
 Probe `tests/postgres/settlement-receipts.test.ts` › a receipt the restored book cannot pay for yet is counted: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /a settlement committed after the backup is not in the ledger yet \(batch <uuid>\)/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_UNFUNDED","amount":"1100","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"stops_at":"<time>","matched_until":null,"complete_until":null},"merchant_role":{"in_force":1,"party_id":"<uuid>
+AssertionError [ERR_ASSERTION]: expected VR423 /a settlement committed after the backup is not in the ledger yet \(batch <uuid>\)/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_UNFUNDED","amount":"1100","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"stops_at":"<time>","matched_until":null,"complete_until":null},"integration":{"status":"IN_FORCE","version":1,"asset
 ```
 
 ## U176 — A receipt of the authority epoch in force is taken
@@ -4894,13 +4940,13 @@ Edits:
 Probe `tests/postgres/batch-reconstruction.test.ts` › a batch approved and committed after the backup comes back: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /settlement batch committed after the backup is missing from the ledger \(batch <uuid> of receipt receipt-<id>\); it stays frozen until two people in finance reconstruct the batch/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"1000","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"stops_at":"<time>","matched_until":null,"complete_until":null},"merchant_role":{"in_force":1,"party_id":"<uuid>
+AssertionError [ERR_ASSERTION]: expected VR423 /settlement batch committed after the backup is missing from the ledger \(batch <uuid> of receipt receipt-<id>\); it stays frozen until two people in finance reconstruct the batch/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"1000","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"stops_at":"<time>","matched_until":null,"complete_until":null},"integration":{"status":"IN_FORCE","version":
 ```
 
 Probe `tests/postgres/settlement-receipts.test.ts` › a settlement committed after the backup is rebuilt from its receipt: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /settlement batch committed after the backup is missing from the ledger \(batch <uuid> .*two people in finance reconstruct the batch/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"500","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"stops_at":"<time>","matched_until":null,"complete_until":null},"merchant_role":{"in_force":1,"party_id":"<uuid>
+AssertionError [ERR_ASSERTION]: expected VR423 /settlement batch committed after the backup is missing from the ledger \(batch <uuid> .*two people in finance reconstruct the batch/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","incidents":[{"kind":"RECOVERY_MISSING_IDENTITY","amount":"500","order_id":null,"incident_id":"<uuid>"}],"statements":{"open":[],"stops_at":"<time>","matched_until":null,"complete_until":null},"integration":{"status":"IN_FORCE","version":1
 ```
 
 ## U252 — A settlement receipt is answered by any batch under its identities
@@ -5650,9 +5696,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
     [],
 +   [
 +     KernelError: approve_payment_reversal: VR402 insufficient balance in X901 for this X02 journal
-+         at Kernel.once (file://[repo]/modules/finance/kernel.ts:163:37)
++         at Kernel.once (file://[repo]/modules/finance/kernel.ts:164:37)
 +         at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
-+         at async Kernel.call (file://[repo]/modules/finance/kernel.ts:120:16)
++         at async Kernel.call (file://[repo]/modules/finance/kernel.ts:121:16)
 +         ... 5 lines matching cause stack trace ...
 +         at async Suite.run (node:internal/test_runner/test:1905:7)
 +         at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
@@ -7611,7 +7657,7 @@ Mirrors the foundation's control: Financial specification: "Validate opening + c
 
 Edits:
 
-- `vr.statement_chain: WHEN false /* UNSAFE: only the last comparison knows of holes */ THEN 'INCOMPLETE'`
+- `vr.statement_chain: WHEN NOT n.known /* UNSAFE: only the last comparison knows of holes */ THEN 'INCOMPLETE'`
 
 Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
 
@@ -10496,19 +10542,21 @@ Edits:
 Probe `tests/postgres/reissues.test.ts` › a debit of the first payment that is heard before the second one goes out stops it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /another attempt at the same debt may have been paid: this payment is not sent/, but the command succeeded: {"payload":{"amount":"200","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"reissue_of_order_id":"<uuid>","original_
+AssertionError [ERR_ASSERTION]: expected VR412 /another attempt at the same debt may have been paid: this payment is not sent/, but the command succeeded: {"payload":{"amount":"200","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"reissue_of_order_id":"<uuid>
 ```
 
-## U542 — A send that was authorised is asked again
+## U542 — An answer that is given again does not ask about the other attempts
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
 
 Edits:
 
-- `vr_api.authorize_send: IF FOUND AND NOT vr.another_attempt_open(c.tenant_id, v_ins.order_id) THEN -- UNSAFE: as if it had not left`
+- `vr_api.authorize_send: IF NOT v_replayed AND vr.another_attempt_open(c.tenant_id, v_ins.order_id) THEN -- UNSAFE: as if it had left`
 
-Probe `tests/postgres/reissues.test.ts` › a send that was authorised is answered again: **failed**
+Probe `tests/postgres/reissues.test.ts` › a send that its sender still has in hand is answered again: **failed**
 
 ```text
-Error [KernelError]: authorize_send: VR412 another attempt at the same debt may have been paid: this payment is not sent, and the proof that it was not executed ends it
+AssertionError [ERR_ASSERTION]: expected VR412 /another attempt at the same debt may have been paid: this payment is not sent/, but the command succeeded: {"payload":{"amount":"100","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"reissue_of_order_id":"<uuid>
 ```
 
 ## U543 — Nobody looks at a payout that may be a reissue
@@ -10822,7 +10870,7 @@ Mirrors the foundation's control: Major workflows, unknown execution: "explicit 
 
 Edits:
 
-- `vr.payment_answer: -- UNSAFE: the dispatch will tell`
+- `vr.payment_answer: WHEN o.state = 'RESERVED' AND v_stays THEN 'CANCEL' -- UNSAFE: the dispatch will tell`
 
 Probe `tests/postgres/reissues.test.ts` › a debit of the first payment that is heard before the second one goes out stops it: **failed**
 
@@ -10940,12 +10988,12 @@ Mirrors the foundation's control: Migration, quarantine of old exposure: "No rei
 
 Edits:
 
-- `vr.instruction_payload: '{}'::jsonb /* UNSAFE */`
+- `vr.instruction_payload: jsonb_build_object(/* UNSAFE */`
 
-Probe `tests/postgres/reissues.test.ts` › a send that was authorised is answered again: **failed**
+Probe `tests/postgres/reissues.test.ts` › a send that its sender still has in hand is answered again: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: the payment has left already
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
   [
@@ -10981,4 +11029,733 @@ Probe `tests/postgres/reissues.test.ts` › a first attempt that was never sent 
 
 ```text
 Error [KernelError]: approve_order_reconstruction: VR412 reconstruct the first attempt first
+```
+
+## U569 — A payment goes out though nothing is recorded of the processor
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr.require_execution_open: IF false THEN -- UNSAFE: no record is no objection`
+
+Probe `tests/postgres/integrations.test.ts` › without a record of the processor nothing goes out: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /no integration with the processor is in force for FIAT:GHS/, got VR423: accept_payout: VR423 the processor is not known to guarantee FEE_IS_BOUNDED and REFERENCE_IS_UNIQUE: nothing goes out through
+```
+
+## U570 — A payment goes out though its fee may have no bound
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr.require_execution_open: ARRAY['REFERENCE_IS_UNIQUE'] /* UNSAFE */`
+
+Probe `tests/postgres/integrations.test.ts` › nothing goes out, by any command, unless fees are known to have a bound: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /not known to guarantee FEE_IS_BOUNDED: nothing goes out through fake-processor\/v1\/test-pack/, but the command succeeded: "accept_payout"
+```
+
+## U571 — A payment goes out though its debit may carry the reference of another
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr.require_execution_open: ARRAY['FEE_IS_BOUNDED'] /* UNSAFE */`
+
+Probe `tests/postgres/integrations.test.ts` › nothing goes out, by any command, unless fees are known to have a bound: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /not known to guarantee REFERENCE_IS_UNIQUE: nothing goes out through fake-processor\/v1\/test-pack/, but the command succeeded: "accept_payout"
+```
+
+## U572 — A guarantee under conditions opens the way out
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr.require_execution_open: WHERE v_int.guarantees->>g NOT IN ('YES', 'YES_WITH_CONDITIONS'); -- UNSAFE`
+
+Probe `tests/postgres/integrations.test.ts` › nothing goes out, by any command, unless fees are known to have a bound: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /not known to guarantee FEE_IS_BOUNDED: nothing goes out through fake-processor\/v1\/test-pack/, but the command succeeded: "accept_payout"
+```
+
+## U573 — What nobody answered counts as a yes
+
+Mirrors the foundation's control: Provider answers: "silence is never approval".
+
+Edits:
+
+- `vr.guarantee_answers: coalesce(p_answers->g, (CASE g WHEN 'SAME_REQUEST_ONCE' THEN '"UNKNOWN"' ELSE '"YES"' END)::jsonb /* UNSAFE */)`
+
+Probe `tests/postgres/integrations.test.ts` › nothing goes out, by any command, unless fees are known to have a bound: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   CANCELLATION_IS_FINAL: 'YES',
++   EXECUTION_IS_FINAL: 'YES',
++   FEE_IS_BOUNDED: 'YES',
++   LOOKUP_IS_CONSISTENT: 'YES',
++   REFERENCE_IS_UNIQUE: 'YES',
++   REJECTION_IS_FINAL: 'YES',
+-   CANCELLATION_IS_FINAL: 'UNKNOWN',
+-   EXECUTION_IS_FINAL: 'UNKNOWN',
+-   FEE_IS_BOUNDED: 'UNKNOWN',
+-   LOOKUP_IS_CONSISTENT: 'UNKNOWN',
+```
+
+## U574 — A guarantee under conditions permits a second send
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr.guaranteed: IN ('YES', 'YES_WITH_CONDITIONS') /* UNSAFE */, false)`
+
+Probe `tests/postgres/integrations.test.ts` › a request is handed out for one send: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this request was handed out before, and the processor is not known to take the same request once/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U575 — Any rejection releases the hold
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Taking a generic HTTP 4xx or cancellation acknowledgement as that guarantee".
+
+Edits:
+
+- `vr_api.recognize_no_execution: IF false THEN -- UNSAFE: any rejection will do`
+
+Probe `tests/postgres/integrations.test.ts` › a rejection releases the hold only if it is known to be final: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a rejection through this integration is not known to be final: the payment may still be executed/, but the command succeeded: {"outcome":"NOT_EXECUTED","order_id":"<uuid>","replayed":false,"journal_id":"<uuid>"}
+```
+
+## U576 — Any callback executes the payment
+
+Mirrors the foundation's control: Execution protocol, T4: "`ACCEPTED`/HTTP 200 cannot trigger principal discharge.".
+
+Edits:
+
+- `vr_api.recognize_execution: IF false THEN -- UNSAFE: every report is the last word`
+
+Probe `tests/postgres/integrations.test.ts` › a callback or a query executes a payment only if it is known to be final: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /an execution reported through this integration is not known to be final: the statement decides/, but the command succeeded: {"outcome":"EXECUTED","order_id":"<uuid>","replayed":false,"journal_id":"<uuid>"}
+```
+
+## U577 — A report that contradicts the books waits until it is final
+
+Mirrors the foundation's control: Safe retry and authority table: "Preserve evidence, freeze, investigate external breach/possible duplicate".
+
+Edits:
+
+- `vr_api.recognize_execution: IF o.source <> 'STATEMENT' AND NOT vr.guaranteed(v_ins, 'EXECUTION_IS_FINAL') THEN -- UNSAFE: before it is compared`
+
+Probe `tests/postgres/integrations.test.ts` › a callback or a query executes a payment only if it is known to be final: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /an execution reported through this integration is not known to be final: the statement decides/, got VR412: recognize_execution: VR412 not known to be final
+```
+
+## U578 — A movement is recorded though another one may have its reference
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr.require_unique_reference: IF false THEN -- UNSAFE: a reference is a reference`
+
+Probe `tests/postgres/integrations.test.ts` › no command records a movement whose reference may not be its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /not known to give every movement a reference of its own: this one is not recorded/, but the command succeeded: {"replayed":false,"journal_id":"<uuid>"}
+```
+
+## U579 — Only the commands that recognise evidence ask for a reference of its own
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr.require_unique_reference: IF NEW.classification !~ '_REVERSAL$' /* UNSAFE: whoever approves has looked */`
+
+Probe `tests/postgres/integrations.test.ts` › no command records a movement whose reference may not be its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /not known to give every movement a reference of its own: this one is not recorded/, but the command succeeded: {"state":"POSTED","amount":"100","order_id":"<uuid>","journal_id":"<uuid>","debit_class":"EXECUTION","reversal_id":"<uuid>","returned_amount":"100"}
+```
+
+## U580 — A statement counts as complete though a missing line would not be noticed
+
+Mirrors the foundation's control: Financial specification: "File checksum alone does not establish completeness".
+
+Edits:
+
+- `vr.statement_chain: true /* UNSAFE */`
+
+Probe `tests/postgres/integrations.test.ts` › a statement counts as complete only if a missing line of it would be noticed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   gaps: [],
++   state: 'MATCHED'
+-   gaps: [
+-     'NOT_GUARANTEED'
+-   ],
+-   state: 'INCOMPLETE'
+  }
+```
+
+## U581 — A payment is dispatched through another integration than its own
+
+Mirrors the foundation's control: Integration boundary: "Existing orders retain their tuple.".
+
+Edits:
+
+- `vr_api.commit_dispatch: -- UNSAFE: whatever is in force`
+
+Probe `tests/postgres/integrations.test.ts` › it goes out through no other: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /for the integration fake-processor\/v1\/test-pack, and fake-processor\/v2\/test-pack is in force: it is not sent/, but the command succeeded: {"state":"DISPATCH_COMMITTED","replayed":false,"journal_id":"<uuid>","instruction_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U582 — A committed payment is sent through another integration than its own
+
+Mirrors the foundation's control: Integration boundary: "Existing orders retain their tuple.".
+
+Edits:
+
+- `vr_api.authorize_send: -- UNSAFE: the dispatch asked`
+
+Probe `tests/postgres/integrations.test.ts` › it goes out through no other: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /for the integration fake-processor\/v1\/test-pack, and fake-processor\/v2\/test-pack is in force: it is not sent/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U583 — A payment does not say which integration it was written for
+
+Mirrors the foundation's control: Integration boundary: "Existing orders retain their tuple.".
+
+Edits:
+
+- `vr.create_order: NULL /* UNSAFE */`
+
+Probe `tests/postgres/integrations.test.ts` › it goes out through no other: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /for the integration fake-processor\/v1\/test-pack, and fake-processor\/v2\/test-pack is in force: it is not sent/, but the command succeeded: {"state":"DISPATCH_COMMITTED","replayed":false,"journal_id":"<uuid>","instruction_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U584 — A payment that was sent follows the answers of whatever is in force
+
+Mirrors the foundation's control: Integration boundary: "Existing orders retain their tuple.".
+
+Edits:
+
+- `vr.guaranteed: vr.integration_known(i.perimeter_id, NULL) /* UNSAFE */`
+
+Probe `tests/postgres/integrations.test.ts` › what was sent follows what is known of its own integration today: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a rejection through this integration is not known to be final: the payment may still be executed/, but the command succeeded: {"outcome":"NOT_EXECUTED","order_id":"<uuid>","replayed":false,"journal_id":"<uuid>"}
+```
+
+## U585 — A payment follows what was known when it was written
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr.guaranteed: WHERE v.integration_version_id = i.integration_version_id), false) /* UNSAFE: once known, always known */`
+
+Probe `tests/postgres/integrations.test.ts` › a rejection releases the hold only if it is known to be final: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a rejection through this integration is not known to be final: the payment may still be executed/, but the command succeeded: {"outcome":"NOT_EXECUTED","order_id":"<uuid>","replayed":false,"journal_id":"<uuid>"}
+```
+
+## U586 — A payment whose integration was replaced still says that it waits to be sent
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.payment_answer: (false -- UNSAFE: the dispatch will tell`
+
+Probe `tests/postgres/integrations.test.ts` › it goes out through no other: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'RESERVED, NOT_APPLICABLE: AWAIT_DISPATCH by VOLUMERAIL',
++   'REVIEW, NOT_APPLICABLE: APPROVE by MERCHANT',
+-   'RESERVED, NOT_APPLICABLE: CANCEL by MERCHANT',
+-   'REVIEW, NOT_APPLICABLE: CANCEL by MERCHANT',
+    'DISPATCH_COMMITTED, PENDING: AWAIT_RESULT by VOLUMERAIL'
+  ]
+```
+
+## U587 — The same request is sent again though it may be paid twice
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Blind POST resend, time-based failure or hold release".
+
+Edits:
+
+- `vr_api.authorize_send: IF false THEN -- UNSAFE: it is the same request`
+
+Probe `tests/postgres/integrations.test.ts` › a request is handed out for one send: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this request was handed out before, and the processor is not known to take the same request once/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U588 — A request is sent again after the processor may have forgotten the first one
+
+Mirrors the foundation's control: Safe retry and authority table: "optionally resend identical payload/identity within verified contract window".
+
+Edits:
+
+- `vr_api.authorize_send: IF false THEN -- UNSAFE: once is for ever`
+
+Probe `tests/postgres/integrations.test.ts` › under the guarantee the same request goes out again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /takes the same request once only for 3600 seconds after it was first sent: ask for its status/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U589 — The time for a second send begins again with every send
+
+Mirrors the foundation's control: Safe retry and authority table: "optionally resend identical payload/identity within verified contract window".
+
+Edits:
+
+- `vr_api.authorize_send: + make_interval(secs => v_int.resend_seconds) THEN -- UNSAFE: since the last one`
+
+Probe `tests/postgres/integrations.test.ts` › under the guarantee the same request goes out again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /takes the same request once only for 3600 seconds after it was first sent: ask for its status/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U590 — The first sender gets the request again after another one may have sent it
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Blind POST resend, time-based failure or hold release".
+
+Edits:
+
+- `vr_api.authorize_send: ); -- UNSAFE: it was the first`
+
+Probe `tests/postgres/integrations.test.ts` › the sender of the first request gets it again only while nobody else: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this request was handed out before, and the processor is not known to take the same request once/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U591 — A sender that gives no name gets the request again
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Blind POST resend, time-based failure or hold release".
+
+Edits:
+
+- `vr_api.authorize_send: AND e.send_key IS NOT DISTINCT FROM p_send_key; -- UNSAFE: no name is a name`
+
+Probe `tests/postgres/integrations.test.ts` › a request is handed out for one send: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this request was handed out before, and the processor is not known to take the same request once/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U592 — An answer that is given again passes no stop
+
+Edits:
+
+- `vr_api.authorize_send: IF NOT v_replayed THEN -- UNSAFE: it was allowed before`
+
+Probe `tests/postgres/integrations.test.ts` › a stop holds for a send whose sender still has it in hand: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /paused/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U593 — A request that has arrived is sent again
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Blind POST resend, time-based failure or hold release".
+
+Edits:
+
+- `vr_api.authorize_send: IF v_ins.state <> 'DISPATCH_COMMITTED' AND (v_first OR v_ins.state NOT IN ('UNKNOWN', 'ACKNOWLEDGED')) THEN -- UNSAFE`
+
+Probe `tests/postgres/integrations.test.ts` › what was reported of a send is not handed out as the first one again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /not ACKNOWLEDGED/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U594 — A send that was reported is handed out as the first one again
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Blind POST resend, time-based failure or hold release".
+
+Edits:
+
+- `vr_api.authorize_send: IF v_ins.state NOT IN ('DISPATCH_COMMITTED', 'UNKNOWN') THEN -- UNSAFE: the name is the same`
+
+Probe `tests/postgres/integrations.test.ts` › what was reported of a send is not handed out as the first one again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /send needs a dispatch-committed instruction, not UNKNOWN/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U595 — A send from before 0048 is forgotten
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Blind POST resend, time-based failure or hold release".
+
+Edits:
+
+- `vr_api.authorize_send: v_first := NOT EXISTS (SELECT 1 FROM vr.send_exchange e WHERE e.instruction_id = p_instruction_id) /* UNSAFE */ OR (`
+
+Probe `tests/postgres/integrations.test.ts` › a send that was authorised before 0048 is the first one: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this request was handed out before, and the processor is not known to take the same request once/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U596 — A receipt that names another integration than the backup is taken
+
+Mirrors the foundation's control: Validation strategy: "Missing order/config, lost receipt history, key loss and cloud restore remain fail-closed pending approved reconstruction and full drill".
+
+Edits:
+
+- `vr_api.reconstruct_dispatch: -- UNSAFE: only the digest counts`
+
+Probe `tests/postgres/integrations.test.ts` › the receipt names it, the digest proves it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'RECONSTRUCTED'
+- 'CONFLICT'
+```
+
+## U597 — A receipt is presented again with another integration
+
+Mirrors the foundation's control: Validation strategy: "Missing order/config, lost receipt history, key loss and cloud restore remain fail-closed pending approved reconstruction and full drill".
+
+Edits:
+
+- `vr_api.reconstruct_dispatch: '{}'::jsonb /* UNSAFE */`
+
+Probe `tests/postgres/integrations.test.ts` › the receipt names it, the digest proves it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /different content/, but the command succeeded: {"outcome":"RECONSTRUCTED","order_id":"<uuid>","replayed":true,"journal_id":"<uuid>","receipt_id":"<uuid>","instruction_id":"<uuid>"}
+```
+
+## U598 — A payment comes back though nothing is known of its integration
+
+Mirrors the foundation's control: Recovery targets: "recovery may require reconstructing missing facts from provider statements, merchant records and immutable dispatch receipts".
+
+Edits:
+
+- `vr.bind_instruction_integration: IF false THEN -- UNSAFE: nobody notices`
+
+Probe `tests/postgres/integrations.test.ts` › the receipt names it, the digest proves it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /nothing is recorded of the integration fake-processor\/v2\/test-pack/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U599 — Whoever resumes does not see what the restore knows of the processor
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr.book_exposure: -- UNSAFE: not shown`
+
+Probe `tests/postgres/integrations.test.ts` › the receipt names it, the digest proves it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   undefined,
++   undefined,
++   undefined
+-   'fake-processor/v1/test-pack',
+-   1,
+-   'IN_FORCE'
+  ]
+```
+
+## U600 — A retired integration still sends
+
+Mirrors the foundation's control: Integration boundary: "Removing a route prevents new instructions while old evidence/query handlers remain readable.".
+
+Edits:
+
+- `vr.integration_in_force: WHERE true /* UNSAFE */`
+
+Probe `tests/postgres/integrations.test.ts` › a record holds for one processor and one currency: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /no integration with the processor is in force for FIAT:GHS/, but the command succeeded: {"state":"RESERVED","review":null,"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U601 — What is learned of an old integration takes the new one out of force
+
+Mirrors the foundation's control: Integration boundary: "Removing a route prevents new instructions while old evidence/query handlers remain readable.".
+
+Edits:
+
+- `vr.integration_of: /* UNSAFE */`
+
+Probe `tests/postgres/integrations.test.ts` › what was sent follows what is known of its own integration today: **failed**
+
+```text
+Error [KernelError]: accept_payout: VR423 no integration with the processor is in force for FIAT:GHS
+```
+
+## U602 — What is learned of the integration in force takes it out of force
+
+Edits:
+
+- `vr_api.prov_record_integration: IF false THEN -- UNSAFE: nobody is told`
+
+Probe `tests/postgres/integrations.test.ts` › only what can be true is recorded: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /is in force: record it as in force, or retire it first/, but the command succeeded: {"status":"RECORDED","changed":true,"version":3,"asset_id":"FIAT:GHS","guarantees":{"FEE_IS_BOUNDED":"YES","SAME_REQUEST_ONCE":"YES","EXECUTION_IS_FINAL":"YES","REJECTION_IS_FINAL":"YES","REFERENCE_IS_UNIQUE":"YES","LOOKUP_IS_CONSISTENT":"YES","CANCELLATION_IS_FINAL":"YES","STATEMENT_IS_COMPLETE":"YES"},"integration":"fake-processor/v1/test-pack","resend_seconds":60,"fund_holder_party_id":"<uuid>
+```
+
+## U603 — A guarantee that does not exist is dropped without a word
+
+Edits:
+
+- `vr.guarantee_answers: false /* UNSAFE */`
+
+Probe `tests/postgres/integrations.test.ts` › only what can be true is recorded: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /answer the guarantees by their names/, but the command succeeded: {"status":"IN_FORCE","changed":false,"version":2,"asset_id":"FIAT:GHS","guarantees":{"FEE_IS_BOUNDED":"YES","SAME_REQUEST_ONCE":"YES","EXECUTION_IS_FINAL":"YES","REJECTION_IS_FINAL":"YES","REFERENCE_IS_UNIQUE":"YES","LOOKUP_IS_CONSISTENT":"YES","CANCELLATION_IS_FINAL":"YES","STATEMENT_IS_COMPLETE":"YES"},"integration":"fake-processor/v1/test-pack","resend_seconds":60,"fund_holder_party_id":"<uuid>
+```
+
+## U604 — A change of what is known does not wait for what is on its way out
+
+Edits:
+
+- `vr.lock_fund_holder: ; -- UNSAFE: nobody waits`
+
+Probe `tests/postgres/integrations.test.ts` › a change waits for what is on its way out: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U605 — The tenants do not hear that their processor changed
+
+Edits:
+
+- `vr.append_integration_version: FOR v_tenant IN SELECT NULL::uuid WHERE false LOOP -- UNSAFE: nobody is told`
+
+Probe `tests/postgres/integrations.test.ts` › every tenant with an account at that processor in that currency hears: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   [
+-     {
+-       event_type: 'integration.recorded',
+-       payload: {
+-         asset_id: 'FIAT:GHS',
+-         fund_holder_party_id: '<uuid>',
+-         guarantees: {
+-           CANCELLATION_IS_FINAL: 'YES',
+-           EXECUTION_IS_FINAL: 'YES',
+-           FEE_IS_BOUNDED: 'NO',
+```
+
+## U606 — The tenants read what the processor answered to us
+
+Mirrors the foundation's control: Public API: "Detailed provider internals are an authenticated diagnostic view".
+
+Edits:
+
+- `vr.integration_facts: 'resend_seconds', v.resend_seconds, 'evidence_ref', v.evidence_ref /* UNSAFE */)`
+
+Probe `tests/postgres/integrations.test.ts` › every tenant with an account at that processor in that currency hears: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'asset_id',
++   'evidence_ref',
+    'fund_holder_party_id',
+    'guarantees',
+    'integration',
+    'resend_seconds',
+    'status',
+```
+
+## U607 — What is known in one currency counts in another
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr.integration_of: /* UNSAFE: any currency */`
+- `vr.integration_of: /* UNSAFE: any currency */`
+
+Probe `tests/postgres/integrations.test.ts` › a record holds for one processor and one currency: **failed**
+
+```text
+Error [KernelError]: accept_payout: VR423 no integration with the processor is in force for FIAT:PEN
+```
+
+## U608 — Every tenant reads the sends of every other
+
+Edits:
+
+- `policy tenant_scope on vr.send_exchange: USING (true)`
+
+Probe `tests/postgres/integrations.test.ts` › its versions and the sends are only ever added to: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    1,
++   1
+-   0
+  ]
+```
+
+## U609 — A payment that was debited before its dispatch goes out once its freeze is lifted
+
+Mirrors the foundation's control: Safe retry and authority table: "Preserve evidence, freeze, investigate external breach/possible duplicate".
+
+Edits:
+
+- `vr_api.commit_dispatch: -- UNSAFE: the freeze was reason enough`
+
+Probe `tests/postgres/integrations.test.ts` › what the books have stops the dispatch and every send: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a movement of money is recorded or reported for this payment already: it is not sent/, but the command succeeded: {"state":"DISPATCH_COMMITTED","replayed":false,"journal_id":"<uuid>","instruction_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+Probe `tests/postgres/integrations.test.ts` › a report is enough, verified or not: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a movement of money is recorded or reported for this payment already: it is not sent/, but the command succeeded: {"state":"DISPATCH_COMMITTED","replayed":false,"journal_id":"<uuid>","instruction_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U610 — A payment that was debited with another amount, or whose execution was taken back, is sent again
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr_api.authorize_send: -- UNSAFE: the guarantee covers it`
+
+Probe `tests/postgres/integrations.test.ts` › what the books have stops the dispatch and every send: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a movement of money is recorded or reported for this payment already: it is not sent/, but the command succeeded: {"payload":{"amount":"200","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":nul
+```
+
+Probe `tests/postgres/integrations.test.ts` › a report is enough, verified or not: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a movement of money is recorded or reported for this payment already: it is not sent/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U611 — A payment goes out although its debit was reported, because nobody has recorded it
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.payment_moved: x.moved /* UNSAFE: only what is recorded */`
+
+Probe `tests/postgres/integrations.test.ts` › a report is enough, verified or not: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a movement of money is recorded or reported for this payment already: it is not sent/, but the command succeeded: {"state":"DISPATCH_COMMITTED","replayed":false,"journal_id":"<uuid>","instruction_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U612 — A statement that names a payment does not stop it unless the kernel heard of the debit itself
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.payment_moved: AND false)) -- UNSAFE: a statement comes too late anyway`
+
+Probe `tests/postgres/integrations.test.ts` › a report is enough, verified or not: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a movement of money is recorded or reported for this payment already: it is not sent/, but the command succeeded: {"payload":{"amount":"10","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":null
+```
+
+## U613 — A payment goes out after its money came back
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.payment_moved: x.open OR x.claimed /* UNSAFE: nothing of it is out */`
+
+Probe `tests/postgres/integrations.test.ts` › what the books have stops the dispatch and every send: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a movement of money is recorded or reported for this payment already: it is not sent/, but the command succeeded: {"payload":{"amount":"500","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":nul
+```
+
+## U614 — A payment that will never go out because its money had moved says that it waits to be sent
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.payment_answer: false /* UNSAFE: the dispatch will tell */`
+
+Probe `tests/postgres/integrations.test.ts` › what the books have stops the dispatch and every send: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'RESERVED, PENDING: AWAIT_DISPATCH by VOLUMERAIL',
++   'REVIEW, PENDING: APPROVE by MERCHANT'
+-   'RESERVED, PENDING: CANCEL by MERCHANT',
+-   'REVIEW, PENDING: CANCEL by MERCHANT'
+  ]
 ```

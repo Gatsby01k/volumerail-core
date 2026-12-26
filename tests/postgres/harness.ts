@@ -245,8 +245,37 @@ export interface MerchantWorld {
   ops: Kernel;
 }
 
+/** What a processor may guarantee (0048), as in contracts/integration.json. */
+export const GUARANTEES = ['SAME_REQUEST_ONCE', 'REJECTION_IS_FINAL', 'EXECUTION_IS_FINAL', 'REFERENCE_IS_UNIQUE', 'FEE_IS_BOUNDED',
+                           'STATEMENT_IS_COMPLETE', 'CANCELLATION_IS_FINAL', 'LOOKUP_IS_CONSISTENT'];
+export const INTEGRATION = 'fake-processor/v1/test-pack';
+export interface IntegrationVersion {
+  integration_version_id: string; fund_holder_party_id: string; asset_id: string; version: number; integration: string;
+  status: string; guarantees: Record<string, string>; resend_seconds: number | null; changed: boolean;
+}
+/** Records what is known of a processor. Unless the test says otherwise, it guarantees everything and is in force. */
+export const integrate = (prov: Kernel, holder: string, asset: string, o: {
+  integration?: string; inForce?: boolean; answers?: Record<string, string>; resendSeconds?: number | null; evidence?: string;
+} = {}) => {
+  const answers = { ...Object.fromEntries(GUARANTEES.map((g) => [g, 'YES'])), ...o.answers };
+  return prov.call<IntegrationVersion>('prov_record_integration', [holder, asset, o.integration ?? INTEGRATION,
+    o.inForce ?? true, answers,
+    o.resendSeconds === undefined ? (answers.SAME_REQUEST_ONCE === 'YES' ? 86400 : null) : o.resendSeconds,
+    o.evidence ?? `certification-${uid()}`]);
+};
+
+/** After an upgrade past 0048 nothing goes out before provisioning has recorded what is known of every processor. */
+export async function integrateHolders(database: string): Promise<void> {
+  const prov = await provisioner(database);
+  const holders = await adminFor(database).query<{ holder: string; asset: string }>(
+    'SELECT DISTINCT fund_holder_party_id AS holder, asset_id AS asset FROM vr.funding_perimeter ORDER BY 1, 2');
+  for (const h of holders.rows) await integrate(prov, h.holder, h.asset);
+}
+
 export async function merchantWorld(opts: {
   asset?: string; poolMax?: number; options?: KernelOptions; database?: string;
+  /** Whether provisioning has recorded the processor's integration (0048). */
+  integrated?: boolean;
   /** The book's cooling period for a settlement destination change (0015); the kernel's default is 24 hours. */
   destinationCooling?: number;
   /** The book's payout review policy (0016): a payout of at least `from` needs a checker, and one of at least
@@ -279,6 +308,12 @@ export async function merchantWorld(opts: {
   const jurisdiction = asset.slice(5, 7);
   await prov.call('prov_grant_party_role', [merchantParty, 'MERCHANT', asset, jurisdiction, `merchant-agreement-${s}`, null, null]);
   await prov.call('prov_grant_party_role', [processorParty, 'FUND_HOLDER', asset, jurisdiction, `processor-agreement-${s}`, null, null]);
+  // What is known of the processor (0048): in a test's world every guarantee, unless the test says otherwise.
+  // A database that a test has not migrated so far has no such record.
+  if (opts.integrated !== false
+      && await scalar<boolean>(`SELECT to_regclass('vr.integration_version') IS NOT NULL`, [], adminFor(database))) {
+    await integrate(prov, processorParty, asset);
+  }
   const tenant = await prov.call<string>('prov_create_tenant', ['MERCHANT', `merchant-${s}`, merchantParty]);
   // The perimeter is the merchant's direct enforceable claim at the processor (0014), the only
   // backing P0 accepts; the evidence stands for the processor's answer on funds (RFI02).
@@ -314,6 +349,7 @@ export async function anotherAccount(w: MerchantWorld, o: { asset?: string; prov
     for (const [party, role] of [[w.merchantParty, 'MERCHANT'], [w.processorParty, 'FUND_HOLDER']]) {
       await prov.call('prov_grant_party_role', [party, role, asset, asset.slice(5, 7), `agreement-${uid()}`, null, null]);
     }
+    await integrate(prov, w.processorParty, asset);
   }
   const perimeter = await prov.call<string>('prov_create_perimeter',
     [w.tenant, w.processorParty, `wallet-${uid()}`, asset, 'ENFORCEABLE_CLAIM', `funds-answer-${uid()}`]);
@@ -582,6 +618,8 @@ export interface BookExposure {
   /** Since 0033: the roles that the execution of a servicing book needs (0009), the merchant's and the fund holder's. */
   merchant_role: RoleExposure | null;
   fund_holder_role: RoleExposure | null;
+  /** Since 0048: what is known of the integration that was put in force last. */
+  integration: Omit<IntegrationVersion, 'integration_version_id' | 'changed'> | null;
   /** Since 0031: the latest version of the destination, the payout limits and the batches approved and not committed. */
   settlement_destination: {
     destination_id: string; version: number; status: string; destination_digest: string | null; country: string | null;
@@ -660,17 +698,20 @@ export const commitBatch = (k: Kernel, batch: string, digest: string, key = `set
 export type DispatchReceipt = {
   p_receipt_ref: string; p_perimeter_id: string; p_order_id: string; p_instruction_id: string;
   p_provider_execution_id: string; p_amount: string; p_payload_digest: string; p_authorization_epoch: string;
+  /** The integration it was sent through (0048); a receipt of an instruction from before names none. */
+  p_integration?: string;
 };
 export async function dispatchReceipt(db: pg.Pool, instructionId: string): Promise<DispatchReceipt> {
   const i = await row<{ order_id: string; perimeter_id: string; provider_execution_id: string; amount: string;
-                        payload_digest: string; authorization_epoch: string }>(
+                        payload_digest: string; authorization_epoch: string; integration: string | null }>(
     `SELECT order_id, perimeter_id, provider_execution_id, amount::text AS amount, payload_digest,
-            authorization_epoch::text AS authorization_epoch
+            authorization_epoch::text AS authorization_epoch, payload->>'integration' AS integration
        FROM vr.execution_instruction WHERE instruction_id = $1`, [instructionId], db);
   return {
     p_receipt_ref: `receipt-${uid()}`, p_perimeter_id: i.perimeter_id, p_order_id: i.order_id,
     p_instruction_id: instructionId, p_provider_execution_id: i.provider_execution_id, p_amount: i.amount,
     p_payload_digest: i.payload_digest, p_authorization_epoch: i.authorization_epoch,
+    ...(i.integration === null ? {} : { p_integration: i.integration }),
   };
 }
 /** What the merchant's own records hold of an order and its receipt does not, named as the parameters of its

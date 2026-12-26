@@ -111,17 +111,20 @@ describe('a payment is paid again only with the permission', { concurrency: 6 },
     await assertBookIntegrity(w.book);
   });
 
-  test('a send that was authorised is answered again, whatever is heard since', async () => {
+  test('a send that its sender still has in hand is answered again, until another attempt may have been paid', async () => {
     const w = await merchantWorld();
     await prefund(w, '1000');
     const ben = await beneficiary(w);
     const first = await failed(w, { ben });
     const second = await pay(w, { ben, again: first });
-    await dispatch(w, second.instruction_id, null);
+    await w.gateway.call('commit_dispatch', [second.instruction_id]);
+    const send = () => w.gateway.call<{ replayed: boolean; payload: Record<string, unknown> }>(
+      'authorize_send', [second.instruction_id, 'the-send-in-hand']);
+    assert.equal((await send()).replayed, false);
+    const again = await send();
+    assert.deepEqual([again.replayed, again.payload.reissue_of_order_id], [true, first.order_id]);
     await heardOf(w, first);
-    const again = await w.gateway.call<{ replayed: boolean; payload: Record<string, unknown> }>(
-      'authorize_send', [second.instruction_id]);
-    assert.deepEqual([again.replayed, again.payload.reissue_of_order_id], [true, first.order_id], 'the payment has left already');
+    await rejectsWith(send(), 'VR412', NOT_SENT);
   });
 
   test('the attempts are one debt, whichever of them is named: one is open at a time, and a debit of any of them ends it', async () => {

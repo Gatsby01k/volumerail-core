@@ -45,6 +45,7 @@ export const COMMANDS = [
   'prov_create_perimeter', 'prov_create_servicing_book', 'prov_create_corporate_book', 'prov_advance_epoch',
   'prov_begin_recovery', 'prov_complete_recovery_inventory',
   'prov_grant_party_role', 'prov_revoke_party_role', 'prov_create_notification_channel',
+  'prov_record_integration', 'prov_retire_integration',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 const KNOWN = new Set<string>(COMMANDS);

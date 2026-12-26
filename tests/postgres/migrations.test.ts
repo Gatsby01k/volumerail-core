@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0047).
+// rows written before them (0030 to 0048).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -15,8 +15,8 @@ import {
   approveUnfreeze, assertBookIntegrity, batchFacts, beneficiary, bound, collect, collectedAmount, collectionFee,
   collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement,
   dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, financeFor,
-  IDENTITY_COLUMNS_SQL, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted, notificationChannel,
-  orderFacts, orderState, orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch,
+  IDENTITY_COLUMNS_SQL, integrate, integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted,
+  notificationChannel, observe, orderFacts, orderState, orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch,
   proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReversal,
   proposeUnfreeze, provisioner, rejectsWith, reportReturn, returnedAmount, reviewOf, row, scalar, SERVICE_SCOPES,
@@ -30,6 +30,11 @@ const ledger = async () => (await admin.query<{ version: string; name: string; c
 /** The payments without the column that 0047 adds: an upgrade past it leaves them as they were. */
 const ordersBefore0047 = async (db = admin) => (await db.query<{ o: Record<string, unknown> }>(
   `SELECT to_jsonb(o) - 'reissue_of_order_id' AS o FROM vr.payment_order o ORDER BY created_at`)).rows.map((r) => r.o);
+
+/** The instructions without the columns that 0048 adds. */
+const instructionsBefore0048 = async (db = admin) => (await db.query<{ i: Record<string, unknown> }>(
+  `SELECT to_jsonb(i) - '{integration,integration_version_id}'::text[] AS i FROM vr.execution_instruction i
+    ORDER BY instruction_id`)).rows.map((r) => r.i);
 
 function copyMigrations(edit?: (dir: string) => void): string {
   const dir = mkdtempSync(join(tmpdir(), 'vr-migrations-'));
@@ -79,6 +84,7 @@ describe('migrations', () => {
     await approveBatch(f.checkerB, approved);
 
     assert.equal((await migrate({ ...migrator, database: db })).applied[0], '0030_batch_epoch');
+    await integrateHolders(db);
     const older = /settlement batch was proposed under authority epoch none; current epoch is 1/;
     await rejectsWith(commitBatch(w.ops, approved.proposal_id, approved.payload_digest), 'VR423', older);
     await rejectsWith(approveBatch(f.checkerB, undecided), 'VR423', older);
@@ -111,6 +117,7 @@ describe('migrations', () => {
     const resumal = await proposeResume(w);
 
     assert.equal((await migrate({ ...migrator, database: db })).applied[0], '0031_proposal_epoch');
+    await integrateHolders(db);
     for (const [checker, command, p] of before) {
       await rejectsWith(checker.call(command, [p.proposal_id, p.payload_digest]), 'VR423',
         /the proposal was made under authority epoch none; current epoch is 1; propose again/);
@@ -139,6 +146,7 @@ describe('migrations', () => {
     assert.equal((await w.recon.call('reconstruct_dispatch', payment)).outcome, 'RECONSTRUCTED');
 
     assert.equal((await migrate({ ...migrator, database: db })).applied[0], '0032_settlement_receipts');
+    await integrateHolders(db);
     assert.deepEqual(await row('SELECT kind, outcome, batch_id FROM vr.recovery_receipt WHERE receipt_ref = $1',
                                [payment.p_receipt_ref], adminFor(db)),
       { kind: 'DISPATCH', outcome: 'RECONSTRUCTED', batch_id: null });
@@ -171,6 +179,7 @@ describe('migrations', () => {
     const claim = () => w.recon.call<{ delivery_id: string }[]>('claim_notifications', [10, 60]);
 
     assert.equal((await migrate({ ...migrator, database: db })).applied[0], '0033_resume_shows_access');
+    await integrateHolders(db);
     await rejectsWith(claim(), 'VR423', /has not resumed since a recovery/);
     await rejectsWith(approveResume(f.checkerB, before), 'VR412', /exposure changed after the proposal; propose again/);
     // A login bound before it has an id too, which provisioning learns by naming the scopes the login holds.
@@ -191,6 +200,7 @@ describe('migrations', () => {
       'SELECT version, recorded_by FROM vr.party_role WHERE party_id = $1 ORDER BY version', [w.processorParty])).rows;
 
     assert.equal((await migrate({ ...migrator, database: db })).applied[0], '0034_access_events');
+    await integrateHolders(db);
     const channel = await notificationChannel(w.tenant, 'security', ['party_role.revoked'], { database: db });
     await prov.call('prov_revoke_party_role', [w.processorParty, 'FUND_HOLDER', w.asset, 'the licence was suspended']);
     assert.deepEqual(await roles(), [{ version: 1, recorded_by: null }, { version: 2, recorded_by: prov.login }]);
@@ -304,6 +314,7 @@ describe('migrations', () => {
     assert.deepEqual(before, ['ISSUED', 'PARTIALLY_PAID', 'PAID', 'REVERSED']);
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0037_credit_notes');
+    await integrateHolders(database);
     assert.deepEqual(await states(), before);
     assert.deepEqual(await Promise.all(invoices.map((id) => creditedTotal(id, db))), ['0', '0', '0', '0']);
     await approveReversal(undecided);
@@ -345,6 +356,7 @@ describe('migrations', () => {
     assert.deepEqual(before, ['EXECUTED', 'RESERVED', 'CANCELLED', 'DISPATCH_COMMITTED', 'PROCESSING', 'UNKNOWN', 'NOT_EXECUTED']);
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0038_payment_reversals');
+    await integrateHolders(database);
     assert.deepEqual(await states(), before);
     assert.deepEqual(await Promise.all(orders.map((id) => returnedAmount(id, db))), orders.map(() => '0'));
     const approve = (k: Kernel, command: Command, p: Proposed) => k.call(command, [p.proposal_id, p.payload_digest]);
@@ -387,6 +399,7 @@ describe('migrations', () => {
     assert.deepEqual(before.map((c) => c.state), ['REPORTED', 'VALIDATING', 'POSTED', 'REJECTED_EVIDENCE']);
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0039_disputed_returns');
+    await integrateHolders(database);
     assert.deepEqual(await cases(), before.map(({ execution_journal_id, ...c }) =>
       ({ ...c, debit_journal_id: execution_journal_id, debit_class: 'EXECUTION' })));
     await approve(open);
@@ -415,6 +428,7 @@ describe('migrations', () => {
     assert.equal(before.length, 3);
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0040_collection_corrections');
+    await integrateHolders(database);
     assert.deepEqual([await collections(), await nonZero(w.book, db)], [before, balancesBefore]);
     const approve = (command: Command, p: Proposed) => f.checkerB.call(command, [p.proposal_id, p.payload_digest]);
     await approve('approve_prefund_correction', open);
@@ -457,6 +471,7 @@ describe('migrations', () => {
     assert.equal(before.length, 4);
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0041_fee_corrections');
+    await integrateHolders(database);
     assert.deepEqual([await fees(), await nonZero(w.book, db)], [before, balancesBefore]);
     const approve = (command: Command, p: Proposed) => f.checkerB.call(command, [p.proposal_id, p.payload_digest]);
     await approve('approve_prefund_correction', open);
@@ -492,7 +507,7 @@ describe('migrations', () => {
     }
     const facts = async () => ({
       orders: await ordersBefore0047(db),
-      instructions: (await db.query('SELECT * FROM vr.execution_instruction ORDER BY instruction_id')).rows,
+      instructions: await instructionsBefore0048(db),
       reservations: (await db.query('SELECT * FROM vr.reservation ORDER BY created_at')).rows,
       movements: (await db.query('SELECT * FROM vr.external_movement ORDER BY recorded_at')).rows,
       balances: await nonZero(w.book, db),
@@ -500,6 +515,7 @@ describe('migrations', () => {
     const before = await facts();
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0042_debit_corrections');
+    await integrateHolders(database);
     assert.deepEqual(await facts(), before);
     assert.deepEqual((await db.query('SELECT * FROM vr.movement_in_force ORDER BY recorded_at')).rows, before.movements);
     const approve = (command: Command, p: Proposed) => f.checkerB.call(command, [p.proposal_id, p.payload_digest]);
@@ -532,6 +548,7 @@ describe('migrations', () => {
     const lift = await proposeUnfreeze(w);
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0043_statement_reconciliation');
+    await integrateHolders(database);
     await rejectsWith(approveUnfreeze(f.checkerB, lift), 'VR412', /exposure changed after the proposal; propose again/);
     const funds = await scalar<string>(
       `SELECT movement_ref FROM vr.external_movement WHERE classification = 'PREFUND' AND tenant_id = $1`, [w.tenant], db);
@@ -569,6 +586,7 @@ describe('migrations', () => {
     const resumal = await proposeResume(w);
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0044_late_statements');
+    await integrateHolders(database);
     const { limits } = await limitsOf(w.book, db);
     assert.deepEqual(limits, { ...seven, statement_alert_seconds: 172_800, statement_stop_seconds: 345_600 });
     await rejectsWith(approveResume(f.checkerB, resumal), 'VR412', /exposure changed after the proposal; propose again/);
@@ -606,7 +624,7 @@ describe('migrations', () => {
     await payout(w, { amount: '10', holdSeconds: 1 });
     const facts = async () => ({
       orders: await ordersBefore0047(db),
-      instructions: (await db.query('SELECT * FROM vr.execution_instruction ORDER BY instruction_id')).rows,
+      instructions: await instructionsBefore0048(db),
       batches: (await db.query('SELECT * FROM vr.settlement_batch')).rows,
       deliveries: (await db.query('SELECT * FROM vr.notification_delivery ORDER BY created_at')).rows,
       balances: await nonZero(w.book, db),
@@ -614,6 +632,7 @@ describe('migrations', () => {
     const before = await facts();
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0045_overdue_work');
+    await integrateHolders(database);
     assert.deepEqual(await facts(), before);
     await sleep(2100);
     const r = await w.recon.call<{ books: { announced: number }[]; channels: { level: string; waiting: number }[] }>(
@@ -647,7 +666,7 @@ describe('migrations', () => {
     await executed(w, contradicted.provider_execution_id, '60');
     const facts = async () => ({
       orders: await ordersBefore0047(db),
-      instructions: (await db.query('SELECT * FROM vr.execution_instruction ORDER BY instruction_id')).rows,
+      instructions: await instructionsBefore0048(db),
       incidents: (await db.query('SELECT * FROM vr.financial_incident')).rows,
       events: await scalar<number>('SELECT count(*)::int FROM vr.outbox', [], db),
       balances: await nonZero(w.book, db),
@@ -665,6 +684,7 @@ describe('migrations', () => {
       ['PROCESSING', 'PENDING', 'AWAIT_RESULT'], ['EXECUTED', 'PENDING', 'NONE'],
       ['NOT_EXECUTED', 'PENDING', 'NEW_PAYMENT'], ['NOT_EXECUTED', 'CONFLICT', 'INVESTIGATE']]);
     assert.deepEqual(await facts(), before);
+    await integrateHolders(database);
     await assertBookIntegrity(w.book, db);
   });
 
@@ -688,13 +708,14 @@ describe('migrations', () => {
     await w.api.call('cancel_order', [cancelled.order_id]);
     const facts = async () => ({
       orders: await ordersBefore0047(db),
-      instructions: (await db.query('SELECT * FROM vr.execution_instruction ORDER BY instruction_id')).rows,
+      instructions: await instructionsBefore0048(db),
       reviews: (await db.query(`SELECT to_jsonb(r) - 'possible_reissue' AS r FROM vr.payout_review r`)).rows,
       balances: await nonZero(w.book, db),
     });
     const before = await facts();
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0047_reissues');
+    await integrateHolders(database);
     const everyone = [held, waiting, failed, paid, cancelled, reviewed];
     for (const [i, p] of everyone.entries()) {
       const again = await w.api.call<Accepted>('accept_payout', requests[i]!);
@@ -734,6 +755,62 @@ describe('migrations', () => {
     assert.equal((await migrate({ ...migrator, database: backup })).applied[0], '0047_reissues');
     await approveReconstruction(f.checkerB, p);
     assert.deepEqual(await orderStates(db, lost.order_id), { order: 'UNKNOWN', instruction: 'UNKNOWN', principal: 'IN_FLIGHT' });
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0048 applies over payments in every state: each stays as it was, nothing goes out until provisioning says what is known of '
+     + 'the processor, and those from before go out through whatever is in force', async () => {
+    const database = await databaseAt('vr_upgrade', '0047');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const movement_ref = `prefund-${uid()}`;
+    const fund: StatementLine = { movement_ref, event_type: 'PREFUND_RECEIPT', direction: 'CREDIT', amount: '5000' };
+    const seen = await observe(w, { assertion: 'PREFUND_RECEIPT', amount: '5000', movementRef: movement_ref });
+    await w.recon.call('recognize_prefund', [seen]);
+    await compareStatement(w, await exportStatement(w, [fund], { db }));
+    const [held, committed, sent, unknown, failed, paid] = [
+      await payout(w, { amount: '10' }), await payout(w, { amount: '20' }), await payout(w, { amount: '30' }),
+      await payout(w, { amount: '40' }), await payout(w, { amount: '50' }), await payout(w, { amount: '60' })];
+    const send = (p: Accepted, key?: string) => w.gateway.call<{ exchange?: number; payload: Record<string, unknown> }>(
+      'authorize_send', [p.instruction_id, ...(key ? [key] : [])]);
+    await dispatch(w, committed.instruction_id, null);
+    for (const p of [unknown, failed, paid]) await dispatch(w, p.instruction_id, 'UNKNOWN');
+    await w.gateway.call('commit_dispatch', [sent.instruction_id]);
+    await send(sent);
+    await notExecuted(w, failed.provider_execution_id);
+    const debit = await observe(w, {
+      assertion: 'EXECUTED', amount: '60', providerExecutionId: paid.provider_execution_id, movementRef: `exec-${uid()}` });
+    const facts = async () => ({
+      orders: await ordersBefore0047(db),
+      instructions: await instructionsBefore0048(db),
+      sends: (await db.query('SELECT * FROM vr.send_authorization ORDER BY instruction_id')).rows,
+      balances: await nonZero(w.book, db),
+    });
+    const before = await facts();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0048_integrations');
+    assert.deepEqual(await facts(), before);
+    assert.deepEqual(await row('SELECT state, gaps FROM vr.statement_chain($1)', [w.perimeter], db),
+                     { state: 'INCOMPLETE', gaps: ['NOT_GUARANTEED'] });
+    for (const go of [() => payout(w, { amount: '1' }), () => dispatch(w, held.instruction_id), () => send(sent)]) {
+      await rejectsWith(go(), 'VR423', /no integration with the processor is in force/);
+    }
+    await rejectsWith(w.recon.call('recognize_execution', [debit]), 'VR412', /not known to be final/);
+    await rejectsWith(notExecuted(w, unknown.provider_execution_id), 'VR412', /not known to be final/);
+
+    await integrateHolders(database);
+    assert.equal((await w.recon.call<{ outcome: string }>('recognize_execution', [debit])).outcome, 'EXECUTED');
+    assert.equal((await notExecuted(w, unknown.provider_execution_id)).outcome, 'NOT_EXECUTED');
+    // The request that was handed out before the upgrade is handed out a second time, and only under the guarantee.
+    assert.deepEqual([(await send(sent, 'after-the-upgrade')).exchange, (await send(sent)).exchange], [2, 3]);
+    // A payment from before names no integration, so a new one does not stop it. One that is written now has a name.
+    const prov = await provisioner(database);
+    const now = await payout(w, { amount: '1' });
+    await integrate(prov, w.processorParty, w.asset, { integration: 'fake-processor/v2/test-pack' });
+    await w.gateway.call('commit_dispatch', [held.instruction_id]);
+    const first = await send(held);
+    assert.deepEqual([first.exchange, 'integration' in first.payload], [1, false]);
+    await rejectsWith(w.gateway.call('commit_dispatch', [now.instruction_id]), 'VR412', /was written for the integration/);
     await assertBookIntegrity(w.book, db);
   });
 

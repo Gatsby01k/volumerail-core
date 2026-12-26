@@ -98,6 +98,9 @@ const T = {
   debitCorrections: 'tests/postgres/debit-corrections.test.ts',
   statements: 'tests/postgres/statements.test.ts',
   lateStatements: 'tests/postgres/late-statements.test.ts',
+  overdue: 'tests/postgres/overdue.test.ts',
+  paymentStatus: 'tests/postgres/payment-status.test.ts',
+  reissues: 'tests/postgres/reissues.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -295,7 +298,8 @@ const CHANGE_ALERTS = 'Threat model, merchant account takeover: "change alerts"'
 const ROLE_TOLD = { file: T.accessEvents, test: 'a change of a party role is told once to each tenant it concerns' };
 const LOGIN_TOLD = { file: T.accessEvents, test: 'an api login bound to a tenant and each narrowing of its scopes is told' };
 const CREATION_RACE = { file: T.accessEvents, test: 'a tenant or a perimeter in creation and a role change at the same time' };
-const PROPOSE_RECONSTRUCTION = 'vr_api.propose_order_reconstruction(uuid,text,text,text,text,text,text,text,text,integer)';
+const PROPOSE_RECONSTRUCTION =
+  'vr_api.propose_order_reconstruction(uuid,text,text,text,text,text,text,text,text,integer,uuid)';
 const APPROVE_RECONSTRUCTION = 'vr_api.approve_order_reconstruction(uuid,text)';
 const RECONSTRUCTION_DIGEST = 'vr.reconstruction_digest(vr.approval_proposal)';
 const AWAIT_RECONSTRUCTION = 'vr.await_reconstruction(vr.book,vr.observation)';
@@ -337,7 +341,8 @@ const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy r
 const INDEPENDENT = 'Roles: "cannot approve their own high-impact proposal"; "two logins belonging to the same person do not '
                   + 'constitute independent approval"';
 const APPROVE_PAYOUT = 'vr_api.approve_payout(uuid,text)';
-const ACCEPT_PAYOUT = 'vr_api.accept_payout(text,text,uuid,text,text,uuid,integer)';
+const ACCEPT_PAYOUT = 'vr_api.accept_payout(text,text,uuid,text,text,uuid,integer,uuid)';
+const ACCEPT_REFUND = 'vr_api.accept_refund(text,text,uuid,text,text,integer,uuid)';
 const PAYOUT_THEFT = { file: T.review, test: 'session theft + new beneficiary' };
 const EXACT_DIGEST = { file: T.review, test: 'the checker approves the exact instruction digest' };
 const STAYS_NEW = { file: T.review, test: 'a beneficiary stays new until a checker approves a payout to it' };
@@ -358,6 +363,7 @@ const COVERAGE_PAUSES = 'P3, failures: "missed coverage and unmatched money trig
 const EVERY_PERIOD = 'Operational controls: "ingest every available statement period within one business day"';
 const SOURCE_COVERAGE = 'Operational controls: "source coverage and overdue settlement matter as much as HTTP uptime"';
 const DATABASE_TIME = 'Data model: "Use database time for lease/deadline checks"';
+const OTHER_CLOCKS = 'Data model: "client wall clocks never order financial truth"';
 const COVERAGE = 'vr.statement_coverage(vr.book,timestamp with time zone)';
 const STATEMENT_CHAIN = 'vr.statement_chain(uuid)';
 const RAISE_GATE = 'vr.require_raise_open(vr.tenant,vr.book,text[])';
@@ -370,6 +376,100 @@ const FIRST_MOVEMENT = { file: T.lateStatements, test: 'without any statement th
 const GO_ON_LONGER = { file: T.lateStatements, test: 'two people let a book go on without a statement for longer' };
 const TOLD_ONCE = { file: T.lateStatements, test: 'each change is announced once' };
 const OWN_BOOKS = { file: T.lateStatements, test: 'reconciliation checks the books of its own tenant' };
+const WAITS_TOO_LONG = 'Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement '
+                     + 'matter as much as HTTP uptime"';
+const UNKNOWN_AGE = 'Operational controls: "Unknown payout age >5 minutes is a proposed investigation trigger, not a '
+                  + 'declaration of failure"';
+const OVERDUE_RESIDUAL = 'Screens, merchant settlement: "Partial receipt shows remaining amount; no batch-wide success on one '
+                       + 'receipt; overdue residual value"';
+const OVERDUE_WORK = 'vr.overdue_work(uuid,timestamp with time zone,integer)';
+const CHANNEL_BACKLOG = 'vr.channel_backlog(uuid,uuid,timestamp with time zone,integer)';
+const BACKLOG_NEWS = 'vr.backlog_is_news(uuid,text,integer)';
+const CHECK_OVERDUE = 'vr_api.check_overdue_work(integer,integer,integer)';
+const NO_RESULT = { file: T.overdue, test: 'a payment without a result is announced once' };
+const WAITS_AGAIN = { file: T.overdue, test: 'a payment whose execution was taken back waits again' };
+const RESULT_RACE = { file: T.overdue, test: 'a result that comes while the check runs is not followed by an alert' };
+const EXPIRED_HOLD = { file: T.overdue, test: 'a hold that expired and was not released is announced' };
+const PAST_DUE = { file: T.overdue, test: 'a settlement past its due time is announced with what remains' };
+const SO_MANY = { file: T.overdue, test: 'one check announces at most so many' };
+const FALLS_BEHIND = { file: T.overdue, test: 'a channel that falls behind is announced once' };
+const CHANNEL_RACE = { file: T.overdue, test: 'two checks at once announce one change of a channel' };
+const OWN_ALERTS = { file: T.overdue, test: 'only the reconciliation login of a tenant checks' };
+const NO_RETRY = 'Public API: "the UI must not show unqualified failure or retry permission"';
+const LATE_DEBIT = 'Public API: "An external debit after a prior no-execution certificate preserves historical state but '
+                 + 'forces reconciliation CONFLICT, an exception reference and a clear next action"';
+const ANSWERED_APART = 'Public API: "Merchant-facing payment exposes immutable requested money, distinct observed principal '
+                     + 'debit"';
+const ONE_GREEN = 'State machines: "a payment is not reduced to one misleading green status"';
+const NO_REISSUE = 'Major workflows, unknown execution: "manual reissue blocked without proof"';
+const SURFACED = 'Merchant-visible exceptions: "an API view must surface the conflict"';
+const MATCH_CLEARS = 'Money and obligation flows, payout: "independent record matching clears reconciliation; legal '
+                   + 'finality remains method-specific"';
+const PROVIDER_INTERNALS = 'Public API: "Detailed provider internals are an authenticated diagnostic view"';
+const PAYMENT_STATUS = 'vr_api.payment_status(uuid)';
+const PAYMENT_VIEW = 'vr.payment_view(uuid,uuid,timestamp with time zone)';
+const PAYMENT_ACCOUNTS = 'vr.payment_accounts(vr.execution_instruction)';
+const PAYMENT_ACCOUNT = 'vr.payment_account(vr.execution_instruction,uuid)';
+const PAYMENT_MOVEMENTS = 'vr.payment_movements(vr.execution_instruction,uuid,uuid[],timestamp with time zone)';
+const PAYMENT_CLAIMS = 'vr.payment_claims(vr.execution_instruction,uuid,text[],boolean,uuid[],timestamp with time zone)';
+const PAYMENT_RECEIPT = 'vr.payment_receipt_contradicts(vr.execution_instruction)';
+const PAYMENT_INCIDENTS = 'vr.payment_incidents(vr.execution_instruction,uuid[],boolean)';
+const COMPLETE_STATEMENTS = 'vr.complete_statements(uuid)';
+const WHOLE_LIFE = { file: T.paymentStatus, test: 'one payout from its review to its match' };
+const AFTER_PROOF = { file: T.paymentStatus, test: 'a payment proven not executed may be paid again at once' };
+const NOBODY_DECIDED = { file: T.paymentStatus, test: 'evidence that nobody decided takes the permission' };
+const ELSEWHERE = { file: T.paymentStatus, test: 'a debit under the payment\'s name on another account of the merchant' };
+const UNNAMED_LINES = { file: T.paymentStatus, test: 'where a statement does not say which payment a line is about' };
+const OTHERWISE_HEARD = { file: T.paymentStatus, test: 'evidence that says something else than the books is not decided' };
+const OTHER_CLOCK = { file: T.paymentStatus, test: 'a debit without a name can be on a statement that ended just before' };
+const FOR_NOBODY = { file: T.paymentStatus, test: 'a debit that the books hold for nobody is the payment\'s' };
+const LATE_RESULT = { file: T.paymentStatus, test: 'a result that is recognised after the statements should have shown it' };
+const NEVER_SENT = { file: T.paymentStatus, test: 'a payment that never went out may be paid again once it is over' };
+const DISPUTED_MONEY = { file: T.paymentStatus, test: 'money that nobody ordered is disputed until it is corrected' };
+const SHOWN_OTHERWISE = { file: T.paymentStatus, test: 'a complete statement that shows a payment otherwise is a conflict' };
+const CALLED_NOT_EXECUTED = { file: T.paymentStatus, test: 'an executed payment that the processor calls not executed' };
+const NOT_WHOLE = { file: T.paymentStatus, test: 'a statement that is not compared, not verified' };
+const BEHIND_HOLE = { file: T.paymentStatus, test: 'a statement behind a hole proves nothing' };
+const CAME_BACK = { file: T.paymentStatus, test: 'a payout that came back is paid again only when all of it did' };
+const REFUND_AGAIN = { file: T.paymentStatus, test: 'a refund that was not executed is made again' };
+const WHO_ASKS = { file: T.paymentStatus, test: 'only a key of the merchant that may read asks' };
+const RESTORED_ANSWER = { file: T.paymentStatus, test: 'after a restore nothing is said before the resume' };
+const ONE_MOMENT = { file: T.paymentStatus, test: 'the answer waits for no recognition' };
+const WITH_FEE = { file: T.paymentStatus, test: 'a debit without a name can hold the fee of its payment too' };
+const FORGOTTEN = { file: T.paymentStatus, test: 'after a restore the books lack what the lost primary heard' };
+const LOST_TIME = { file: T.paymentStatus, test: 'a debit without a name on a statement of the time that a restore lost' };
+const RESTORED_AT = 'vr.payment_restored_at(vr.execution_instruction)';
+const NO_REFUND_REISSUE = 'Money and obligation flows, refund: "unknown refund cannot be reissued as a new payout"';
+const OLD_ORDERS = 'Migration, quarantine of old exposure: "No reissue of old unknown orders"';
+const NEXT_STEP = 'Major workflows, unknown execution: "explicit next action and owner"';
+const COMMIT_DISPATCH = 'vr_api.commit_dispatch(uuid)';
+const AUTHORIZE_SEND = 'vr_api.authorize_send(uuid)';
+const REQUIRE_REISSUE = 'vr.require_reissue(uuid,vr.book,uuid,uuid)';
+const PAYMENT_ATTEMPTS = 'vr.payment_attempts(uuid,uuid)';
+const PAYMENT_LOST = 'vr.payment_lost(uuid,uuid)';
+const PAID_ALREADY = 'vr.perhaps_paid_already(uuid,text,numeric,vr.beneficiary_version)';
+const REFUND_PAID_ALREADY = 'vr.refund_perhaps_paid_already(uuid,text,numeric,uuid)';
+const PAYMENT_ANSWER = 'vr.payment_answer(uuid,uuid,timestamp with time zone)';
+const INSTRUCTION_PAYLOAD = 'vr.instruction_payload(uuid,uuid,uuid,text,numeric,numeric,text,text,text,bigint,text,uuid)';
+const CREATE_ORDER = 'vr.create_order(uuid,vr.book,text,text,numeric,numeric,text,integer,vr.beneficiary_version,vr.collection,'
+                   + 'bigint,uuid)';
+const RECORD_ORDER = 'vr.record_order(uuid,vr.book,uuid,uuid,uuid,text,text,numeric,numeric,text,timestamp with time zone,'
+                   + 'vr.beneficiary_version,vr.collection,bigint,text,uuid)';
+const AFTER_THE_PROOF = { file: T.reissues, test: 'a payment that waits or was sent is not paid again before the proof' };
+const OVERTAKEN = { file: T.reissues, test: 'a debit of the first payment that is heard before the second one goes out stops it' };
+const LEFT_ALREADY = { file: T.reissues, test: 'a send that was authorised is answered again' };
+const ONE_DEBT = { file: T.reissues, test: 'the attempts are one debt, whichever of them is named' };
+const ITS_KIND = { file: T.reissues, test: 'a payment pays one of its own book and direction again' };
+const SAME_REQUEST = { file: T.reissues, test: 'the same request is answered again, and the same key with another payment' };
+const ONE_AT_A_TIME = { file: T.reissues, test: 'requests at the same time: one pays the debt again' };
+const LOOKS_ALIKE = { file: T.reissues, test: 'an equal payout to the same destination waits for a checker' };
+const LATE_WORD = { file: T.reissues, test: 'a debit that is heard after the proof counts like a payment on its way' };
+const NOT_HIDDEN = { file: T.reissues, test: 'a payment that names an old failed one does not hide' };
+const UNKNOWN_REFUND = { file: T.reissues, test: 'an unknown refund is not sent again' };
+const LOST_REISSUE = { file: T.reissues, test: 'a lost reissue comes back only with the first attempt' };
+const FIRST_LOST = { file: T.reissues, test: 'a first attempt that was never sent stays lost' };
+const UNKNOWN_EXPOSURE = 'RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as '
+  + 'unknown"';
 
 const VELOCITY_CAPS = 'Threat model, payout API key compromise: "velocity caps and merchant customer validation"';
 const WITHIN_CAPS = 'Approval envelope: "Ordinary small payouts can use policy-approved merchant API authority within caps '
@@ -547,7 +647,7 @@ const LISTED: UnsafeVariant[] = [
     title: 'A send is authorized while the tenant is paused',
     property: 'Pause blocks sends; it is re-checked at send time',
     edits: [{
-      kind: 'function', fn: 'vr_api.authorize_send(uuid)',
+      kind: 'function', fn: AUTHORIZE_SEND,
       find: '  PERFORM vr.require_execution_open(v_tenant, v_book);',
       replace: '  -- UNSAFE: the send does not re-check pause or freeze',
     }],
@@ -559,7 +659,7 @@ const LISTED: UnsafeVariant[] = [
     title: 'An instruction committed under an older authority epoch is sent',
     property: 'The authority epoch fences instructions prepared or committed before it advanced',
     edits: [{
-      kind: 'function', fn: 'vr_api.authorize_send(uuid)',
+      kind: 'function', fn: AUTHORIZE_SEND,
       find: '  IF v_ins.authorization_epoch <> v_epoch THEN',
       replace: '  IF false THEN -- UNSAFE: the authority epoch is not compared at send',
     }],
@@ -1065,7 +1165,7 @@ const LISTED: UnsafeVariant[] = [
     property: 'A payout under review goes out only with a checker\'s approval of its exact instruction digest',
     foundation: REVIEW_POLICY,
     edits: [{
-      kind: 'function', fn: 'vr_api.commit_dispatch(uuid)',
+      kind: 'function', fn: COMMIT_DISPATCH,
       find: 'IF EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.instruction_id = v_ins.instruction_id',
       replace: 'IF false AND EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.instruction_id = v_ins.instruction_id '
              + '-- UNSAFE: the gateway dispatches a payout nobody approved',
@@ -1670,7 +1770,7 @@ const LISTED: UnsafeVariant[] = [
     property: 'accept_refund needs the collection scope',
     foundation: SCOPES,
     edits: [{
-      kind: 'function', fn: 'vr_api.accept_refund(text,text,uuid,text,text,integer)',
+      kind: 'function', fn: ACCEPT_REFUND,
       find: "vr.require_api_scope('collection')",
       replace: "vr.require_api_scope('read') /* UNSAFE: a reading key refunds */",
     }],
@@ -3004,7 +3104,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: MISSING_FACTS,
     edits: [{
       kind: 'function', fn: APPROVE_RECONSTRUCTION,
-      find: '  IF (SELECT i.payload_digest FROM vr.execution_instruction i WHERE i.instruction_id = r.instruction_id) <> r.payload_digest THEN',
+      find: '  IF (SELECT i.payload_digest FROM vr.execution_instruction i WHERE i.instruction_id = r.instruction_id)\n'
+          + '     <> r.payload_digest THEN',
       replace: '  IF false THEN -- UNSAFE: the rebuilt instruction is not compared with the receipt',
     }],
     probes: [FACTS, ENVELOPE, ORDER_REBUILT],
@@ -5534,6 +5635,1915 @@ const LISTED: UnsafeVariant[] = [
     property: 'Each tenant sees only the changes of its own books',
     edits: [{ kind: 'policy', table: 'vr.statement_coverage_change', policy: 'tenant_scope', using: 'true' }],
     probes: [OWN_BOOKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U424',
+    title: 'A payment whose gateway died before the send waits unheard',
+    property: 'Every payment that was committed for dispatch is waited for, whatever the gateway did next',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'o.state IN (\'DISPATCH_COMMITTED\', \'PROCESSING\', \'UNKNOWN\')',
+      replace: 'o.state IN (\'PROCESSING\', \'UNKNOWN\') /* UNSAFE: only what was sent */',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U425',
+    title: 'An acknowledgement passes for a result',
+    property: 'A payment that the provider acknowledged is neither executed nor proven not executed',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'o.state IN (\'DISPATCH_COMMITTED\', \'PROCESSING\', \'UNKNOWN\')',
+      replace: 'o.state IN (\'DISPATCH_COMMITTED\', \'UNKNOWN\') /* UNSAFE: the provider answered */',
+    }],
+    probes: [SO_MANY],
+    expect: 'killed',
+  },
+  {
+    id: 'U426',
+    title: 'A refund without a result waits unheard',
+    property: 'A refund waits for its result as a payout does',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'o.state IN (\'DISPATCH_COMMITTED\', \'PROCESSING\', \'UNKNOWN\')',
+      replace: 'o.state IN (\'DISPATCH_COMMITTED\', \'PROCESSING\', \'UNKNOWN\') AND o.direction = \'PAYOUT\' /* UNSAFE */',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U427',
+    title: 'Every poll of the provider starts the time again',
+    property: 'A payment waits since its commitment for dispatch',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'greatest(i.dispatch_committed_at,',
+      replace: 'greatest(i.updated_at /* UNSAFE: since the last poll */,',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U428',
+    title: 'A payment whose execution was taken back waits unheard',
+    property: 'A payment that lost its execution waits again since then, and is announced again',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'WHERE k.instruction_id = i.instruction_id AND k.original_class = \'EXECUTION\'',
+      replace: 'WHERE false /* UNSAFE: the correction does not count */',
+    }],
+    probes: [WAITS_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U429',
+    title: 'The alert says that a payment was sent which never was',
+    property: 'Whoever investigates sees whether the send was ever authorized',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'EXISTS (SELECT 1 FROM vr.send_authorization z WHERE z.instruction_id = i.instruction_id)',
+      replace: 'true /* UNSAFE: not looked up */',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U430',
+    title: 'Time decides that a payment is unknown',
+    property: 'An alert changes nothing about a payment: it is no result',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: '        ELSE\n          PERFORM vr.emit(c.tenant_id, CASE w.kind WHEN \'HOLD\'',
+      replace: '        ELSE\n          UPDATE vr.payment_order SET state = \'UNKNOWN\' WHERE order_id = w.order_id AND state = \'DISPATCH_COMMITTED\'; -- UNSAFE\n          PERFORM vr.emit(c.tenant_id, CASE w.kind WHEN \'HOLD\'',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U431',
+    title: 'What was announced is announced at every check',
+    property: 'A payment is announced once for each time that it waits',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'AND a.waiting_since = w.since) END',
+      replace: 'AND a.waiting_since = w.since AND false /* UNSAFE: what was said is forgotten */) END',
+    }],
+    probes: [NO_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U432',
+    title: 'A result and its alert cross each other',
+    property: 'A book with news is locked and looked at again: no alert follows the result',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: '      PERFORM vr.lock_servicing_book(c.tenant_id, v_book);',
+      replace: '      -- UNSAFE: the book is not locked',
+    }],
+    probes: [RESULT_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U433',
+    title: 'A hold that nobody releases waits unheard',
+    property: 'An expired hold that still takes money from what is available is announced',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'o.state = \'RESERVED\'',
+      replace: 'false /* UNSAFE: holds are not looked at */',
+    }],
+    probes: [EXPIRED_HOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U434',
+    title: 'A hold in time is announced as overdue',
+    property: 'A hold waits for its release only since it expired',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'r.expires_at, make_interval(secs => p_result_seconds)',
+      replace: 'r.created_at /* UNSAFE */, make_interval(secs => p_result_seconds)',
+    }],
+    probes: [EXPIRED_HOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U435',
+    title: 'An expired hold is announced without its fee cap',
+    property: 'The alert names all the money that the hold takes',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'r.principal_amount + r.fee_cap',
+      replace: 'r.principal_amount /* UNSAFE: the fee is held too */',
+    }],
+    probes: [EXPIRED_HOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U436',
+    title: 'The monitoring that names no time pages at once',
+    property: 'Without another word from the monitoring five minutes pass before an alert',
+    foundation: UNKNOWN_AGE,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: 'p_result_seconds integer DEFAULT 300',
+      replace: 'p_result_seconds integer DEFAULT 1 /* UNSAFE */',
+    }],
+    probes: [EXPIRED_HOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U437',
+    title: 'A settlement that nobody committed is never late',
+    property: 'An approved batch is overdue after its due time, committed or not',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.state IN (\'APPROVED\', \'COMMITTED\', \'PARTIAL\')',
+      replace: 'b.state IN (\'COMMITTED\', \'PARTIAL\') /* UNSAFE: only what was sent */',
+    }],
+    probes: [PAST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U438',
+    title: 'One receipt hides that the rest is late',
+    property: 'A batch that arrived in part is overdue with its remainder',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.state IN (\'APPROVED\', \'COMMITTED\', \'PARTIAL\')',
+      replace: 'b.state IN (\'APPROVED\', \'COMMITTED\') /* UNSAFE: money arrived */',
+    }],
+    probes: [PAST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U439',
+    title: 'A cancelled settlement is late for ever',
+    property: 'A cancelled batch owes nothing',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.state IN (\'APPROVED\', \'COMMITTED\', \'PARTIAL\')',
+      replace: 'b.state <> \'RECEIVED\' /* UNSAFE: also a cancelled one */',
+    }],
+    probes: [PAST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U440',
+    title: 'An overdue settlement is announced with its whole total',
+    property: 'The alert names what remains after the receipts',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.total - b.discharged_total, b.due_at',
+      replace: 'b.total /* UNSAFE: receipts do not count */, b.due_at',
+    }],
+    probes: [PAST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U441',
+    title: 'A late settlement is given the time of a payment on top',
+    property: 'A batch is overdue at its own due time',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.due_at, make_interval()',
+      replace: 'b.due_at, make_interval(secs => p_result_seconds) /* UNSAFE */',
+    }],
+    probes: [PAST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U442',
+    title: 'One check announces without an end',
+    property: 'One check holds a book for at most so many announcements',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: 'LIMIT v_left LOOP',
+      replace: 'LOOP -- UNSAFE: all at once',
+    }],
+    probes: [SO_MANY],
+    expect: 'killed',
+  },
+  {
+    id: 'U443',
+    title: 'The oldest payment is announced last',
+    property: 'The oldest is announced first',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: 'ORDER BY y.waiting_since,',
+      replace: 'ORDER BY y.waiting_since DESC /* UNSAFE */,',
+    }],
+    probes: [SO_MANY],
+    expect: 'killed',
+  },
+  {
+    id: 'U444',
+    title: 'A channel that fails announces itself for ever',
+    property: 'The announcement of a backlog does not count in any backlog',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHANNEL_BACKLOG,
+      find: 'AND o.event_type <> \'notification_channel.backlog_changed\'',
+      replace: '/* UNSAFE: every event counts */',
+    }],
+    probes: [FALLS_BEHIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U445',
+    title: 'A channel that gave up on everything passes for current',
+    property: 'A channel that delivered nothing since it gave up is behind, also when nothing waits',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHANNEL_BACKLOG,
+      find: 'WHEN d.given_up > 0 AND NOT EXISTS',
+      replace: 'WHEN false /* UNSAFE */ AND NOT EXISTS',
+    }],
+    probes: [FALLS_BEHIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U446',
+    title: 'An event that is lost between two checks is lost in silence',
+    property: 'Whoever reads a channel hears that it gave up on an event, also when the next one arrived',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: BACKLOG_NEWS,
+      find: 'OR (p_level = \'CURRENT\' AND p_given_up > x.given_up)',
+      replace: '/* UNSAFE: only the level counts */',
+    }],
+    probes: [FALLS_BEHIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U447',
+    title: 'Every check announces a channel that is behind',
+    property: 'A channel that stays behind is announced once',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: BACKLOG_NEWS,
+      find: 'SELECT x.level <> p_level OR',
+      replace: 'SELECT x.level <> p_level OR p_level = \'BEHIND\' /* UNSAFE */ OR',
+    }],
+    probes: [FALLS_BEHIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U448',
+    title: 'A channel that was disabled is behind for ever',
+    property: 'Only an active channel owes a delivery',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHANNEL_BACKLOG,
+      find: 'AND ch.state = \'ACTIVE\'',
+      replace: '/* UNSAFE: also a disabled one */',
+    }],
+    probes: [FALLS_BEHIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U449',
+    title: 'Two checks at once announce one channel twice',
+    property: 'A check that waited for the channel looks again',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: '      IF vr.backlog_is_news(v.channel_id, v.level, v.given_up) THEN\n        INSERT',
+      replace: '      IF true THEN -- UNSAFE: what the other check wrote is not looked at\n        INSERT',
+    }],
+    probes: [CHANNEL_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U450',
+    title: 'Two checks at once read one channel before either wrote',
+    property: 'A check holds the channel that it has news about: another one waits and then sees it',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: '      PERFORM 1 FROM vr.notification_channel ch WHERE ch.channel_id = v.channel_id FOR NO KEY UPDATE;',
+      replace: '      -- UNSAFE: the channel is not held',
+    }],
+    probes: [CHANNEL_RACE],
+    expect: 'killed',
+  },
+  {
+    id: 'U451',
+    title: 'The check of one tenant covers every tenant',
+    property: 'A reconciliation login checks the books of its own tenant',
+    edits: [{
+      kind: 'function', fn: CHECK_OVERDUE,
+      find: 'WHERE b.tenant_id = c.tenant_id AND b.book_class = \'SERVICING\'',
+      replace: 'WHERE b.book_class = \'SERVICING\' /* UNSAFE: of every tenant */',
+    }],
+    probes: [OWN_ALERTS],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U452',
+    title: 'Every tenant reads which payments of every other wait',
+    property: 'Each tenant sees only the announcements about its own books',
+    edits: [{ kind: 'policy', table: 'vr.overdue_alert', policy: 'tenant_scope', using: 'true' }],
+    probes: [OWN_ALERTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U453',
+    title: 'Every tenant reads how far the channels of every other are behind',
+    property: 'Each tenant sees only the announcements about its own channels',
+    edits: [{ kind: 'policy', table: 'vr.channel_backlog_change', policy: 'tenant_scope', using: 'true' }],
+    probes: [OWN_ALERTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U454',
+    title: 'The state alone gives the permission to pay again',
+    property: 'A payment is paid again only when nothing says that it took money, whatever its state',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'v_reconciliation <> \'CONFLICT\' AND NOT v_claimed\n    AND (v_reconciliation = \'MATCHED\' OR NOT v_excepted)\n'
+          + '    AND CASE WHEN',
+      replace: 'CASE /* UNSAFE: the state decides */ WHEN',
+    }],
+    probes: [AFTER_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U455',
+    title: 'A conflict leaves the permission to pay again',
+    property: 'A payment that a lost primary may have sent is not paid again, although the backup says that it was cancelled',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'v_again := v_reconciliation <> \'CONFLICT\' AND NOT v_claimed',
+      replace: 'v_again := NOT v_claimed /* UNSAFE: whatever the conflict */',
+    }],
+    probes: [RESTORED_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U456',
+    title: 'Evidence that nobody decided leaves the permission to pay again',
+    property: 'Whoever says that the payment took money takes the permission until it is decided',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'v_again := v_reconciliation <> \'CONFLICT\' AND NOT v_claimed',
+      replace: 'v_again := v_reconciliation <> \'CONFLICT\' /* UNSAFE: only what is recognised counts */',
+    }],
+    probes: [NOBODY_DECIDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U457',
+    title: 'An exception that is over gives the permission back at once',
+    property: 'After an exception the payment is paid again only when the statements show all that happened to it',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: '(v_reconciliation = \'MATCHED\' OR NOT v_excepted)',
+      replace: 'true /* UNSAFE: the return is enough */',
+    }],
+    probes: [AFTER_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U458',
+    title: 'A payment whose result nobody knows may be paid again',
+    property: 'No answer is no proof: only the evidence of a result ends the wait',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'CASE WHEN o.state IN (\'CANCELLED\', \'NOT_EXECUTED\')\n',
+      replace: 'CASE WHEN o.state IN (\'CANCELLED\', \'NOT_EXECUTED\', \'UNKNOWN\') /* UNSAFE: nobody answered */\n',
+    }],
+    probes: [WHOLE_LIFE],
+    expect: 'killed',
+  },
+  {
+    id: 'U459',
+    title: 'A part that came back gives the permission for the whole',
+    property: 'A payout is paid again only when all of it came back',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'o.returned_amount = o.amount END',
+      replace: 'o.returned_amount > 0 END /* UNSAFE: a part is enough */',
+    }],
+    probes: [CAME_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U460',
+    title: 'A refund that came back gives the permission to pay again',
+    property: 'The answer permits only what the kernel takes: a refund that came back needs a person',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'o.direction = \'PAYOUT\' AND o.returned_amount',
+      replace: 'o.returned_amount /* UNSAFE: of a refund too */',
+    }],
+    probes: [CAME_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U461',
+    title: 'A payer whose refund had a contradictory result gets another one',
+    property: 'The answer permits only what the kernel takes: no refund after a contradictory one',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'AND x.contradiction_flag)',
+      replace: 'AND false) /* UNSAFE: the contradiction does not count */',
+    }],
+    probes: [REFUND_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U462',
+    title: 'A disputed debit is no conflict',
+    property: 'Money that nobody ordered is a conflict until it is corrected or comes back',
+    foundation: LATE_DEBIT,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'WHEN v_open OR v_fee_disputed > 0',
+      replace: 'WHEN v_fee_disputed > 0 /* UNSAFE: the debit does not count */',
+    }],
+    probes: [AFTER_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U463',
+    title: 'A disputed fee is no conflict',
+    property: 'A fee above its cap and a second fee are conflicts until they are corrected or come back',
+    foundation: SURFACED,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'WHEN v_open OR v_fee_disputed > 0',
+      replace: 'WHEN v_disputed > 0 /* UNSAFE: a fee does not count */',
+    }],
+    probes: [DISPUTED_MONEY],
+    expect: 'killed',
+  },
+  {
+    id: 'U464',
+    title: 'What a fee took above its cap is left out',
+    property: 'The answer shows what the provider took above the cap',
+    foundation: SURFACED,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: ' + coalesce(r.fee_excess, 0)',
+      replace: ' /* UNSAFE: only a second fee is disputed */',
+    }],
+    probes: [DISPUTED_MONEY],
+    expect: 'killed',
+  },
+  {
+    id: 'U465',
+    title: 'A statement that shows the payment otherwise is no conflict',
+    property: 'The payment is as the processor\'s complete statements show it, or it is a conflict',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: ' OR v_contradicted OR v_unrecorded',
+      replace: ' OR v_unrecorded /* UNSAFE: another amount does not count */',
+    }],
+    probes: [SHOWN_OTHERWISE],
+    expect: 'killed',
+  },
+  {
+    id: 'U466',
+    title: 'A line that the books lack is no conflict',
+    property: 'What only a complete statement says of the payment is a conflict',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: ' OR v_contradicted OR v_unrecorded',
+      replace: ' OR v_contradicted /* UNSAFE: what the books lack does not count */',
+    }],
+    probes: [SHOWN_OTHERWISE],
+    expect: 'killed',
+  },
+  {
+    id: 'U467',
+    title: 'A receipt that the restored ledger does not explain is ignored',
+    property: 'A payment that the lost primary sent is a conflict where the backup says otherwise',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: ' OR v_receipt\n',
+      replace: ' /* UNSAFE: the receipt does not count */\n',
+    }],
+    probes: [RESTORED_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U468',
+    title: 'An executed payment that the processor calls not executed stays green',
+    property: 'Two results of the processor that exclude each other are a conflict',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'f.kind = \'CONTRADICTS_EXECUTION\'',
+      replace: 'false /* UNSAFE: the first result stands */',
+    }],
+    probes: [CALLED_NOT_EXECUTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U469',
+    title: 'The statement of the same day settles two results that exclude each other',
+    property: 'Only a complete statement that begins after the contradiction settles it',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'f.created_at < v_last_from',
+      replace: 'f.created_at < v_until /* UNSAFE: it ends after it */',
+    }],
+    probes: [CALLED_NOT_EXECUTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U470',
+    title: 'A payment proven not executed matches the statement of that day',
+    property: 'A debit that was booked after midnight is on the next statement: only that one matches the proof',
+    foundation: MATCH_CLEARS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'i.terminal_at < v_last_from',
+      replace: 'i.terminal_at < v_until /* UNSAFE: it ends after it */',
+    }],
+    probes: [AFTER_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U471',
+    title: 'A payment without a result is matched',
+    property: 'There is nothing to match before the payment has its result',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'WHEN i.terminal_at IS NOT NULL AND v_shown',
+      replace: 'WHEN v_shown /* UNSAFE: no debit is a match too */',
+    }],
+    probes: [WHOLE_LIFE],
+    expect: 'killed',
+  },
+  {
+    id: 'U472',
+    title: 'A payment is matched although evidence about it is open',
+    property: 'Evidence that nobody decided keeps the payment open',
+    foundation: MATCH_CLEARS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'WHEN i.terminal_at IS NOT NULL AND v_shown AND NOT v_claimed',
+      replace: 'WHEN i.terminal_at IS NOT NULL AND v_shown /* UNSAFE: only what is recognised counts */',
+    }],
+    probes: [NOBODY_DECIDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U473',
+    title: 'What was heard of a cancelled payment is not told',
+    property: 'A payment that was never sent has something to compare as soon as anybody says that it took money',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'WHEN NOT v_sent AND NOT v_claimed AND NOT v_moved',
+      replace: 'WHEN NOT v_sent AND NOT v_moved /* UNSAFE: it was never sent */',
+    }],
+    probes: [NOBODY_DECIDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U474',
+    title: 'A movement that no statement shows yet is matched',
+    property: 'Only the line of a complete statement matches a movement',
+    foundation: MATCH_CLEARS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVEMENTS,
+      find: 'ELSE \'AWAITED\' END',
+      replace: 'ELSE \'SHOWN\' END /* UNSAFE: the books are enough */',
+    }],
+    probes: [WHOLE_LIFE],
+    expect: 'killed',
+  },
+  {
+    id: 'U475',
+    title: 'A debit that the statement lacks waits for the next one',
+    property: 'A movement that was heard of before the end of the statements and is on none of them is a conflict',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVEMENTS,
+      find: ' WHEN r.received_at < p_until THEN \'MISSING\'',
+      replace: ' /* UNSAFE: it will come */',
+    }],
+    probes: [SHOWN_OTHERWISE, LATE_RESULT],
+    expect: 'killed',
+  },
+  {
+    id: 'U476',
+    title: 'The amount of the line is not compared',
+    property: 'A line matches a movement only with the same amount',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVEMENTS,
+      find: '(y.event_type, y.direction, y.amount) = (r.event_type, r.direction, r.amount)',
+      replace: '(y.event_type, y.direction) = (r.event_type, r.direction) /* UNSAFE: whatever the amount */',
+    }],
+    probes: [SHOWN_OTHERWISE],
+    expect: 'killed',
+  },
+  {
+    id: 'U477',
+    title: 'The payment that the line names is not compared',
+    property: 'A line that names another payment does not match this one',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVEMENTS,
+      find: ' AND coalesce(y.related_ref = r.related_ref, true)',
+      replace: ' /* UNSAFE: whichever payment it names */',
+    }],
+    probes: [SHOWN_OTHERWISE],
+    expect: 'killed',
+  },
+  {
+    id: 'U478',
+    title: 'A corrected debit is answered as it was first recorded',
+    property: 'A debit that was corrected to another amount is disputed: the payment has no result',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVEMENTS,
+      find: 'JOIN vr.movement_in_force m ON',
+      replace: 'JOIN vr.external_movement m /* UNSAFE: before its correction */ ON',
+    }],
+    probes: [SHOWN_OTHERWISE],
+    expect: 'killed',
+  },
+  {
+    id: 'U479',
+    title: 'Evidence that could not be verified does not count',
+    property: 'Whoever says that the payment took money is heard before it is paid again',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'AND o.assertion IN (\'EXECUTED\', \'FEE\', \'EXECUTION_REVERSAL\')) e',
+      replace: 'AND o.assertion IN (\'EXECUTED\', \'FEE\', \'EXECUTION_REVERSAL\')\n             AND o.authenticity = '
+             + '\'VERIFIED\' /* UNSAFE: the rest is noise */) e',
+    }],
+    probes: [NOBODY_DECIDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U480',
+    title: 'A fee or a return of a payment is no sign of its debit',
+    property: 'A fee and a return say that the payment took money',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'AND o.assertion IN (\'EXECUTED\', \'FEE\', \'EXECUTION_REVERSAL\')) e',
+      replace: 'AND o.assertion = \'EXECUTED\' /* UNSAFE: only a debit counts */) e',
+    }],
+    probes: [NOBODY_DECIDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U481',
+    title: 'The statement of the same day answers what was heard',
+    property: 'Only a complete statement that begins after the evidence shows that no debit came',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ACCOUNT,
+      find: 'm.debited = m.returned, s.complete, s.last_from)',
+      replace: 'm.debited = m.returned, s.complete, s.until /* UNSAFE: it ends after it */)',
+    }],
+    probes: [NOBODY_DECIDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U482',
+    title: 'A statement that nobody compared yet is not read',
+    property: 'A line that names the payment counts from the moment that it is recorded',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'WHERE s.perimeter_id = p_account AND l.event_type',
+      replace: 'WHERE s.perimeter_id = p_account AND l.statement_id = ANY (p_complete) /* UNSAFE */ AND l.event_type',
+    }],
+    probes: [SHOWN_OTHERWISE],
+    expect: 'killed',
+  },
+  {
+    id: 'U483',
+    title: 'The return of a debit that the books lack is not told',
+    property: 'A line that names a debit of the payment is about the payment',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'l.related_ref = ANY (p_refs || i.provider_execution_id::text)',
+      replace: 'l.related_ref = i.provider_execution_id::text /* UNSAFE: only its own lines */',
+    }],
+    probes: [SHOWN_OTHERWISE],
+    expect: 'killed',
+  },
+  {
+    id: 'U484',
+    title: 'A statement with a hole matches a payment',
+    property: 'Only a complete statement matches a payment',
+    foundation: NOT_ALL_MATCHED,
+    edits: [{
+      kind: 'function', fn: COMPLETE_STATEMENTS,
+      find: 'c.state IN (\'MATCHED\', \'BREAKS\')',
+      replace: 'c.state <> \'NOT_COMPARED\' /* UNSAFE: a hole in it does not matter */',
+    }],
+    probes: [NOT_WHOLE],
+    expect: 'killed',
+  },
+  {
+    id: 'U485',
+    title: 'A statement matches a payment before anybody compared it',
+    property: 'Only a statement that was compared matches a payment',
+    foundation: NOT_ALL_MATCHED,
+    edits: [{
+      kind: 'function', fn: COMPLETE_STATEMENTS,
+      find: 'c.state IN (\'MATCHED\', \'BREAKS\')',
+      replace: 'c.state <> \'INCOMPLETE\' /* UNSAFE: compared or not */',
+    }],
+    probes: [NOT_WHOLE],
+    expect: 'killed',
+  },
+  {
+    id: 'U486',
+    title: 'A statement behind a hole counts',
+    property: 'Each statement counts only if every one before it is complete: the debit can be in the hole',
+    foundation: NOT_ALL_MATCHED,
+    edits: [{
+      kind: 'function', fn: COMPLETE_STATEMENTS,
+      find: 'bool_and(c.state IN (\'MATCHED\', \'BREAKS\')) OVER (ORDER BY c.period_from)',
+      replace: 'c.state IN (\'MATCHED\', \'BREAKS\') /* UNSAFE: each on its own */',
+    }],
+    probes: [BEHIND_HOLE],
+    expect: 'killed',
+  },
+  {
+    id: 'U487',
+    title: 'Only a receipt that names the order counts',
+    property: 'A receipt that names the payment\'s execution is about the payment, whichever order it names',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_RECEIPT,
+      find: '(r.instruction_id = i.instruction_id OR r.order_id = i.order_id\n                         OR (r.perimeter_id = '
+          + 'i.perimeter_id AND r.provider_execution_id = i.provider_execution_id))',
+      replace: 'r.order_id = i.order_id /* UNSAFE: its own receipts only */',
+    }],
+    probes: [RESTORED_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U488',
+    title: 'A second receipt of a rebuilt payment is forgotten',
+    property: 'A payment that was rebuilt from one receipt is a conflict as long as another one says something else',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_RECEIPT,
+      find: '(r.outcome = \'CONFLICT\' OR NOT vr.receipt_order_held(r))',
+      replace: 'r.outcome = \'CONFLICT\' /* UNSAFE: as it was presented */',
+    }],
+    probes: [RESTORED_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U489',
+    title: 'The backup answers before the resume',
+    property: 'After a restore nobody hears of a payment before the receipts are complete and two people resume',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'IF vr.awaits_recovery_resume(t) THEN',
+      replace: 'IF false THEN -- UNSAFE: the backup is what there is',
+    }],
+    probes: [RESTORED_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U490',
+    title: 'A payment that the backup lost is called unknown',
+    property: 'A payment that a receipt shows is not unknown: whoever hears so would pay again',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'IF EXISTS (SELECT 1 FROM vr.recovery_receipt x WHERE x.tenant_id = p_tenant AND x.order_id = p_order) THEN',
+      replace: 'IF false THEN -- UNSAFE: nobody looks for its receipt',
+    }],
+    probes: [RESTORED_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U491',
+    title: 'A payment of an earlier epoch waits to be sent',
+    property: 'A hold that was taken before the restore can no longer be sent: it is cancelled first',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: ' OR i.authorization_epoch <> (SELECT e.current_epoch FROM vr.authority_epoch e)',
+      replace: ' /* UNSAFE: whatever its epoch */',
+    }],
+    probes: [RESTORED_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U492',
+    title: 'A payment whose hold is over waits to be sent',
+    property: 'A hold that is over can no longer be sent: it is cancelled first',
+    foundation: LATE_DEBIT,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'r.expires_at <= p_at OR i.authorization_epoch',
+      replace: 'i.authorization_epoch /* UNSAFE: whatever the time */',
+    }],
+    probes: [NEVER_SENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U493',
+    title: 'A debit rewrites what was proven',
+    property: 'The state of the payment stays as it was proven; the debit is told beside it',
+    foundation: LATE_DEBIT,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'WHEN v_review THEN \'REVIEW\' ELSE o.state END',
+      replace: 'WHEN v_review THEN \'REVIEW\' WHEN v_debited > 0 THEN \'EXECUTED\' /* UNSAFE: the last word */ ELSE o.state '
+             + 'END',
+    }],
+    probes: [AFTER_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U494',
+    title: 'What was debited is shown as what was asked',
+    property: 'What the merchant asked never changes; what was debited is told beside it',
+    foundation: ANSWERED_APART,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: '\'amount\', o.amount::text',
+      replace: '\'amount\', (CASE WHEN v_debited > 0 THEN v_debited ELSE o.amount END)::text /* UNSAFE */',
+    }],
+    probes: [DISPUTED_MONEY],
+    expect: 'killed',
+  },
+  {
+    id: 'U495',
+    title: 'A fee that nobody knows reads as no fee',
+    property: 'A fee that is not resolved has no amount',
+    foundation: ANSWERED_APART,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'r.fee_consumed::text',
+      replace: 'coalesce(r.fee_consumed, 0)::text /* UNSAFE: not known is nothing */',
+    }],
+    probes: [WHOLE_LIFE],
+    expect: 'killed',
+  },
+  {
+    id: 'U496',
+    title: 'An executed payment reads as final',
+    property: 'The kernel holds no rules of a payment method, so it claims no finality',
+    foundation: MATCH_CLEARS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'CASE WHEN v_sent OR v_moved',
+      replace: 'CASE WHEN o.state = \'EXECUTED\' THEN \'FINAL\' /* UNSAFE */ WHEN v_sent OR v_moved',
+    }],
+    probes: [WHOLE_LIFE],
+    expect: 'killed',
+  },
+  {
+    id: 'U497',
+    title: 'Evidence that could not be verified is shown as evidence',
+    property: 'The age of the evidence is that of what was verified',
+    foundation: ANSWERED_APART,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: ' AND e.authenticity = \'VERIFIED\'',
+      replace: ' /* UNSAFE: verified or not */',
+    }],
+    probes: [NOBODY_DECIDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U498',
+    title: 'A conflict with a statement has no reference',
+    property: 'A conflict names the incidents to ask about, those of the statements too',
+    foundation: LATE_DEBIT,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ACCOUNT,
+      find: 'WHERE x.perimeter_id = p_account AND (b.movement_ref',
+      replace: 'WHERE false /* UNSAFE */ AND (b.movement_ref',
+    }],
+    probes: [SHOWN_OTHERWISE],
+    expect: 'killed',
+  },
+  {
+    id: 'U499',
+    title: 'A conflict with a receipt has no reference',
+    property: 'A conflict names the incidents to ask about, those of the receipts too',
+    foundation: LATE_DEBIT,
+    edits: [{
+      kind: 'function', fn: PAYMENT_INCIDENTS,
+      find: 'WHERE p_receipt AND f.book_id = i.book_id',
+      replace: 'WHERE false /* UNSAFE */ AND f.book_id = i.book_id',
+    }],
+    probes: [RESTORED_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U500',
+    title: 'The answer names the execution at the provider',
+    property: 'The merchant\'s answer holds nothing of the provider\'s own records',
+    foundation: PROVIDER_INTERNALS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: '\'order_id\', o.order_id, \'as_of\'',
+      replace: '\'order_id\', o.order_id, \'provider_execution_id\', i.provider_execution_id /* UNSAFE */, \'as_of\'',
+    }],
+    probes: [WHO_ASKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U501',
+    title: 'The answer is put together from several moments',
+    property: 'A result that comes while the answer is read is in all of it or in none',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: '\n STABLE\n',
+      replace: '\n VOLATILE /* UNSAFE: each question sees another moment */\n',
+    }],
+    probes: [ONE_MOMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U502',
+    title: 'The question waits for whoever holds the payment',
+    property: 'Asking for a payment waits for no recognition and holds none up',
+    edits: [{
+      kind: 'function', fn: PAYMENT_STATUS,
+      find: '  RETURN vr.payment_answer(',
+      replace: '  PERFORM 1 FROM vr.payment_order o WHERE o.order_id = p_order_id FOR SHARE; -- UNSAFE: it holds the '
+             + 'payment\n  RETURN vr.payment_answer(',
+    }],
+    probes: [ONE_MOMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U503',
+    title: 'The question looks for the payment in every tenant',
+    property: 'A merchant hears only of its own payments and receipts',
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'WHERE order_id = p_order AND tenant_id = p_tenant',
+      replace: 'WHERE order_id = p_order /* UNSAFE: of every tenant */',
+    }, {
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'WHERE x.tenant_id = p_tenant AND x.order_id = p_order',
+      replace: 'WHERE x.order_id = p_order /* UNSAFE: of every tenant */',
+    }],
+    probes: [WHO_ASKS, RESTORED_ANSWER],
+    expect: 'held',
+    heldBy: 'row-level security on vr.payment_order and vr.recovery_receipt, forced on the kernel\'s owner, still shows a '
+          + 'login only its own tenant\'s rows',
+  },
+  {
+    id: 'U504',
+    title: 'Evidence on another account is not heard',
+    property: 'Whoever says on any account of the merchant that the payment took money takes the permission',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ACCOUNTS,
+      find: 'WHERE o.tenant_id = i.tenant_id AND o.provider_execution_id',
+      replace: 'WHERE false /* UNSAFE: only its own account */ AND o.provider_execution_id',
+    }],
+    probes: [ELSEWHERE],
+    expect: 'killed',
+  },
+  {
+    id: 'U505',
+    title: 'A statement of another account is not read',
+    property: 'A line on any account of the merchant that names the payment is about the payment',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ACCOUNTS,
+      find: 'WHERE l.tenant_id = i.tenant_id AND l.event_type',
+      replace: 'WHERE false /* UNSAFE: only its own account */ AND l.event_type',
+    }],
+    probes: [ELSEWHERE],
+    expect: 'killed',
+  },
+  {
+    id: 'U506',
+    title: 'What another account took for the payment is nobody\'s money',
+    property: 'A debit that verified evidence gives to the payment is a conflict, also if the books of its account '
+            + 'record it for nobody',
+    foundation: SURFACED,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVEMENTS,
+      find: 'OR (m.instruction_id IS NULL AND m.classification = \'EXCEPTION\'',
+      replace: 'OR (false /* UNSAFE: it has no order */ AND m.classification = \'EXCEPTION\'',
+    }],
+    probes: [ELSEWHERE],
+    expect: 'killed',
+  },
+  {
+    id: 'U507',
+    title: 'What another account took and gave back is forgotten at once',
+    property: 'After an exception on any account the payment is paid again only when the statements show all that happened',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: ' OR NOT v_excepted)',
+      replace: ' OR NOT o.has_financial_exception /* UNSAFE: only what its own account recorded */)',
+    }],
+    probes: [ELSEWHERE],
+    expect: 'killed',
+  },
+  {
+    id: 'U508',
+    title: 'A conflict on another account has no reference',
+    property: 'A conflict names the incidents to ask about, those of the other accounts too',
+    foundation: LATE_DEBIT,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ACCOUNT,
+      find: 'WHERE f.tenant_id = i.tenant_id AND f.observation_id',
+      replace: 'WHERE false /* UNSAFE */ AND f.observation_id',
+    }],
+    probes: [ELSEWHERE],
+    expect: 'killed',
+  },
+  {
+    id: 'U509',
+    title: 'Evidence that nobody verified gives the payment a debit of nobody',
+    property: 'Only verified evidence says whose debit it was: the amounts are what was observed',
+    foundation: ANSWERED_APART,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVEMENTS,
+      find: ' AND o.authenticity = \'VERIFIED\'',
+      replace: ' /* UNSAFE: verified or not */',
+    }],
+    probes: [FOR_NOBODY],
+    expect: 'killed',
+  },
+  {
+    id: 'U510',
+    title: 'The return of a debit of nobody is enough',
+    property: 'The return of a debit is shown by a complete statement before the payment is paid again',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVEMENTS,
+      find: ' UNION SELECT b.movement_ref FROM returned b',
+      replace: ' /* UNSAFE: whether it came back or not */',
+    }],
+    probes: [FOR_NOBODY],
+    expect: 'killed',
+  },
+  {
+    id: 'U511',
+    title: 'A line that does not say its payment is about nobody',
+    property: 'A debit that evidence gives to the payment is its own when a statement shows it, whether the line '
+            + 'names the payment or not',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'OR (l.movement_ref = ANY (ARRAY(SELECT h.debit FROM heard h))',
+      replace: 'OR (false /* UNSAFE: the line names nobody */',
+    }],
+    probes: [UNNAMED_LINES],
+    expect: 'killed',
+  },
+  {
+    id: 'U512',
+    title: 'A debit that nobody can explain keeps no payment from being paid again',
+    property: 'A debit of its amount without a name can be of any payment that has no money out: it is explained first',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'WHERE p_unpaid AND',
+      replace: 'WHERE false /* UNSAFE: the line names nobody */ AND',
+    }],
+    probes: [UNNAMED_LINES],
+    expect: 'killed',
+  },
+  {
+    id: 'U513',
+    title: 'A debit that nobody can explain is looked for only until the day of the result',
+    property: 'A debit that was booked after midnight is on the next statement: that one is read too',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'coalesce((SELECT min(c.period_from) FROM vr.statement c\n'
+          + '                                     WHERE c.statement_id = ANY (p_complete)\n'
+          + '                                       AND c.period_from > greatest(i.terminal_at, '
+          + 'vr.payment_restored_at(i))), \'infinity\')',
+      replace: 'i.terminal_at /* UNSAFE: the next one is another day */',
+    }],
+    probes: [UNNAMED_LINES],
+    expect: 'killed',
+  },
+  {
+    id: 'U514',
+    title: 'A payout that came back cannot have been debited twice',
+    property: 'A debit without a name can also be the second one of a payout that came back',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ACCOUNT,
+      find: 'm.debited = m.returned, s.complete',
+      replace: 'm.debited = 0 /* UNSAFE: it has its debit */, s.complete',
+    }],
+    probes: [UNNAMED_LINES],
+    expect: 'killed',
+  },
+  {
+    id: 'U515',
+    title: 'What is said on the accounts of every merchant is heard',
+    property: 'A merchant hears nothing that was said on another merchant\'s account',
+    edits: [{
+      kind: 'function', fn: PAYMENT_ACCOUNTS,
+      find: 'WHERE o.tenant_id = i.tenant_id AND o.provider_execution_id',
+      replace: 'WHERE /* UNSAFE: of every tenant */ o.provider_execution_id',
+    }, {
+      kind: 'function', fn: PAYMENT_ACCOUNTS,
+      find: 'WHERE l.tenant_id = i.tenant_id AND l.event_type',
+      replace: 'WHERE /* UNSAFE: of every tenant */ l.event_type',
+    }, {
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'WHERE o.tenant_id = i.tenant_id AND o.provider_execution_id',
+      replace: 'WHERE /* UNSAFE: of every tenant */ o.provider_execution_id',
+    }],
+    probes: [WHO_ASKS],
+    expect: 'held',
+    heldBy: 'row-level security on vr.observation and vr.statement_line, forced on the kernel\'s owner, still shows a login only '
+          + 'what was said on its own tenant\'s accounts',
+  },
+  {
+    id: 'U516',
+    title: 'The clock of the processor is the clock of the kernel',
+    property: 'A debit right after midnight can be on the statement of the day before: that one is read too',
+    foundation: OTHER_CLOCKS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: ' - interval \'1 hour\'',
+      replace: ' /* UNSAFE: not before the dispatch */',
+    }],
+    probes: [OTHER_CLOCK],
+    expect: 'killed',
+  },
+  {
+    id: 'U517',
+    title: 'Another amount of a debit that the books have is no news',
+    property: 'Evidence that says more of a payment\'s own debit than the books ever had takes the permission until the statements '
+            + 'show it',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'AND NOT vr.movement_recorded_as(p_account, e.movement_ref, e.assertion, e.amount)',
+      replace: 'AND false /* UNSAFE: the books have it */',
+    }],
+    probes: [OTHERWISE_HEARD],
+    expect: 'killed',
+  },
+  {
+    id: 'U518',
+    title: 'The books are right about whose debit it was',
+    property: 'A debit that verified evidence gives to one payment and the books to another one is a conflict until a statement '
+            + 'names the payment',
+    foundation: LATE_DEBIT,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'OR r.movement_ref <> ALL (ARRAY(SELECT h.debit FROM heard h WHERE h.verified))',
+      replace: 'OR true /* UNSAFE: the books have it for another one */',
+    }],
+    probes: [OTHERWISE_HEARD],
+    expect: 'killed',
+  },
+  {
+    id: 'U519',
+    title: 'A dispatch went out when its receipt was presented',
+    property: 'Nobody knows when a dispatch went out that a restore took from its receipt: a debit without a name on any '
+            + 'statement can be its own',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'r.outcome IN (\'RECONSTRUCTED\', \'MISSING_IDENTITY\')',
+      replace: 'false /* UNSAFE: the books have a time */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U520',
+    title: 'Every receipt says that nobody knows when the payment went out',
+    property: 'A dispatch that the backup holds has its time, and older statements show other debits',
+    foundation: OTHER_CLOCKS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'r.outcome IN (\'RECONSTRUCTED\', \'MISSING_IDENTITY\')',
+      replace: 'true /* UNSAFE: whatever the backup holds */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U521',
+    title: 'A debit that holds the fee too is of another payment',
+    property: 'A debit without a name can hold the payment and its fee in one line',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'l.amount BETWEEN i.amount AND i.amount + i.fee_cap',
+      replace: 'l.amount = i.amount /* UNSAFE: the amount alone */',
+    }],
+    probes: [WITH_FEE],
+    expect: 'killed',
+  },
+  {
+    id: 'U522',
+    title: 'Any larger debit without a name can be the payment\'s',
+    property: 'A debit above the amount and the whole fee cap keeps no payment from being paid again',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'l.amount BETWEEN i.amount AND i.amount + i.fee_cap',
+      replace: 'l.amount >= i.amount /* UNSAFE: whatever the cap */',
+    }],
+    probes: [WITH_FEE],
+    expect: 'killed',
+  },
+  {
+    id: 'U523',
+    title: 'A restored ledger knows all that was heard',
+    property: 'What the lost primary heard after the backup is not in the restored books: a payment that was sent waits for a '
+            + 'complete statement after the recovery',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: ' AND NOT v_forgotten',
+      replace: ' /* UNSAFE: the books are all there is */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U524',
+    title: 'A statement that began before the recovery tells what the lost primary heard',
+    property: 'A debit that was reported before the recovery and booked after the statement ended is on the next one',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'v_restored < v_last_from',
+      replace: 'v_restored < v_until /* UNSAFE: it reaches past it */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U525',
+    title: 'After a restore a payment that was never sent waits too',
+    property: 'The inventory of the receipts shows what was sent: a payment without one took no money',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'v_forgotten := v_sent AND',
+      replace: 'v_forgotten := /* UNSAFE: sent or not */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U526',
+    title: 'A payment accepted after the recovery waits for its statements',
+    property: 'The restored books heard everything about a payment of their own epoch',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: RESTORED_AT,
+      find: 'r.recovery_epoch > i.authorization_epoch',
+      replace: 'r.recovery_epoch > 0 /* UNSAFE: whatever its epoch */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U527',
+    title: 'The statements that had closed a payment before a restore still close it',
+    property: 'A debit without a name on a statement of the lost time can be of any payment that had been sent: the lost '
+            + 'primary may have heard whose it was',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'greatest(i.terminal_at, vr.payment_restored_at(i))',
+      replace: 'i.terminal_at /* UNSAFE: whatever was lost */',
+    }],
+    probes: [LOST_TIME],
+    expect: 'killed',
+  },
+  {
+    id: 'U528',
+    title: 'A payment is paid again on request',
+    property: 'A payment is paid again only with the permission',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: '  IF NOT vr.permits_another(p_tenant, p_named) OR vr.another_attempt_open(p_tenant, p_named) THEN',
+      replace: '  IF false THEN -- UNSAFE: nobody asks whether it may be paid again',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U529',
+    title: 'Only the payment that is named has to permit another one',
+    property: 'A debit of any attempt means that the debt is paid, whichever one is named',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: ' OR vr.another_attempt_open(p_tenant, p_named) THEN',
+      replace: ' THEN -- UNSAFE: the other attempts are not asked',
+    }],
+    probes: [ONE_DEBT],
+    expect: 'killed',
+  },
+  {
+    id: 'U530',
+    title: 'Only the other attempts have to permit another one',
+    property: 'The payment that is named has the proof itself',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: '  IF NOT vr.permits_another(p_tenant, p_named) OR vr.another_attempt_open(',
+      replace: '  IF vr.another_attempt_open( -- UNSAFE: the one that is named is not asked\n'
+             + '    ',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U531',
+    title: 'A payout pays one of another account again',
+    property: 'A reissue belongs to the book of the first payment, which holds what is known of it',
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: 'o.book_id <> p_book.book_id OR ',
+      replace: '/* UNSAFE: of any book */ ',
+    }],
+    probes: [ITS_KIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U532',
+    title: 'A refund pays any refund or payout again',
+    property: 'A refund goes back for its own original payment, and what it pays again did too',
+    foundation: NO_REFUND_REISSUE,
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: ' OR o.refund_of_collection_id IS DISTINCT FROM p_collection THEN',
+      replace: ' THEN -- UNSAFE: of any original payment',
+    }],
+    probes: [ITS_KIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U533',
+    title: 'The payment to pay again is looked for in every tenant',
+    property: 'A merchant names only payments of its own',
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: 'WHERE order_id = p_named AND tenant_id = p_tenant',
+      replace: 'WHERE order_id = p_named /* UNSAFE: of every tenant */',
+    }],
+    probes: [ITS_KIND],
+    expect: 'held',
+    heldBy: 'row-level security on vr.payment_order, forced on the kernel\'s owner, still shows a login only its '
+          + 'own tenant\'s rows',
+  },
+  {
+    id: 'U534',
+    title: 'The kernel keeps the payment that was named, not the first one',
+    property: 'All attempts at a debt are found from each of them',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: '  RETURN coalesce(o.reissue_of_order_id, o.order_id);',
+      replace: '  RETURN o.order_id; -- UNSAFE: the attempts become a chain',
+    }],
+    probes: [ONE_DEBT],
+    expect: 'killed',
+  },
+  {
+    id: 'U535',
+    title: 'The ledger does not keep what a payment pays again',
+    property: 'All attempts at a debt are found from each of them',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: RECORD_ORDER,
+      find: 'p_collection.collection_id, p_hash, p_reissue_of);',
+      replace: 'p_collection.collection_id, p_hash, NULL); -- UNSAFE: nobody knows the first one',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U536',
+    title: 'Two reissues of one book do not wait for each other',
+    property: 'One attempt at a debt is open at a time',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'SELECT * INTO v_book FROM vr.book WHERE book_id = p_book_id AND tenant_id = c.tenant_id FOR UPDATE;',
+      replace: 'SELECT * INTO v_book FROM vr.book WHERE book_id = p_book_id AND tenant_id = c.tenant_id; -- '
+             + 'UNSAFE: they ask about the debt side by side',
+    }],
+    probes: [ONE_AT_A_TIME],
+    expect: 'killed',
+  },
+  {
+    id: 'U537',
+    title: 'A payout\'s key does not cover what it pays again',
+    property: 'The same key with another payment to pay again is another request',
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p_reissue_of_order_id)',
+      replace: 'jsonb_build_object(\'reissue_of_order_id\', NULL) /* UNSAFE */',
+    }],
+    probes: [SAME_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U538',
+    title: 'A refund\'s key does not cover what it pays again',
+    property: 'The same key with another payment to pay again is another request',
+    edits: [{
+      kind: 'function', fn: ACCEPT_REFUND,
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p_reissue_of_order_id)',
+      replace: 'jsonb_build_object(\'reissue_of_order_id\', NULL) /* UNSAFE */',
+    }],
+    probes: [SAME_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U539',
+    title: 'The event does not say that a payment pays another one again',
+    property: 'Whoever hears of a reissue hears what it reissues',
+    edits: [{
+      kind: 'function', fn: CREATE_ORDER,
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p_reissue_of)',
+      replace: '\'{}\'::jsonb /* UNSAFE */',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U540',
+    title: 'The dispatch does not ask about the other attempts',
+    property: 'A payment goes out only while nothing says that its debt was paid',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: COMMIT_DISPATCH,
+      find: '  IF vr.another_attempt_open(c.tenant_id, v_order.order_id) THEN',
+      replace: '  IF false THEN -- UNSAFE: the acceptance asked once',
+    }],
+    probes: [OVERTAKEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U541',
+    title: 'The send does not ask about the other attempts',
+    property: 'A gateway that stopped after the commit sends nothing for a debt that was paid since',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '  IF vr.another_attempt_open(c.tenant_id, v_ins.order_id) THEN',
+      replace: '  IF false THEN -- UNSAFE: the dispatch asked once',
+    }],
+    probes: [OVERTAKEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U542',
+    title: 'A send that was authorised is asked again',
+    property: 'The answer about a payment that left does not change: it may have been paid',
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '  IF FOUND THEN\n'
+          + '    RETURN',
+      replace: '  IF FOUND AND NOT vr.another_attempt_open(c.tenant_id, v_ins.order_id) THEN -- UNSAFE: as if it '
+             + 'had not left\n'
+             + '    RETURN',
+    }],
+    probes: [LEFT_ALREADY],
+    expect: 'killed',
+  },
+  {
+    id: 'U543',
+    title: 'Nobody looks at a payout that may be a reissue',
+    property: 'A payout that looks like one in doubt waits for a person',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: '  v_reissue := vr.perhaps_paid_already(c.tenant_id, v_book.asset_id, v_amount, v_ben);',
+      replace: '  v_reissue := false; -- UNSAFE: only the merchant\'s own word counts',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U544',
+    title: 'A payment that names another one hides the one in doubt',
+    property: 'Naming an old failed payment does not answer for an equal one on its way',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: '  v_reissue := vr.perhaps_paid_already(',
+      replace: '  v_reissue := p_reissue_of_order_id IS NULL AND vr.perhaps_paid_already( -- UNSAFE: its word is '
+             + 'taken\n'
+             + '    ',
+    }],
+    probes: [NOT_HIDDEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U545',
+    title: 'An unknown refund goes out again as a payout',
+    property: 'A payout that equals a refund without a result waits for a person',
+    foundation: NO_REFUND_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND o.direction = \'REFUND\'',
+      replace: 'AND false /* UNSAFE: refunds are not looked at */',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U546',
+    title: 'Only a refund with an unclear answer is unknown',
+    property: 'A refund has no result until evidence decides it, whatever the provider answered',
+    foundation: NO_REFUND_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'o.state IN (\'DISPATCH_COMMITTED\', \'PROCESSING\', \'UNKNOWN\')',
+      replace: 'o.state = \'UNKNOWN\' /* UNSAFE: the provider took it, so it is well */',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U547',
+    title: 'An equal payout that ended is taken at its word',
+    property: 'A debit that is heard after the proof counts like a payment on its way',
+    foundation: LATE_DEBIT,
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'FROM alike a WHERE NOT vr.permits_another(p_tenant, a.order_id)',
+      replace: 'FROM alike a JOIN vr.payment_order o USING (order_id) WHERE o.state NOT IN (\'CANCELLED\', '
+             + '\'NOT_EXECUTED\') /* UNSAFE */',
+    }],
+    probes: [LATE_WORD],
+    expect: 'killed',
+  },
+  {
+    id: 'U548',
+    title: 'Another version of a destination is another beneficiary',
+    property: 'A destination is its method and its number, however often it was registered',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: '(b.method, b.destination_digest) = (p_beneficiary.method, p_beneficiary.destination_digest)',
+      replace: 'b.beneficiary_version_id = p_beneficiary.beneficiary_version_id /* UNSAFE */',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U549',
+    title: 'An equal payout to anybody waits for a person',
+    property: 'Only a payment to the same destination can be the same debt',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: '(b.method, b.destination_digest) = (p_beneficiary.method, p_beneficiary.destination_digest)',
+      replace: 'true /* UNSAFE: to anybody */',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U550',
+    title: 'The same number at another operator is the same destination',
+    property: 'Only a payment to the same destination can be the same debt',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: '(b.method, b.destination_digest) = (p_beneficiary.method, p_beneficiary.destination_digest)',
+      replace: 'b.destination_digest = p_beneficiary.destination_digest /* UNSAFE: by any method */',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U551',
+    title: 'A payout of any amount waits for a person',
+    property: 'Only an equal payment looks like the same debt',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND o.amount = p_amount AND o.direction = \'PAYOUT\'',
+      replace: '/* UNSAFE: of any amount */ AND o.direction = \'PAYOUT\'',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U552',
+    title: 'An equal amount of another currency is the same debt',
+    property: 'Only an equal payment looks like the same debt',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND o.asset_id = p_asset AND o.amount = p_amount AND o.direction = \'REFUND\'',
+      replace: '/* UNSAFE: of any currency */ AND o.amount = p_amount AND o.direction = \'REFUND\'',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U553',
+    title: 'A payout that was not sent may have been paid',
+    property: 'Nobody can have been paid by a payment that waits',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND o.state NOT IN (\'RESERVED\', \'EXECUTED\')',
+      replace: 'AND o.state <> \'EXECUTED\' /* UNSAFE */',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U554',
+    title: 'A payout that was paid is one in doubt',
+    property: 'An equal payment that was executed is a debt of its own',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND o.state NOT IN (\'RESERVED\', \'EXECUTED\')',
+      replace: 'AND o.state <> \'RESERVED\' /* UNSAFE */',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U555',
+    title: 'A payment that a restore lost is not looked at',
+    property: 'A receipt says that an equal payment went out, although the ledger lacks it',
+    foundation: OLD_ORDERS,
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND r.outcome = \'MISSING_IDENTITY\'',
+      replace: 'AND false /* UNSAFE: the ledger knows best */',
+    }],
+    probes: [LOST_REISSUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U556',
+    title: 'An equal refund goes out while the first one may have been paid',
+    property: 'An unknown refund is not sent again',
+    foundation: NO_REFUND_REISSUE,
+    edits: [{
+      kind: 'function', fn: ACCEPT_REFUND,
+      find: '  IF vr.refund_perhaps_paid_already(',
+      replace: '  IF false AND vr.refund_perhaps_paid_already( -- UNSAFE: the remainder of the original payment is '
+             + 'enough\n'
+             + '    ',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U557',
+    title: 'A refund of another payment holds this one up',
+    property: 'Only a refund of the same original payment can be the same debt',
+    edits: [{
+      kind: 'function', fn: REFUND_PAID_ALREADY,
+      find: ' AND o.refund_of_collection_id = p_collection)',
+      replace: ' /* UNSAFE: of any original payment */)',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U558',
+    title: 'A refund of another amount holds this one up',
+    property: 'A payment is refunded in parts, and only an equal part looks like the same debt',
+    edits: [{
+      kind: 'function', fn: REFUND_PAID_ALREADY,
+      find: 'AND o.amount = p_amount AND',
+      replace: '/* UNSAFE: of any amount */ AND',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U559',
+    title: 'The answer about a payment forgets the other attempts',
+    property: 'A payment whose debt is open elsewhere may not be paid again',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ANSWER,
+      find: '  v_open := vr.another_attempt_open(p_tenant, p_order);',
+      replace: '  v_open := false; -- UNSAFE: each payment for itself',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U560',
+    title: 'An overtaken payment still says that it waits to be sent',
+    property: 'A payment that will never go out is to be cancelled, and says so',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ANSWER,
+      find: '    WHEN o.state = \'RESERVED\' AND v_open THEN \'CANCEL\'\n',
+      replace: '    -- UNSAFE: the dispatch will tell\n',
+    }],
+    probes: [OVERTAKEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U561',
+    title: 'A debt in doubt says that nothing is left to do',
+    property: 'The debt may be paid, whichever attempt is asked about, and somebody looks into it',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ANSWER,
+      find: '    WHEN v_action = \'NEW_PAYMENT\' AND (v_lost OR EXISTS (',
+      replace: '    WHEN false AND (v_lost OR EXISTS ( -- UNSAFE: nobody is told',
+    }],
+    probes: [OVERTAKEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U562',
+    title: 'The first attempt is not one of the attempts',
+    property: 'All attempts at a debt are found from each of them',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ATTEMPTS,
+      find: 'AND coalesce(x.reissue_of_order_id, x.order_id) = (',
+      replace: 'AND x.reissue_of_order_id = ( -- UNSAFE: only those that say so\n'
+             + '          ',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U563',
+    title: 'The answer about a payment forgets one that a restore lost',
+    property: 'The payment that a receipt proves may be a reissue of any payment of its book',
+    foundation: OLD_ORDERS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ANSWER,
+      find: '  v_lost := vr.payment_lost(p_tenant, o.book_id);',
+      replace: '  v_lost := false; -- UNSAFE: the restored ledger looks complete',
+    }],
+    probes: [LOST_REISSUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U564',
+    title: 'A lost payment holds up every account of the merchant',
+    property: 'A reissue is always of the same book, so the others know all their attempts',
+    edits: [{
+      kind: 'function', fn: PAYMENT_LOST,
+      find: 'AND r.book_id = p_book AND',
+      replace: '/* UNSAFE: of any book */ AND',
+    }],
+    probes: [LOST_REISSUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U565',
+    title: 'A payment that was reconstructed is still lost',
+    property: 'Once the lost payment is back, the ledger knows what it paid again',
+    edits: [{
+      kind: 'function', fn: PAYMENT_LOST,
+      find: '\n'
+          + '                    AND vr.receipt_order_held(r) IS NULL)',
+      replace: ' /* UNSAFE: for ever */)',
+    }],
+    probes: [LOST_REISSUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U566',
+    title: 'The instruction does not say what it pays again',
+    property: 'The receipt of a dispatch proves the first attempt',
+    foundation: OLD_ORDERS,
+    edits: [{
+      kind: 'function', fn: INSTRUCTION_PAYLOAD,
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p_reissue_of)',
+      replace: '\'{}\'::jsonb /* UNSAFE */',
+    }],
+    probes: [LEFT_ALREADY],
+    expect: 'killed',
+  },
+  {
+    id: 'U567',
+    title: 'The checker of a reconstruction does not approve what it pays again',
+    property: 'The second person approves every fact of the payment, the first attempt too',
+    foundation: MISSING_FACTS,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCTION_DIGEST,
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p.order_reissue_of_order_id)',
+      replace: '\'{}\'::jsonb /* UNSAFE */',
+    }],
+    probes: [LOST_REISSUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U568',
+    title: 'A lost reissue waits for a first attempt that nothing can bring back',
+    property: 'A first attempt that was never sent has no receipt, and what followed it comes back all the same',
+    foundation: MISSING_FACTS,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  BEGIN\n'
+          + '    -- The hold ends where it began: the order has left already.',
+      replace: '  -- UNSAFE: only after the first attempt\n'
+             + '  IF p.order_reissue_of_order_id IS NOT NULL\n'
+             + '     AND NOT EXISTS (SELECT 1 FROM vr.payment_order o WHERE o.order_id = '
+             + 'p.order_reissue_of_order_id) THEN\n'
+             + '    RAISE EXCEPTION USING ERRCODE = \'VR412\', MESSAGE = \'reconstruct the first attempt first\';\n'
+             + '  END IF;\n'
+             + '  BEGIN\n'
+             + '    -- The hold ends where it began: the order has left already.',
+    }],
+    probes: [FIRST_LOST],
     expect: 'killed',
   },
 ];

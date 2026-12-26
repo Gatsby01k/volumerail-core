@@ -11,7 +11,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, assertBookIntegrity, bound, dispatch, executed, merchantWorld, payout, person, prefund, provisioner,
-  rejectsWith, row, scalar, sha, sleep, uid, type Accepted, type MerchantWorld,
+  rejectsWith, reviewOf, row, scalar, sha, sleep, uid, type Accepted, type MerchantWorld,
 } from './harness.ts';
 
 interface Approval { instruction_id: string; order_id: string; approved_digest: string; approved_at: string; replayed: boolean }
@@ -46,25 +46,26 @@ describe('payout review', () => {
     // checker, and Alice approved it; from then on its payouts below the high value need none.
     const supplier = await beneficiaryFor(w.api, sha(`supplier-${uid()}`));
     const first = await payout(w, { amount: '5000', beneficiary: supplier });
-    assert.deepEqual(first.review, { high_value: false, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+    assert.deepEqual(first.review, reviewOf('new_beneficiary'));
     await rejectsWith(w.gateway.call('commit_dispatch', [first.instruction_id]), 'VR412', NEEDS_CHECKER);
     assert.equal((await approve(alice.api, first)).replayed, false);
     await dispatch(w, first.instruction_id);
-    const second = await payout(w, { amount: '5000', beneficiary: supplier });
+    // Of another amount: an equal one would wait while the first one may have been paid (0047).
+    const second = await payout(w, { amount: '4000', beneficiary: supplier });
     assert.equal(second.review, null);
     await dispatch(w, second.instruction_id);
 
     // Someone holding Alice's session registers their own account and pays it from her session.
     const theirs = sha(`attacker-account-${uid()}`);
     const theft = await payout(w, { amount: '150000', beneficiary: await beneficiaryFor(alice.api, theirs), kernel: alice.api });
-    assert.deepEqual(theft.review, { high_value: false, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+    assert.deepEqual(theft.review, reviewOf('new_beneficiary'));
 
     // The alert goes out with the order: which payout, how much, and why it waits.
     const alert = await row<{ payload: Record<string, unknown> }>(
       `SELECT payload FROM vr.outbox WHERE tenant_id = $1 AND event_type = 'payout.review_required'
         ORDER BY outbox_id DESC LIMIT 1`, [w.tenant]);
     assert.deepEqual(alert.payload, { order_id: theft.order_id, instruction_id: theft.instruction_id, amount: '150000',
-                                      high_value: false, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+                                      ...reviewOf('new_beneficiary') });
     await rejectsWith(w.gateway.call('commit_dispatch', [theft.instruction_id]), 'VR412', NEEDS_CHECKER);
 
     // Alice's session cannot approve its own payout; nor can another login of the same person, nor the
@@ -97,7 +98,7 @@ describe('payout review', () => {
     const bob = await merchantPerson(w, 'merchant-bob');
     const p = await payout(w, { amount: '100' });
     const q = await payout(w, { amount: '100' });
-    assert.deepEqual(p.review, { high_value: true, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+    assert.deepEqual(p.review, reviewOf('high_value', 'new_beneficiary'));
 
     // A digest that is not this instruction's, made up or another payout's, approves nothing.
     await rejectsWith(approve(bob.api, p, sha(`made-up-${uid()}`)), 'VR409', /does not match the instruction/);
@@ -153,9 +154,9 @@ describe('payout review', () => {
     // They did not make the account known: from the threshold a payout to it needs a checker, and a
     // review that nobody has approved yet changes nothing.
     const p = await payout(w, { amount: '1000', beneficiary: x });
-    assert.deepEqual(p.review, { high_value: false, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+    assert.deepEqual(p.review, reviewOf('new_beneficiary'));
     const p2 = await payout(w, { amount: '1000', beneficiary: x });
-    assert.deepEqual(p2.review, { high_value: false, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+    assert.deepEqual(p2.review, reviewOf('new_beneficiary'));
 
     // A checker approves one. Now the account is known to this tenant, under any version that names it.
     await approve(bob.api, p);
@@ -165,15 +166,15 @@ describe('payout review', () => {
     await dispatch(w, known.instruction_id);
     // A high value still needs a checker; the same digest by another method is another beneficiary.
     const high = await payout(w, { amount: '10000', beneficiary: x });
-    assert.deepEqual(high.review, { high_value: true, new_beneficiary: false, over_velocity: false, over_beneficiary_velocity: false });
+    assert.deepEqual(high.review, reviewOf('high_value'));
     const other = await payout(w, { amount: '1000', beneficiary: await beneficiaryFor(w.api, digest, 'VODAFONE_GH') });
-    assert.deepEqual(other.review, { high_value: false, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+    assert.deepEqual(other.review, reviewOf('new_beneficiary'));
 
     // Another merchant paying the same account: it is new to that merchant.
     const w2 = await merchantWorld({ payoutReview: { from: '10000', newBeneficiaryFrom: '1000' } });
     await prefund(w2, '5000');
     const elsewhere = await payout(w2, { amount: '1000', beneficiary: await beneficiaryFor(w2.api, digest) });
-    assert.deepEqual(elsewhere.review, { high_value: false, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+    assert.deepEqual(elsewhere.review, reviewOf('new_beneficiary'));
     await assertBookIntegrity(w.book);
   });
 
@@ -184,7 +185,7 @@ describe('payout review', () => {
     await prefund(w, '1000');
     const alice = await merchantPerson(w, 'merchant-alice');
     const one = await payout(w, { amount: '1', kernel: alice.api });
-    assert.deepEqual(one.review, { high_value: true, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+    assert.deepEqual(one.review, reviewOf('high_value', 'new_beneficiary'));
 
     // Provisioning names the thresholds when it creates a book: positive amounts, and the one for a new
     // beneficiary no higher than the one for every payout.

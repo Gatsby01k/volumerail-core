@@ -52,6 +52,43 @@ describe('contracts', () => {
     assert.deepEqual(db, c.events);
   });
 
+  test('what payment_status may answer equals contracts/payment-status.json', async () => {
+    const c = readJson<Record<string, Record<string, string>>>('contracts/payment-status.json');
+    const values = (text: string) => [...text.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]!);
+    const states = async (table: string, constraint: string) => values((await admin.query<{ d: string }>(
+      'SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = $1::regclass AND conname = $2',
+      [table, constraint])).rows[0]!.d);
+    const body = (await admin.query<{ d: string }>(
+      `SELECT pg_get_functiondef('vr.payment_view(uuid,uuid,timestamptz)'::regprocedure) AS d`)).rows[0]!.d;
+    /** The results of the CASE, or the one value, that begins after `from`. */
+    const said = (from: string) => {
+      const at = body.indexOf(from);
+      assert.ok(at >= 0, `payment_view no longer says ${from}`);
+      const text = body.slice(at + from.length);
+      return text.startsWith(' CASE')
+        ? [...text.slice(0, text.search(/\bEND\b/)).matchAll(/(?:THEN|ELSE)\s+'([A-Z_]+)'/g)].map((m) => m[1]!)
+        : values(text.slice(0, text.indexOf(',')));
+    };
+    const answers: Record<string, string[]> = {
+      execution_status: [...said(`'execution_status',`), ...await states('vr.payment_order', 'payment_order_state_check')],
+      fee_status: [...said(`'fee_status',`), ...await states('vr.reservation', 'reservation_fee_state_check')],
+      reconciliation_status: said('v_reconciliation :='),
+      settlement_status: said(`'settlement_status',`),
+      finality_status: said(`'finality_status',`),
+      next_action: said('v_action :='),
+      next_action_by: said(`'next_action_by',`),
+    };
+    // The answer about the whole debt changes the step, and says nothing that the contract lacks.
+    const debt = (await admin.query<{ d: string }>(
+      `SELECT pg_get_functiondef('vr.payment_answer(uuid,uuid,timestamptz)'::regprocedure) AS d`)).rows[0]!.d;
+    const steps = [...debt.matchAll(/(?:THEN|ELSE)\s+'([A-Z_]+)'/g)].map((m) => m[1]!);
+    assert.deepEqual(new Set(steps), new Set(['NEW_PAYMENT', 'INVESTIGATE', 'NONE', 'CANCEL', 'MERCHANT', 'VOLUMERAIL']));
+    for (const step of steps) assert.ok(step in c.next_action! || step in c.next_action_by!, step);
+    const documented = Object.entries(c).filter(([name]) => name in answers).map(([name, v]) => [name, Object.keys(v).sort()]);
+    const possible = Object.entries(answers).map(([name, v]) => [name, [...new Set(v)].sort()]);
+    assert.deepEqual(Object.fromEntries(documented), Object.fromEntries(possible));
+  });
+
   test('every kernel error code is documented in contracts/errors.json', () => {
     const documented = Object.keys(readJson<Errors>('contracts/errors.json').codes).sort();
     const used = new Set<string>();

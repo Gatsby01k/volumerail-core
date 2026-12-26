@@ -20,6 +20,7 @@ import { loadMigrations, migrate } from '../../db/migrate.ts';
 import { scramVerifier } from '../../db/scram.ts';
 import { type Command, Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
+import { cutShort } from './shown.ts';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const state = readState();
@@ -39,7 +40,10 @@ server.on('error', () => undefined);
 const kernels = new Map<string, Set<Kernel>>(); // by database
 const admins = new Map<string, pg.Pool>([[state.database, admin]]);
 const scratch = new Set<string>();
+const held = new Set<() => void>(); // the commits that stopsAtCommit holds
 after(async () => {
+  // A test that failed may still hold one: its session would never end, and neither would the run.
+  for (const release of held) release();
   for (const name of scratch) await dropDatabase(name).catch(() => undefined);
   await Promise.allSettled([...kernels.values()].flatMap((set) => [...set]).map((k) => k.close()));
   await Promise.allSettled([...admins.values(), server].map((p) => p.end()));
@@ -140,6 +144,7 @@ export async function stopsAtCommit(purpose: Purpose, tenant: string | null, per
   let release!: () => void;
   const atCommit = new Promise<void>((r) => { reached = r; });
   const gate = new Promise<void>((r) => { release = r; });
+  held.add(release);
   const k = await bound(purpose, tenant, person, { beforeCommit: async () => { reached(); await gate; } }, 10, database);
   return { k, atCommit, release };
 }
@@ -299,6 +304,21 @@ export async function merchantWorld(opts: {
   });
   return { tenant, merchantParty, processorParty, recordingEntity, perimeter, book, asset,
            ...(await worldLogins(tenant, database, opts.options, opts.poolMax)) };
+}
+
+/** Another account of the merchant at the processor, with its own book: what happens there happens in this world. */
+export async function anotherAccount(w: MerchantWorld, o: { asset?: string; prov?: Kernel } = {}): Promise<MerchantWorld> {
+  const prov = o.prov ?? await provisioner();
+  const asset = o.asset ?? w.asset;
+  if (asset !== w.asset) {
+    for (const [party, role] of [[w.merchantParty, 'MERCHANT'], [w.processorParty, 'FUND_HOLDER']]) {
+      await prov.call('prov_grant_party_role', [party, role, asset, asset.slice(5, 7), `agreement-${uid()}`, null, null]);
+    }
+  }
+  const perimeter = await prov.call<string>('prov_create_perimeter',
+    [w.tenant, w.processorParty, `wallet-${uid()}`, asset, 'ENFORCEABLE_CLAIM', `funds-answer-${uid()}`]);
+  const book = await prov.call<string>('prov_create_servicing_book', [w.tenant, w.recordingEntity, perimeter]);
+  return { ...w, asset, perimeter, book };
 }
 
 /** Fresh runtime logins for one tenant. In a restored copy, these stand for the new credentials
@@ -813,9 +833,14 @@ export interface Accepted {
   state: string;
   replayed: boolean;
   reserve_journal_id: string;
-  /** Why the payout needs a checker before dispatch (0016, 0017, 0021), or null if it needs none. */
-  review: { high_value: boolean; new_beneficiary: boolean; over_velocity: boolean; over_beneficiary_velocity: boolean } | null;
+  /** Why the payout needs a checker before dispatch (0016, 0017, 0021, 0047), or null if it needs none. */
+  review: Review | null;
 }
+const REVIEW_REASONS = ['high_value', 'new_beneficiary', 'over_velocity', 'over_beneficiary_velocity', 'possible_reissue'] as const;
+export type Review = Record<typeof REVIEW_REASONS[number], boolean>;
+/** A review for these reasons and no other. */
+export const reviewOf = (...reasons: (keyof Review)[]): Review =>
+  Object.fromEntries(REVIEW_REASONS.map((r) => [r, reasons.includes(r)])) as Review;
 
 export interface PayoutInput {
   amount: string;
@@ -990,7 +1015,7 @@ export async function rejectsWith(p: Promise<unknown>, code: string, message?: R
   } catch {
     shown = String(result);
   }
-  assert.fail(`expected ${code}${message ? ` ${message}` : ''}, but the command succeeded: ${shown.slice(0, 400)}`);
+  assert.fail(`expected ${code}${message ? ` ${message}` : ''}, but the command succeeded: ${cutShort(shown)}`);
 }
 
 export const isKernelError = (e: unknown, code?: string): boolean => e instanceof KernelError && (!code || e.code === code);
@@ -1179,6 +1204,9 @@ export async function behindTheTriggers(sql: string, params: unknown[], db: pg.P
     await client.query('SET LOCAL session_replication_role = replica');
     await client.query(sql, params);
     await client.query('COMMIT');
+  } catch (e) {
+    await client.query('ROLLBACK');
+    throw e;
   } finally {
     client.release();
   }

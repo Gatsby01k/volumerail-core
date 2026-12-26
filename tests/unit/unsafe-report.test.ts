@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { changedVariants, jobs, normalise, pooled } from '../../scripts/unsafe-variants.ts';
+import { cutShort } from '../postgres/shown.ts';
 
 describe('the text of a counterexample', () => {
   test('a time is replaced, whole or cut short anywhere by the end of the message', () => {
@@ -16,6 +17,20 @@ describe('the text of a counterexample', () => {
     }
     // What is no time stays as it is.
     assert.equal(normalise('{"amount":"1200","state":"PAID"}'), '{"amount":"1200","state":"PAID"}');
+  });
+
+  test('a long result is cut at the same place, however many digits PostgreSQL printed of its times', () => {
+    const texts = (at: (fraction: string) => string) => ['', '.1', '.12', '.123', '.1234', '.12345', '.123456'].map((fraction) =>
+      normalise(cutShort(JSON.stringify({ expires_at: at(fraction), last: at(fraction), rest: 'opqrstuvwxyz'.repeat(60) }))));
+    for (const at of [(f: string) => `2026-12-26T18:04:56${f}+00:00`, (f: string) => `2026-12-26 18:04:56${f}-05`]) {
+      const [first, ...others] = texts(at);
+      assert.match(first!, /^\{"expires_at":"<time>","last":"<time>","rest":"[o-z]{100,}$/);
+      for (const other of others) assert.equal(other, first);
+    }
+    // A short result is shown whole, and what is no time stays as it is.
+    const paid = '{"amount":"1200","state":"PAID","at":"2026-12-26T18:04:56.123Z","ref":"10:20:30"}';
+    assert.equal(cutShort(paid), paid);
+    assert.equal(cutShort('0123456789', 4), '0123');
   });
 });
 

@@ -432,6 +432,12 @@ const REFUND_AGAIN = { file: T.paymentStatus, test: 'a refund that was not execu
 const WHO_ASKS = { file: T.paymentStatus, test: 'only a key of the merchant that may read asks' };
 const RESTORED_ANSWER = { file: T.paymentStatus, test: 'after a restore nothing is said before the resume' };
 const ONE_MOMENT = { file: T.paymentStatus, test: 'the answer waits for no recognition' };
+const WITH_FEE = { file: T.paymentStatus, test: 'a debit without a name can hold the fee of its payment too' };
+const FORGOTTEN = { file: T.paymentStatus, test: 'after a restore the books lack what the lost primary heard' };
+const LOST_TIME = { file: T.paymentStatus, test: 'a debit without a name on a statement of the time that a restore lost' };
+const RESTORED_AT = 'vr.payment_restored_at(vr.execution_instruction)';
+const UNKNOWN_EXPOSURE = 'RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as '
+  + 'unknown"';
 
 const VELOCITY_CAPS = 'Threat model, payout API key compromise: "velocity caps and merchant customer validation"';
 const WITHIN_CAPS = 'Approval envelope: "Ordinary small payouts can use policy-approved merchant API authority within caps '
@@ -6764,8 +6770,9 @@ const LISTED: UnsafeVariant[] = [
     edits: [{
       kind: 'function', fn: PAYMENT_CLAIMS,
       find: 'coalesce((SELECT min(c.period_from) FROM vr.statement c\n'
-          + '                                     WHERE c.statement_id = ANY (p_complete) AND c.period_from > '
-          + 'i.terminal_at), \'infinity\')',
+          + '                                     WHERE c.statement_id = ANY (p_complete)\n'
+          + '                                       AND c.period_from > greatest(i.terminal_at, '
+          + 'vr.payment_restored_at(i))), \'infinity\')',
       replace: 'i.terminal_at /* UNSAFE: the next one is another day */',
     }],
     probes: [UNNAMED_LINES],
@@ -6845,6 +6852,126 @@ const LISTED: UnsafeVariant[] = [
       replace: 'OR true /* UNSAFE: the books have it for another one */',
     }],
     probes: [OTHERWISE_HEARD],
+    expect: 'killed',
+  },
+  {
+    id: 'U519',
+    title: 'A dispatch went out when its receipt was presented',
+    property: 'Nobody knows when a dispatch went out that a restore took from its receipt: a debit without a name on any '
+            + 'statement can be its own',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'r.outcome IN (\'RECONSTRUCTED\', \'MISSING_IDENTITY\')',
+      replace: 'false /* UNSAFE: the books have a time */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U520',
+    title: 'Every receipt says that nobody knows when the payment went out',
+    property: 'A dispatch that the backup holds has its time, and older statements show other debits',
+    foundation: OTHER_CLOCKS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'r.outcome IN (\'RECONSTRUCTED\', \'MISSING_IDENTITY\')',
+      replace: 'true /* UNSAFE: whatever the backup holds */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U521',
+    title: 'A debit that holds the fee too is of another payment',
+    property: 'A debit without a name can hold the payment and its fee in one line',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'l.amount BETWEEN i.amount AND i.amount + i.fee_cap',
+      replace: 'l.amount = i.amount /* UNSAFE: the amount alone */',
+    }],
+    probes: [WITH_FEE],
+    expect: 'killed',
+  },
+  {
+    id: 'U522',
+    title: 'Any larger debit without a name can be the payment\'s',
+    property: 'A debit above the amount and the whole fee cap keeps no payment from being paid again',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'l.amount BETWEEN i.amount AND i.amount + i.fee_cap',
+      replace: 'l.amount >= i.amount /* UNSAFE: whatever the cap */',
+    }],
+    probes: [WITH_FEE],
+    expect: 'killed',
+  },
+  {
+    id: 'U523',
+    title: 'A restored ledger knows all that was heard',
+    property: 'What the lost primary heard after the backup is not in the restored books: a payment that was sent waits for a '
+            + 'complete statement after the recovery',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: ' AND NOT v_forgotten',
+      replace: ' /* UNSAFE: the books are all there is */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U524',
+    title: 'A statement that began before the recovery tells what the lost primary heard',
+    property: 'A debit that was reported before the recovery and booked after the statement ended is on the next one',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'v_restored < v_last_from',
+      replace: 'v_restored < v_until /* UNSAFE: it reaches past it */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U525',
+    title: 'After a restore a payment that was never sent waits too',
+    property: 'The inventory of the receipts shows what was sent: a payment without one took no money',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: 'v_forgotten := v_sent AND',
+      replace: 'v_forgotten := /* UNSAFE: sent or not */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U526',
+    title: 'A payment accepted after the recovery waits for its statements',
+    property: 'The restored books heard everything about a payment of their own epoch',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: RESTORED_AT,
+      find: 'r.recovery_epoch > i.authorization_epoch',
+      replace: 'r.recovery_epoch > 0 /* UNSAFE: whatever its epoch */',
+    }],
+    probes: [FORGOTTEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U527',
+    title: 'The statements that had closed a payment before a restore still close it',
+    property: 'A debit without a name on a statement of the lost time can be of any payment that had been sent: the lost '
+            + 'primary may have heard whose it was',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'greatest(i.terminal_at, vr.payment_restored_at(i))',
+      replace: 'i.terminal_at /* UNSAFE: whatever was lost */',
+    }],
+    probes: [LOST_TIME],
     expect: 'killed',
   },
 ];

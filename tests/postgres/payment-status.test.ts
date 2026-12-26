@@ -8,11 +8,11 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, apiKey, approveReconstruction, assertBookIntegrity, behindTheTriggers, bound, collect, compareStatement,
-  copyDatabase, dbTime, debitStatement, dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement,
-  fee, feeStatement, financeFor, merchantWorld, notExecuted, observe, orderFacts, payout, payoutFee, person, prefund,
-  proposeReconstruction, proposeReturn, provisioner, readJson, rejectsWith, reportReturn, resume, scalar, sleep,
-  stopsAtCommit, uid, uuid, waitsForLock, worldIn,
+  admin, adminFor, apiKey, approveReconstruction, approveUnfreeze, assertBookIntegrity, behindTheTriggers, bound, collect,
+  compareStatement, copyDatabase, dbTime, debitStatement, dispatch, dispatchReceipt, dropDatabase, executed, executedPayout,
+  exportStatement, fee, feeStatement, financeFor, merchantWorld, notExecuted, observe, orderFacts, payout, payoutFee, person,
+  prefund, proposeReconstruction, proposeReturn, proposeUnfreeze, provisioner, readJson, rejectsWith, reportReturn, resume,
+  scalar, sleep, stopsAtCommit, uid, uuid, waitsForLock, worldIn,
   type Accepted, type Compared, type Debited, type DispatchReceipt, type Exported, type FinancePair, type MerchantWorld,
   type Proposed, type StatementLine,
 } from './harness.ts';
@@ -79,7 +79,7 @@ const unnamed = (movement_ref: string, amount: string): StatementLine =>
   ({ movement_ref, event_type: 'EXECUTED', direction: 'DEBIT', amount });
 
 /** The movements of the books that no statement shows yet, as the lines of one that is right. */
-const unshown = async (w: MerchantWorld): Promise<StatementLine[]> => (await admin.query<{ l: StatementLine }>(
+const unshown = async (w: MerchantWorld, db = admin): Promise<StatementLine[]> => (await db.query<{ l: StatementLine }>(
   `SELECT jsonb_strip_nulls(jsonb_build_object('movement_ref', r.movement_ref, 'event_type', r.event_type, 'direction', r.direction,
                                                'amount', r.amount::text, 'related_ref', r.related_ref)) AS l
      FROM vr.recorded_movement r
@@ -87,12 +87,12 @@ const unshown = async (w: MerchantWorld): Promise<StatementLine[]> => (await adm
                                                WHERE s.perimeter_id = r.perimeter_id AND x.movement_ref = r.movement_ref)
     ORDER BY r.received_at`, [w.perimeter])).rows.map((r) => r.l);
 /** The processor's statement of the time since the last one until now, compared with the books. */
-async function period(w: MerchantWorld, change: (lines: StatementLine[]) => StatementLine[] = (l) => l):
+async function period(w: MerchantWorld, change: (lines: StatementLine[]) => StatementLine[] = (l) => l, db = admin):
   Promise<Exported & Compared> {
-  const last = (await admin.query<{ from: string; opening: string }>(
+  const last = (await db.query<{ from: string; opening: string }>(
     `SELECT to_char(period_to AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "from", closing_balance::text AS opening
        FROM vr.statement WHERE perimeter_id = $1 ORDER BY period_from DESC, version DESC LIMIT 1`, [w.perimeter])).rows[0];
-  const s = await exportStatement(w, change(await unshown(w)), last ?? {});
+  const s = await exportStatement(w, change(await unshown(w, db)), { ...last, db });
   return { ...s, ...await compareStatement(w, s) };
 }
 
@@ -350,6 +350,19 @@ describe('what a merchant may know about a payment', { concurrency: 9 }, () => {
     await exportStatement(w, [unnamed(`exec-${uid()}`, '200')], { from: long, to: short, opening: before.closing });
     assert.deepEqual(await every(), ['NOT_EXECUTED, PENDING: NEW_PAYMENT', 'NOT_EXECUTED, PENDING: INVESTIGATE']);
   });
+
+  test('a debit without a name can hold the fee of its payment too: it counts from the amount to the amount with the whole cap',
+    async () => {
+      const w = await merchantWorld();
+      await prefund(w, '5000');
+      const failed = [await sent(w, '100', '10'), await sent(w, '200', '10'), await sent(w, '300', '10'), await sent(w, '400', '10')];
+      for (const p of failed) await notExecuted(w, p.provider_execution_id);
+      const every = () => Promise.all(failed.map((p) => says(w, p)));
+      const [OPEN, HELD] = ['NOT_EXECUTED, PENDING: NEW_PAYMENT', 'NOT_EXECUTED, PENDING: INVESTIGATE'];
+      assert.deepEqual(await every(), [OPEN, OPEN, OPEN, OPEN]);
+      await period(w, (lines) => [...lines, ...['99', '201', '310', '411'].map((amount) => unnamed(`exec-${uid()}`, amount))]);
+      assert.deepEqual(await every(), [OPEN, HELD, HELD, OPEN]);
+    });
 
   test('a debit that the books hold for nobody is the payment\'s once verified evidence says so; a word that nobody verified only '
      + 'takes the permission until the next statements', async () => {
@@ -798,6 +811,99 @@ describe('what a merchant may know after a restore, and while something happens'
     }
     assert.deepEqual([await says(w, lost), await says(w, doubted)],
       ['UNKNOWN, PENDING: AWAIT_RESULT', 'UNKNOWN, CONFLICT: INVESTIGATE']);
+  });
+
+  test('after a restore the books lack what the lost primary heard, and the time of a dispatch: nothing that was sent is paid again '
+     + 'before a whole statement after the recovery, nor while one of any day shows a debit that can be its own', async () => {
+    const primary = await copyDatabase('vr_primary');
+    const before = await merchantWorld({ database: primary });
+    await prefund(before, '10000');
+    const [quiet, late, known] = [await sent(before, '100'), await sent(before, '200'), await sent(before, '300')];
+    const [rebuilt, idle] = [await payout(before, { amount: '400' }), await payout(before, { amount: '500' })];
+    const [OPEN, WAITS, MATCHED] = ['NOT_EXECUTED, PENDING: NEW_PAYMENT', 'NOT_EXECUTED, PENDING: INVESTIGATE',
+                                    'NOT_EXECUTED, MATCHED: NEW_PAYMENT'];
+    const CONFLICT = 'NOT_EXECUTED, CONFLICT: INVESTIGATE';
+    for (const p of [quiet, late]) await notExecuted(before, p.provider_execution_id);
+    assert.deepEqual([await says(before, quiet), await says(before, late)], [OPEN, OPEN]);
+    const database = await copyDatabase('vr_backup', primary);
+    // After the backup the primary sends one payment that the backup holds, accepts and sends another one, and hears that one was
+    // debited after the proof.
+    await dispatch(before, rebuilt.instruction_id);
+    const lost = await sent(before, '600');
+    await executed(before, late.provider_execution_id, '200');
+    assert.equal(await says(before, late), CONFLICT);
+    const facts = await orderFacts(adminFor(primary), lost.order_id);
+    const receipts: DispatchReceipt[] = [];
+    for (const p of [known, rebuilt, lost]) receipts.push(await dispatchReceipt(adminFor(primary), p.instruction_id));
+    await dropDatabase(primary);
+
+    const db = adminFor(database);
+    const w = await worldIn(before, database);
+    const f = await financeFor(w.tenant, database);
+    const prov = await provisioner(database);
+    const recovery = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['restore drill']);
+    const presented: { outcome: string; receipt_id: string }[] = [];
+    for (const r of receipts) presented.push(await w.recon.call('reconstruct_dispatch', r));
+    assert.deepEqual(presented.map((r) => r.outcome), ['ALREADY_RECORDED', 'RECONSTRUCTED', 'MISSING_IDENTITY']);
+    await prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, receipts.length]);
+    await resume(w, f);
+    await approveReconstruction(f.checkerB, await proposeReconstruction(f.makerA, presented[2]!.receipt_id, facts));
+    await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
+
+    // What was never sent, and what is accepted after the recovery, does not wait. The proof of the others is not enough.
+    await cancel(w, idle);
+    assert.equal(await says(w, idle), 'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT');
+    const fresh = await sent(w, '700');
+    for (const p of [known, rebuilt, lost, fresh]) await notExecuted(w, p.provider_execution_id);
+    const every = () => Promise.all([quiet, late, known, rebuilt, lost, fresh].map((p) => says(w, p)));
+    assert.deepEqual(await every(), [WAITS, WAITS, WAITS, WAITS, WAITS, OPEN]);
+
+    // One statement ended two hours before these books heard of any dispatch. It shows three debits that name nobody.
+    const long = new Date(Date.parse(await dbTime(db)) - 2 * 3600 * 1000).toISOString();
+    const first = await exportStatement(w, [...await unshown(w, db),
+      ...['300', '400', '600'].map((amount) => unnamed(`exec-${uid()}`, amount))], { to: long, db });
+    assert.equal((await compareStatement(w, first)).breaks, 3);
+    assert.deepEqual(await every(), [WAITS, WAITS, WAITS, WAITS, WAITS, OPEN]);
+    // The next one reaches past the recovery, and it shows the debit that the lost primary had heard of.
+    const heard: StatementLine = { ...unnamed(`exec-${uid()}`, '200'), related_ref: late.provider_execution_id };
+    await period(w, (lines) => [...lines, heard], db);
+    assert.deepEqual(await every(), [WAITS, CONFLICT, WAITS, WAITS, WAITS, OPEN]);
+    // The one after it began after the recovery. The backup knew when the third was sent, and nobody knows it of the next two.
+    await period(w, undefined, db);
+    assert.deepEqual(await every(), [MATCHED, CONFLICT, MATCHED, WAITS, WAITS, MATCHED]);
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('a debit without a name on a statement of the time that a restore lost can be of any payment sent before it, also of one that '
+     + 'the statements had closed', async () => {
+    const primary = await copyDatabase('vr_primary');
+    const before = await merchantWorld({ database: primary });
+    await prefund(before, '5000');
+    const [closed, other, taker] = [await sent(before, '100'), await sent(before, '200'), await sent(before, '100')];
+    for (const p of [closed, other]) await notExecuted(before, p.provider_execution_id);
+    for (let n = 0; n < 2; n++) await period(before, undefined, adminFor(primary));
+    const MATCHED = 'NOT_EXECUTED, MATCHED: NEW_PAYMENT';
+    assert.deepEqual([await says(before, closed), await says(before, other)], [MATCHED, MATCHED]);
+    const database = await copyDatabase('vr_backup', primary);
+    await dropDatabase(primary);
+
+    const db = adminFor(database);
+    const w = await worldIn(before, database);
+    const prov = await provisioner(database);
+    const recovery = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['restore drill']);
+    await prov.call('prov_complete_recovery_inventory', [recovery.recovery_id, 0]);
+    await resume(w, await financeFor(w.tenant, database));
+    const both = () => Promise.all([closed, other].map((p) => says(w, p)));
+    assert.deepEqual(await both(), ['NOT_EXECUTED, MATCHED: INVESTIGATE', 'NOT_EXECUTED, MATCHED: INVESTIGATE']);
+
+    // The lost primary may have heard whose debit this was. These books learn it only from evidence.
+    const strange = `exec-${uid()}`;
+    await period(w, (lines) => [...lines, unnamed(strange, '100')], db);
+    await period(w, undefined, db);
+    assert.deepEqual(await both(), ['NOT_EXECUTED, PENDING: INVESTIGATE', MATCHED]);
+    await executed(w, taker.provider_execution_id, '100', { movementRef: strange });
+    assert.deepEqual(await both(), [MATCHED, MATCHED]);
+    await assertBookIntegrity(w.book, db);
   });
 
   test('the answer waits for no recognition, and it is of one moment: a result that comes while it is read is in all of it or in '

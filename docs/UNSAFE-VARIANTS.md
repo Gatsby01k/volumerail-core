@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 472 killed, 46 held, 518 in total.**
+**Result: every variant behaved as expected — 481 killed, 46 held, 527 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -533,6 +533,15 @@ These variants show that these particular defects are detected. They do not show
 | U516 | The clock of the processor is the clock of the kernel | A debit right after midnight can be on the statement of the day before: that one is read too | KILLED | **KILLED** |
 | U517 | Another amount of a debit that the books have is no news | Evidence that says more of a payment's own debit than the books ever had takes the permission until the statements show it | KILLED | **KILLED** |
 | U518 | The books are right about whose debit it was | A debit that verified evidence gives to one payment and the books to another one is a conflict until a statement names the payment | KILLED | **KILLED** |
+| U519 | A dispatch went out when its receipt was presented | Nobody knows when a dispatch went out that a restore took from its receipt: a debit without a name on any statement can be its own | KILLED | **KILLED** |
+| U520 | Every receipt says that nobody knows when the payment went out | A dispatch that the backup holds has its time, and older statements show other debits | KILLED | **KILLED** |
+| U521 | A debit that holds the fee too is of another payment | A debit without a name can hold the payment and its fee in one line | KILLED | **KILLED** |
+| U522 | Any larger debit without a name can be the payment's | A debit above the amount and the whole fee cap keeps no payment from being paid again | KILLED | **KILLED** |
+| U523 | A restored ledger knows all that was heard | What the lost primary heard after the backup is not in the restored books: a payment that was sent waits for a complete statement after the recovery | KILLED | **KILLED** |
+| U524 | A statement that began before the recovery tells what the lost primary heard | A debit that was reported before the recovery and booked after the statement ended is on the next one | KILLED | **KILLED** |
+| U525 | After a restore a payment that was never sent waits too | The inventory of the receipts shows what was sent: a payment without one took no money | KILLED | **KILLED** |
+| U526 | A payment accepted after the recovery waits for its statements | The restored books heard everything about a payment of their own epoch | KILLED | **KILLED** |
+| U527 | The statements that had closed a payment before a restore still close it | A debit without a name on a statement of the lost time can be of any payment that had been sent: the lost primary may have heard whose it was | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -7618,7 +7627,7 @@ Edits:
 Probe `tests/postgres/late-statements.test.ts` › two people let a book go on without a statement for longer: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /outgoing payments wait for a complete statement of the processor's account: the last one ends 20/, but the command succeeded: {"raised":["payout_velocity_seconds","statement_stop_seconds"],"expires_at":"<time>","proposal_id":"<uuid>","limits_after":{"payout_review_from":"<hex>","payout_velocity_count":1000000000,"payout_velocity_amount":"<hex>","statement_stop_seconds":604800,"payout_velocity_seconds":60
+AssertionError [ERR_ASSERTION]: expected VR423 /outgoing payments wait for a complete statement of the processor's account: the last one ends 20/, but the command succeeded: {"raised":["payout_velocity_seconds","statement_stop_seconds"],"expires_at":"<time>","proposal_id":"<uuid>","limits_after":{"payout_review_from":"<hex>","payout_velocity_count":1000000000,"payout_velocity_amount":"<hex>","statement_stop_seconds":604800,"payout_velocity_seconds"
 ```
 
 ## U414 — A raise proposed in time is approved past the stop
@@ -10000,5 +10009,222 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
     'NOT_EXECUTED, PENDING: INVESTIGATE',
 +   'NOT_EXECUTED, PENDING: INVESTIGATE',
     'EXECUTED, PENDING: INVESTIGATE'
+  ]
+```
+
+## U519 — A dispatch went out when its receipt was presented
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: false /* UNSAFE: the books have a time */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore the books lack what the lost primary heard: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
+    'NOT_EXECUTED, CONFLICT: INVESTIGATE',
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
++   'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
++   'NOT_EXECUTED, MATCHED: NEW_PAYMENT'
+  ]
+```
+
+## U520 — Every receipt says that nobody knows when the payment went out
+
+Mirrors the foundation's control: Data model: "client wall clocks never order financial truth".
+
+Edits:
+
+- `vr.payment_claims: true /* UNSAFE: whatever the backup holds */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore the books lack what the lost primary heard: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
+    'NOT_EXECUTED, CONFLICT: INVESTIGATE',
+-   'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
++   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT'
+  ]
+```
+
+## U521 — A debit that holds the fee too is of another payment
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: l.amount = i.amount /* UNSAFE: the amount alone */`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit without a name can hold the fee of its payment too: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: NEW_PAYMENT',
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT'
+  ]
+```
+
+## U522 — Any larger debit without a name can be the payment's
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.payment_claims: l.amount >= i.amount /* UNSAFE: whatever the cap */`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit without a name can hold the fee of its payment too: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
++   'NOT_EXECUTED, PENDING: INVESTIGATE',
++   'NOT_EXECUTED, PENDING: INVESTIGATE'
+-   'NOT_EXECUTED, PENDING: NEW_PAYMENT'
+  ]
+```
+
+## U523 — A restored ledger knows all that was heard
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.payment_view: /* UNSAFE: the books are all there is */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore the books lack what the lost primary heard: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: NEW_PAYMENT',
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+```
+
+## U524 — A statement that began before the recovery tells what the lost primary heard
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.payment_view: v_restored < v_until /* UNSAFE: it reaches past it */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore the books lack what the lost primary heard: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, CONFLICT: INVESTIGATE',
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: NEW_PAYMENT'
+  ]
+```
+
+## U525 — After a restore a payment that was never sent waits too
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_view: v_forgotten := /* UNSAFE: sent or not */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore the books lack what the lost primary heard: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'CANCELLED, NOT_APPLICABLE: INVESTIGATE'
+- 'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT'
+                              ^
+```
+
+## U526 — A payment accepted after the recovery waits for its statements
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_restored_at: r.recovery_epoch > 0 /* UNSAFE: whatever its epoch */`
+
+Probe `tests/postgres/payment-status.test.ts` › after a restore the books lack what the lost primary heard: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, PENDING: INVESTIGATE',
++   'NOT_EXECUTED, PENDING: INVESTIGATE'
+-   'NOT_EXECUTED, PENDING: NEW_PAYMENT'
+  ]
+```
+
+## U527 — The statements that had closed a payment before a restore still close it
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.payment_claims: i.terminal_at /* UNSAFE: whatever was lost */`
+
+Probe `tests/postgres/payment-status.test.ts` › a debit without a name on a statement of the time that a restore lost: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
++   'NOT_EXECUTED, MATCHED: NEW_PAYMENT'
   ]
 ```

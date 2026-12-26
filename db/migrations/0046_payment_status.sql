@@ -36,10 +36,10 @@
 --     the payment's movements counts as heard too. A debit that verified evidence gives to this payment, while the books have
 --     it for another one, is answered by a statement that names the other one.
 --   * An export need not say which payment a line is about (0043). Such a line is about the payment that evidence gives its
---     debit to. Without evidence a debit of the payment's amount that the books lack can be the payment's own, so a payment
---     that has no money out by the books is not paid again before somebody explains it. Only the statements from its dispatch
---     to the first complete one that begins after its result can show such a debit, and one that ended less than an hour before
---     the dispatch: the processor's clock is not the kernel's.
+--     debit to. Without evidence a debit of the payment's amount, alone or with a fee within its cap, that the books lack can
+--     be the payment's own, so a payment that has no money out by the books is not paid again before somebody explains it. Only
+--     the statements from its dispatch to the first complete one that begins after its result can show such a debit, and one
+--     that ended less than an hour before the dispatch: the processor's clock is not the kernel's.
 --   * next_action and next_action_by say what follows and who does it; exception_refs are the incidents to ask about. A
 --     conflict that this answer sees before the next comparison of a statement records it has none yet.
 --   * settlement_status is NOT_APPLICABLE: a payout or a refund leaves the merchant's own position. finality_status is
@@ -47,6 +47,11 @@
 --   * After a restore there is no answer before the tenant has resumed (VR423): the lost primary may have sent the payment or
 --     recorded its result. A payment that the backup lacks and whose receipt shows that it was sent is not unknown (VR403),
 --     it waits for its reconstruction (VR423).
+--   * What the lost primary heard after the backup is not in the restored books: "If receipt completeness or provider history
+--     is unavailable, remain paused and treat exposure as unknown". So a payment that was sent under an earlier epoch is not
+--     paid again before a complete statement that begins after the recovery was declared, and up to that one every statement
+--     can show its debit without a name. A dispatch that the books have only from its receipt has no time but the one when the
+--     receipt was presented: there the statements before it are read too.
 --   * The answer names no execution identity, no movement and no person: "Detailed provider internals are an authenticated
 --     diagnostic view".
 --
@@ -138,15 +143,23 @@ AS $$
                          WHERE k.perimeter_id = p_perimeter AND k.movement_ref = p_ref))
 $$;
 
+-- When the books were last restored under the payment: what the lost primary had heard of it by then is not in them.
+CREATE FUNCTION vr.payment_restored_at(i vr.execution_instruction) RETURNS timestamptz
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT max(r.declared_at) FROM vr.recovery r WHERE r.recovery_epoch > i.authorization_epoch
+$$;
+
 -- What else says that the payment took money from this account, beside its movements p_refs:
 --   * evidence that names it, verified or not, unless a complete statement of the account begins after it: of a debit that the
 --     books do not have for it, or of one of its movements as the books never had it;
 --   * a line of any statement in force that names the payment or one of its debits, or that shows a debit which evidence gives
 --     to the payment, unless the books have that debit for another payment and either the line names that one or the evidence
 --     is not verified;
---   * if p_unpaid, because the payment has its result and by the books none of its money is out: a debit of its amount that
---     names nobody and that the books lack, on a statement from its dispatch, less an hour between the two clocks, to the
---     first complete one that begins after its result.
+--   * if p_unpaid, because the payment has its result and by the books none of its money is out: a debit of its amount, or of
+--     more within its fee cap, that names nobody and that the books lack, on a statement from its dispatch, less an hour
+--     between the two clocks, to the first complete one that begins after its result and after the last restore. Nobody knows
+--     when a dispatch went out that a restore took from its receipt, so there every earlier statement is read too.
 -- shown is true if a complete statement says it of this payment.
 CREATE FUNCTION vr.payment_claims(i vr.execution_instruction, p_account uuid, p_refs text[], p_unpaid boolean,
                                   p_complete uuid[], p_last_from timestamptz)
@@ -178,10 +191,16 @@ AS $$
   UNION ALL
   SELECT l.movement_ref, false
     FROM vr.statement_in_force s JOIN vr.statement_line l ON l.statement_id = s.statement_id
-   WHERE p_unpaid AND s.perimeter_id = p_account AND s.period_to > i.dispatch_committed_at - interval '1 hour'
+   WHERE p_unpaid AND s.perimeter_id = p_account
+     AND (s.period_to > i.dispatch_committed_at - interval '1 hour'
+          OR EXISTS (SELECT 1 FROM vr.recovery_receipt r
+                      WHERE r.tenant_id = i.tenant_id AND r.instruction_id = i.instruction_id
+                        AND r.outcome IN ('RECONSTRUCTED', 'MISSING_IDENTITY')))
      AND s.period_from <= coalesce((SELECT min(c.period_from) FROM vr.statement c
-                                     WHERE c.statement_id = ANY (p_complete) AND c.period_from > i.terminal_at), 'infinity')
-     AND l.event_type = 'EXECUTED' AND l.direction = 'DEBIT' AND l.amount = i.amount AND l.related_ref IS NULL
+                                     WHERE c.statement_id = ANY (p_complete)
+                                       AND c.period_from > greatest(i.terminal_at, vr.payment_restored_at(i))), 'infinity')
+     AND l.event_type = 'EXECUTED' AND l.direction = 'DEBIT' AND l.related_ref IS NULL
+     AND l.amount BETWEEN i.amount AND i.amount + i.fee_cap
      AND NOT EXISTS (SELECT 1 FROM vr.external_movement m WHERE m.perimeter_id = p_account AND m.movement_ref = l.movement_ref)
 $$;
 
@@ -257,11 +276,11 @@ LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   t vr.tenant; o vr.payment_order; i vr.execution_instruction; r vr.reservation; a record;
-  v_until timestamptz; v_last_from timestamptz; v_heard timestamptz; v_incidents uuid[] := '{}';
+  v_until timestamptz; v_last_from timestamptz; v_heard timestamptz; v_restored timestamptz; v_incidents uuid[] := '{}';
   v_debited numeric; v_returned numeric; v_disputed numeric; v_fee_disputed numeric;
   v_shown boolean := true; v_moved boolean := false; v_open boolean := false; v_contradicted boolean := false;
   v_claimed boolean := false; v_unrecorded boolean := false; v_excepted boolean; v_receipt boolean;
-  v_sent boolean; v_in_flight boolean; v_review boolean; v_expired boolean; v_again boolean;
+  v_sent boolean; v_in_flight boolean; v_review boolean; v_expired boolean; v_forgotten boolean; v_again boolean;
   v_reconciliation text; v_action text;
 BEGIN
   SELECT * INTO STRICT t FROM vr.tenant WHERE tenant_id = p_tenant;
@@ -305,6 +324,9 @@ BEGIN
   SELECT max(e.received_at) INTO v_heard FROM vr.observation e
    WHERE e.tenant_id = p_tenant AND e.provider_execution_id = i.provider_execution_id AND e.authenticity = 'VERIFIED';
   v_receipt := vr.payment_receipt_contradicts(i);
+  -- What the lost primary heard of a payment that had been sent is not in the books that a restore brought back.
+  v_restored := vr.payment_restored_at(i);
+  v_forgotten := v_sent AND v_restored IS NOT NULL AND NOT coalesce(v_restored < v_last_from, false);
 
   v_reconciliation := CASE
     WHEN v_open OR v_fee_disputed > 0 OR v_contradicted OR v_unrecorded OR v_receipt
@@ -320,7 +342,8 @@ BEGIN
     AND CASE WHEN o.state IN ('CANCELLED', 'NOT_EXECUTED')
              THEN NOT EXISTS (SELECT 1 FROM vr.collection x
                                WHERE x.collection_id = o.refund_of_collection_id AND x.contradiction_flag)
-             ELSE o.state = 'EXECUTED' AND o.direction = 'PAYOUT' AND o.returned_amount = o.amount END;
+             ELSE o.state = 'EXECUTED' AND o.direction = 'PAYOUT' AND o.returned_amount = o.amount END
+    AND NOT v_forgotten;
 
   v_review := o.state = 'RESERVED' AND EXISTS (SELECT 1 FROM vr.payout_review x WHERE x.instruction_id = i.instruction_id
                                                   AND x.approved_at IS NULL AND x.rejected_at IS NULL);
@@ -385,6 +408,7 @@ REVOKE EXECUTE ON FUNCTION
   vr.payment_accounts(vr.execution_instruction),
   vr.payment_movements(vr.execution_instruction, uuid, uuid[], timestamptz),
   vr.movement_recorded_as(uuid, text, text, numeric),
+  vr.payment_restored_at(vr.execution_instruction),
   vr.payment_claims(vr.execution_instruction, uuid, text[], boolean, uuid[], timestamptz),
   vr.payment_account(vr.execution_instruction, uuid),
   vr.payment_receipt_contradicts(vr.execution_instruction),

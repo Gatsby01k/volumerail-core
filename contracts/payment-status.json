@@ -1,5 +1,5 @@
 {
-  "$comment": "What vr_api.payment_status (migration 0046) answers about a payout or a refund, each on its own: a payment is not reduced to one status. Amounts are strings of minor units and times are UTC; a time or an amount that is not known is null, never zero. observed and fee are what happened on the payment's own account. may_pay_again is the only permission to pay the same thing again; no other field gives one, and NOT_EXECUTED alone does not. exception_refs are the incidents to ask VolumeRail about, the newest first; a conflict that the next comparison of a statement records has none yet, and a debit that evidence gives to two payments has none. Source: Master Foundation v1.2.0, system architecture §6 and §9.",
+  "$comment": "What vr_api.payment_status (migration 0046) answers about a payout or a refund, each on its own: a payment is not reduced to one status. Amounts are strings of minor units and times are UTC; a time or an amount that is not known is null, never zero. requested.accepted_at and dispatch_committed_at are the times of these books: after a restore, of the receipt that brought the payment back. observed and fee are what happened on the payment's own account. may_pay_again is the only permission to pay the same thing again; no other field gives one, and NOT_EXECUTED alone does not. exception_refs are the incidents to ask VolumeRail about, the newest first; a conflict that the next comparison of a statement records has none yet, and a debit that evidence gives to two payments has none. Source: Master Foundation v1.2.0, system architecture §6 and §9.",
   "version": "p0-2026-12-26.2",
   "execution_status": {
     "REVIEW": "a checker of the merchant decides first; nothing was sent",
@@ -36,7 +36,7 @@
     "AWAIT_RESULT": "it may have been paid: do not pay again, and wait for the provider's evidence",
     "AWAIT_RETURN": "the provider says that the money came back; the statement and two people decide",
     "CANCEL": "it can no longer be sent and still holds its money: cancel it",
-    "INVESTIGATE": "do not pay again: something about it is open, and a person has to look at it",
+    "INVESTIGATE": "do not pay again: something about it is open, or the books were restored from a backup and the statements have not gone on past that; a person has to look at it",
     "NEW_PAYMENT": "the money did not leave, or all of it came back: may_pay_again is true"
   },
   "next_action_by": {

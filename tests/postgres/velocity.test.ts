@@ -10,7 +10,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, assertBookIntegrity, beneficiary, bound, dispatch, executed, merchantWorld, notExecuted, payout, person,
-  prefund, provisioner, rejectsWith, row, scalar, sleep, uid, waitsForLock, type Accepted, type MerchantWorld,
+  prefund, provisioner, rejectsWith, reviewOf, row, scalar, sleep, uid, waitsForLock, type Accepted, type MerchantWorld,
 } from './harness.ts';
 
 interface Headroom {
@@ -21,7 +21,7 @@ interface Headroom {
 
 /** Review thresholds above every payout here: only the caps decide. */
 const SMALL_UNCHECKED = { from: '1000000', newBeneficiaryFrom: '1000000' };
-const OVER = { high_value: false, new_beneficiary: false, over_velocity: true, over_beneficiary_velocity: false };
+const OVER = reviewOf('over_velocity');
 const NEEDS_CHECKER = /needs a checker's approval of its instruction digest/;
 
 const headroom = (w: MerchantWorld, k: Kernel = w.api) => k.call<Headroom>('payout_headroom', [w.book]);
@@ -157,7 +157,7 @@ describe('payout velocity caps', () => {
     assert.deepEqual(p5.review, OVER);
     // The merchant's login reads why it waits.
     assert.deepEqual((await w.api.pool.query(
-      `SELECT high_value, new_beneficiary, over_velocity, over_beneficiary_velocity FROM vr.payout_review
+      `SELECT high_value, new_beneficiary, over_velocity, over_beneficiary_velocity, possible_reissue FROM vr.payout_review
         WHERE instruction_id = $1`,
       [p5.instruction_id])).rows, [OVER]);
     // A checker approves it and it goes out; a payout a person approved takes nothing from the caps.
@@ -167,7 +167,7 @@ describe('payout velocity caps', () => {
     // A high-value payout needs a checker anyway, even to a beneficiary a checker has approved; its
     // review also says it would pass the caps.
     const p6 = await payout(w, { amount: '1000000', beneficiary: supplier });
-    assert.deepEqual(p6.review, { high_value: true, new_beneficiary: false, over_velocity: true, over_beneficiary_velocity: false });
+    assert.deepEqual(p6.review, reviewOf('high_value', 'over_velocity'));
 
     // Up to the cap exactly needs no checker; one minor unit more does.
     const p7 = await payout(w, { amount: '3000' });

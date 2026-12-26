@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0046).
+// rows written before them (0030 to 0047).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -11,18 +11,25 @@ import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume, approveUnfreeze,
-  assertBookIntegrity, batchFacts, bound, collect, collectedAmount, collectionFee, collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement, dispatch,
-  dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, financeFor, IDENTITY_COLUMNS_SQL, invoiceState, limitsOf, limitsWorld,
-  merchantWorld, nonZero, notExecuted, notificationChannel, orderFacts, orderState, orderStates, payout, payoutFee, PAYOUT_LIMITS, platformWorld,
-  prefund, proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
-  proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, reportReturn,
-  returnedAmount, row, scalar, SERVICE_SCOPES, settlementReceipt, sleep, state, uid, uuid, worldIn, type ExportInput, type Proposed, type StatementLine,
+  admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
+  approveUnfreeze, assertBookIntegrity, batchFacts, beneficiary, bound, collect, collectedAmount, collectionFee,
+  collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement,
+  dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, financeFor,
+  IDENTITY_COLUMNS_SQL, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted, notificationChannel,
+  orderFacts, orderState, orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch,
+  proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
+  proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReversal,
+  proposeUnfreeze, provisioner, rejectsWith, reportReturn, returnedAmount, reviewOf, row, scalar, SERVICE_SCOPES,
+  settlementReceipt, sleep, state, uid, uuid, worldIn, type Accepted, type ExportInput, type Proposed, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
 const ledger = async () => (await admin.query<{ version: string; name: string; checksum: string }>(
   'SELECT version, name, checksum FROM vr_meta.schema_migrations ORDER BY version')).rows;
+
+/** The payments without the column that 0047 adds: an upgrade past it leaves them as they were. */
+const ordersBefore0047 = async (db = admin) => (await db.query<{ o: Record<string, unknown> }>(
+  `SELECT to_jsonb(o) - 'reissue_of_order_id' AS o FROM vr.payment_order o ORDER BY created_at`)).rows.map((r) => r.o);
 
 function copyMigrations(edit?: (dir: string) => void): string {
   const dir = mkdtempSync(join(tmpdir(), 'vr-migrations-'));
@@ -484,7 +491,7 @@ describe('migrations', () => {
       await executed(w, d.provider_execution_id, amount, { movementRef: d.debit });
     }
     const facts = async () => ({
-      orders: (await db.query('SELECT * FROM vr.payment_order ORDER BY created_at')).rows,
+      orders: await ordersBefore0047(db),
       instructions: (await db.query('SELECT * FROM vr.execution_instruction ORDER BY instruction_id')).rows,
       reservations: (await db.query('SELECT * FROM vr.reservation ORDER BY created_at')).rows,
       movements: (await db.query('SELECT * FROM vr.external_movement ORDER BY recorded_at')).rows,
@@ -598,7 +605,7 @@ describe('migrations', () => {
     await w.api.call('cancel_order', [(await payout(w, { amount: '20' })).order_id]);
     await payout(w, { amount: '10', holdSeconds: 1 });
     const facts = async () => ({
-      orders: (await db.query('SELECT * FROM vr.payment_order ORDER BY created_at')).rows,
+      orders: await ordersBefore0047(db),
       instructions: (await db.query('SELECT * FROM vr.execution_instruction ORDER BY instruction_id')).rows,
       batches: (await db.query('SELECT * FROM vr.settlement_batch')).rows,
       deliveries: (await db.query('SELECT * FROM vr.notification_delivery ORDER BY created_at')).rows,
@@ -639,7 +646,7 @@ describe('migrations', () => {
     for (const p of [failed, contradicted]) await notExecuted(w, p.provider_execution_id);
     await executed(w, contradicted.provider_execution_id, '60');
     const facts = async () => ({
-      orders: (await db.query('SELECT * FROM vr.payment_order ORDER BY created_at')).rows,
+      orders: await ordersBefore0047(db),
       instructions: (await db.query('SELECT * FROM vr.execution_instruction ORDER BY instruction_id')).rows,
       incidents: (await db.query('SELECT * FROM vr.financial_incident')).rows,
       events: await scalar<number>('SELECT count(*)::int FROM vr.outbox', [], db),
@@ -658,6 +665,75 @@ describe('migrations', () => {
       ['PROCESSING', 'PENDING', 'AWAIT_RESULT'], ['EXECUTED', 'PENDING', 'NONE'],
       ['NOT_EXECUTED', 'PENDING', 'NEW_PAYMENT'], ['NOT_EXECUTED', 'CONFLICT', 'INVESTIGATE']]);
     assert.deepEqual(await facts(), before);
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0047 applies over payments in every state: each stays as it was, its request is answered again, the prepared one goes out, '
+     + 'and one that failed is paid again by its name', async () => {
+    const database = await databaseAt('vr_upgrade', '0046');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database, payoutReview: { from: '600', newBeneficiaryFrom: '600' } });
+    await prefund(w, '5000');
+    const ben = await beneficiary(w);
+    const requests: unknown[][] = [];
+    const accept = async (amount: string) => {
+      requests.push([`idem-${uid()}`, `ref-${uid()}`, w.book, amount, '0', ben, 900]);
+      return w.api.call<Accepted>('accept_payout', requests.at(-1)!);
+    };
+    const [held, waiting, failed, paid, cancelled, reviewed] = [
+      await accept('10'), await accept('20'), await accept('30'), await accept('40'), await accept('50'), await accept('600')];
+    for (const p of [waiting, failed, paid]) await dispatch(w, p.instruction_id);
+    await notExecuted(w, failed.provider_execution_id);
+    await executed(w, paid.provider_execution_id, '40');
+    await w.api.call('cancel_order', [cancelled.order_id]);
+    const facts = async () => ({
+      orders: await ordersBefore0047(db),
+      instructions: (await db.query('SELECT * FROM vr.execution_instruction ORDER BY instruction_id')).rows,
+      reviews: (await db.query(`SELECT to_jsonb(r) - 'possible_reissue' AS r FROM vr.payout_review r`)).rows,
+      balances: await nonZero(w.book, db),
+    });
+    const before = await facts();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0047_reissues');
+    const everyone = [held, waiting, failed, paid, cancelled, reviewed];
+    for (const [i, p] of everyone.entries()) {
+      const again = await w.api.call<Accepted>('accept_payout', requests[i]!);
+      assert.deepEqual([again.order_id, again.replayed], [p.order_id, true]);
+      const s = await w.api.call<{ reissue_of_order_id: string | null; attempts: string[] }>('payment_status', [p.order_id]);
+      assert.deepEqual([s.reissue_of_order_id, s.attempts], [null, [p.order_id]]);
+    }
+    assert.deepEqual(await facts(), before);
+
+    await dispatch(w, held.instruction_id);
+    const equal = await accept('20');
+    assert.deepEqual(equal.review, reviewOf('possible_reissue'), 'a payment that was sent before the upgrade counts');
+    await rejectsWith(w.api.call('accept_payout', [`idem-${uid()}`, `ref-${uid()}`, w.book, '20', '0', ben, 900, waiting.order_id]), 'VR412');
+    const next = await w.api.call<Accepted>('accept_payout', [`idem-${uid()}`, `ref-${uid()}`, w.book, '30', '0', ben, 900, failed.order_id]);
+    assert.equal(next.review, null);
+    await dispatch(w, next.instruction_id);
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0047 applies over a reconstruction proposed before it: the second person approves what the first one proposed', async () => {
+    const primary = await databaseAt('vr_upgrade', '0046');
+    const w = await merchantWorld({ database: primary });
+    await prefund(w, '1000');
+    const backup = await copyDatabase('vr_backup', primary);
+    const lost = await payout(w, { amount: '100', feeCap: '2' });
+    const [receipt, facts] = [await dispatchReceipt(adminFor(primary), lost.instruction_id), await orderFacts(adminFor(primary), lost.order_id)];
+    await dispatch(w, lost.instruction_id, 'UNKNOWN');
+    await dropDatabase(primary);
+    const db = adminFor(backup);
+    const r = await worldIn(w, backup);
+    const f = await financeFor(w.tenant, backup);
+    await (await provisioner(backup)).call('prov_begin_recovery', ['restore drill']);
+    const found = await r.recon.call<{ outcome: string; receipt_id: string }>('reconstruct_dispatch', receipt);
+    assert.equal(found.outcome, 'MISSING_IDENTITY');
+    const p = await proposeReconstruction(f.makerA, found.receipt_id, facts);
+
+    assert.equal((await migrate({ ...migrator, database: backup })).applied[0], '0047_reissues');
+    await approveReconstruction(f.checkerB, p);
+    assert.deepEqual(await orderStates(db, lost.order_id), { order: 'UNKNOWN', instruction: 'UNKNOWN', principal: 'IN_FLIGHT' });
     await assertBookIntegrity(w.book, db);
   });
 

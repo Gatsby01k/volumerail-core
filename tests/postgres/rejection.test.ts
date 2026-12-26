@@ -14,7 +14,7 @@ import {
   payout, PAYOUT_LIMITS, person, platformWorld, prefund, proposeBatch, proposeCollectionCorrection,
   proposeCorrection, proposeCreditNote,
   proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeResume, proposeReversal, proposeUnfreeze, rejectsWith,
-  returnedAmount, row, scalar, settle, settlementDestination, settlementFinance, sha, sleep, uid, uuid, type Accepted, type BatchProposal,
+  returnedAmount, reviewOf, row, scalar, settle, settlementDestination, settlementFinance, sha, sleep, uid, uuid, type Accepted, type BatchProposal,
   type MerchantWorld, type PayoutInput, type Proposed,
 } from './harness.ts';
 
@@ -73,7 +73,7 @@ describe('checker rejection', () => {
     const idemKey = `idem-${uid()}`;
     const merchantRef = `ref-${uid()}`;
     const p = await payout(w, { amount: '700', feeCap: '30', beneficiary: ben, kernel: maker, idemKey, merchantRef });
-    assert.deepEqual(p.review, { high_value: true, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+    assert.deepEqual(p.review, reviewOf('high_value', 'new_beneficiary'));
     assert.deepEqual(await nonZero(w.book), { ...withoutP, P100: withoutP.P100! - 730n, P120: withoutP.P120! + 730n,
                                               M200: withoutP.M200! - 730n, M220: withoutP.M220! + 730n });
 

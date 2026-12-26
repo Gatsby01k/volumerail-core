@@ -11,7 +11,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, assertBookIntegrity, beneficiary, bound, dispatch, executed, financeFor, merchantWorld, payout, person,
-  prefund, provisioner, rejectsWith, row, scalar, sha, sleep, uid, uuid, type Accepted, type MerchantWorld,
+  prefund, provisioner, rejectsWith, reviewOf, row, scalar, sha, sleep, uid, uuid, type Accepted, type MerchantWorld,
 } from './harness.ts';
 
 interface BeneficiaryHeadroom {
@@ -37,7 +37,7 @@ interface Changed { limits_version: number; limits: Limits; raised: string[] }
  *  beneficiary decide. */
 const SMALL_UNCHECKED = { from: '1000000', newBeneficiaryFrom: '1000000' };
 const BOOK_CAPS = { amount: '1000000', count: 1000, seconds: 3600 };
-const OVER_BENEFICIARY = { high_value: false, new_beneficiary: false, over_velocity: false, over_beneficiary_velocity: true };
+const OVER_BENEFICIARY = reviewOf('over_beneficiary_velocity');
 const NEEDS_CHECKER = /needs a checker's approval of its instruction digest/;
 
 const headroom = (w: MerchantWorld, ben?: string) =>
@@ -102,9 +102,8 @@ describe('payout caps per beneficiary', () => {
     const player = await beneficiaryFor(w.api, sha(`player-account-${uid()}`));
     const supplier = await beneficiaryFor(w.api, sha(`supplier-${uid()}`));
     for (const ben of [player, supplier]) {
-      const first = await payout(w, { amount: '1000', beneficiary: ben });
-      assert.deepEqual(first.review,
-        { high_value: false, new_beneficiary: true, over_velocity: false, over_beneficiary_velocity: false });
+      const first = await payout(w, { amount: '900', beneficiary: ben });
+      assert.deepEqual(first.review, reviewOf('new_beneficiary'));
       await approvePayout(bob, first);
       await dispatch(w, first.instruction_id);
     }
@@ -124,7 +123,7 @@ describe('payout caps per beneficiary', () => {
     assert.deepEqual(p5.review, OVER_BENEFICIARY);
     // The merchant's login reads why they wait, and each is announced.
     assert.deepEqual((await w.api.pool.query(
-      `SELECT high_value, new_beneficiary, over_velocity, over_beneficiary_velocity FROM vr.payout_review
+      `SELECT high_value, new_beneficiary, over_velocity, over_beneficiary_velocity, possible_reissue FROM vr.payout_review
         WHERE instruction_id = ANY ($1::uuid[])`, [[p3.instruction_id, p5.instruction_id]])).rows,
       [OVER_BENEFICIARY, OVER_BENEFICIARY]);
     const alert = await row<{ payload: Record<string, unknown> }>(
@@ -161,7 +160,7 @@ describe('payout caps per beneficiary', () => {
     assert.deepEqual(await taken(w, player), ['5000', 3, '0', 0]);
     // A high-value payout needs a checker anyway; its review also says it would pass the player's caps.
     const big = await payout(w, { amount: '1000000', beneficiary: player });
-    assert.deepEqual(big.review, { high_value: true, new_beneficiary: false, over_velocity: true, over_beneficiary_velocity: true });
+    assert.deepEqual(big.review, reviewOf('high_value', 'over_velocity', 'over_beneficiary_velocity'));
 
     // The key cannot read another tenant's beneficiary.
     const other = await merchantWorld();

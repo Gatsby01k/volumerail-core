@@ -8,13 +8,12 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, apiKey, approveReconstruction, approveUnfreeze, assertBookIntegrity, behindTheTriggers, bound, collect,
-  compareStatement, copyDatabase, dbTime, debitStatement, dispatch, dispatchReceipt, dropDatabase, executed, executedPayout,
-  exportStatement, fee, feeStatement, financeFor, merchantWorld, notExecuted, observe, orderFacts, payout, payoutFee, person,
-  prefund, proposeReconstruction, proposeReturn, proposeUnfreeze, provisioner, readJson, rejectsWith, reportReturn, resume,
-  scalar, sleep, stopsAtCommit, uid, uuid, waitsForLock, worldIn,
-  type Accepted, type Compared, type Debited, type DispatchReceipt, type Exported, type FinancePair, type MerchantWorld,
-  type Proposed, type StatementLine,
+  admin, adminFor, anotherAccount, apiKey, approveReconstruction, approveUnfreeze, assertBookIntegrity, behindTheTriggers,
+  bound, collect, compareStatement, copyDatabase, dbTime, debitStatement, dispatch, dispatchReceipt, dropDatabase, executed,
+  executedPayout, exportStatement, fee, feeStatement, financeFor, merchantWorld, notExecuted, observe, orderFacts, payout,
+  payoutFee, person, prefund, proposeReconstruction, proposeReturn, proposeUnfreeze, provisioner, readJson, rejectsWith,
+  reportReturn, resume, scalar, sleep, stopsAtCommit, uid, uuid, waitsForLock, worldIn, type Accepted, type Compared,
+  type Debited, type DispatchReceipt, type Exported, type FinancePair, type MerchantWorld, type Proposed, type StatementLine,
 } from './harness.ts';
 
 interface Status {
@@ -67,13 +66,6 @@ const comesBack = async (w: MerchantWorld, f: FinancePair, p: Debited) => {
 };
 const debited = (p: Accepted, amount: string, debit: string): Debited =>
   ({ provider_execution_id: p.provider_execution_id, amount, debit });
-/** Another account of the merchant at the processor, with its own book: what happens there happens in this world. */
-async function anotherAccount(w: MerchantWorld): Promise<MerchantWorld> {
-  const prov = await provisioner();
-  const perimeter = await prov.call<string>('prov_create_perimeter',
-    [w.tenant, w.processorParty, `wallet-${uid()}`, w.asset, 'ENFORCEABLE_CLAIM', `funds-answer-${uid()}`]);
-  return { ...w, perimeter, book: await prov.call<string>('prov_create_servicing_book', [w.tenant, w.recordingEntity, perimeter]) };
-}
 /** A debit as an export shows it that does not say which payment it is about. */
 const unnamed = (movement_ref: string, amount: string): StatementLine =>
   ({ movement_ref, event_type: 'EXECUTED', direction: 'DEBIT', amount });
@@ -115,7 +107,7 @@ describe('what a merchant may know about a payment', { concurrency: 9 }, () => {
       settlement_status: 'NOT_APPLICABLE', finality_status: 'NOT_APPLICABLE', may_pay_again: false, next_action: 'APPROVE',
       next_action_by: 'MERCHANT', exception_refs: [], evidence: { last_at: null, age_seconds: null, statements_until: null },
       hold_expires_at: await time('expires_at', 'vr.reservation WHERE order_id', p.order_id), dispatch_committed_at: null,
-      cancel_requested_at: null,
+      cancel_requested_at: null, reissue_of_order_id: null, attempts: [p.order_id],
     });
 
     await (await bound('api', w.tenant, await person('checker'))).call('approve_payout', [p.instruction_id, await digestOf(p)]);
@@ -797,7 +789,7 @@ describe('what a merchant may know after a restore, and while something happens'
     // The conflict outlives a cancellation: the receipt still says that the payment went out.
     for (const p of [borrowed, idle]) await cancel(w, p);
     assert.deepEqual([await says(w, borrowed), await says(w, idle)],
-      ['CANCELLED, CONFLICT: INVESTIGATE', 'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT']);
+      ['CANCELLED, CONFLICT: INVESTIGATE', 'CANCELLED, NOT_APPLICABLE: INVESTIGATE'], 'one that the backup lacks may pay it again (0047)');
 
     for (const p of [lost, doubted]) {
       await rejectsWith(status(w, p), 'VR423', /sent after the backup, and the restored ledger lacks it: do not pay again/);
@@ -809,8 +801,10 @@ describe('what a merchant may know after a restore, and while something happens'
     for (const n of [0, 1]) {
       await approveReconstruction(f.checkerB, await proposeReconstruction(f.makerA, presented[3 + n]!.receipt_id, facts[n]!));
     }
-    assert.deepEqual([await says(w, lost), await says(w, doubted)],
-      ['UNKNOWN, PENDING: AWAIT_RESULT', 'UNKNOWN, CONFLICT: INVESTIGATE']);
+    assert.deepEqual([await says(w, lost), await says(w, doubted), await says(w, idle)],
+      ['UNKNOWN, PENDING: AWAIT_RESULT', 'UNKNOWN, CONFLICT: INVESTIGATE', 'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT']);
+    // Now only their own receipts hold the two that were cancelled.
+    for (const p of [cancelled, borrowed]) assert.equal(await says(w, p), 'CANCELLED, CONFLICT: INVESTIGATE');
   });
 
   test('after a restore the books lack what the lost primary heard, and the time of a dispatch: nothing that was sent is paid again '

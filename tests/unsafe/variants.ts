@@ -100,6 +100,7 @@ const T = {
   lateStatements: 'tests/postgres/late-statements.test.ts',
   overdue: 'tests/postgres/overdue.test.ts',
   paymentStatus: 'tests/postgres/payment-status.test.ts',
+  reissues: 'tests/postgres/reissues.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -297,7 +298,8 @@ const CHANGE_ALERTS = 'Threat model, merchant account takeover: "change alerts"'
 const ROLE_TOLD = { file: T.accessEvents, test: 'a change of a party role is told once to each tenant it concerns' };
 const LOGIN_TOLD = { file: T.accessEvents, test: 'an api login bound to a tenant and each narrowing of its scopes is told' };
 const CREATION_RACE = { file: T.accessEvents, test: 'a tenant or a perimeter in creation and a role change at the same time' };
-const PROPOSE_RECONSTRUCTION = 'vr_api.propose_order_reconstruction(uuid,text,text,text,text,text,text,text,text,integer)';
+const PROPOSE_RECONSTRUCTION =
+  'vr_api.propose_order_reconstruction(uuid,text,text,text,text,text,text,text,text,integer,uuid)';
 const APPROVE_RECONSTRUCTION = 'vr_api.approve_order_reconstruction(uuid,text)';
 const RECONSTRUCTION_DIGEST = 'vr.reconstruction_digest(vr.approval_proposal)';
 const AWAIT_RECONSTRUCTION = 'vr.await_reconstruction(vr.book,vr.observation)';
@@ -339,7 +341,8 @@ const REVIEW_POLICY = 'Payout workflow: "high-value/new beneficiary per policy r
 const INDEPENDENT = 'Roles: "cannot approve their own high-impact proposal"; "two logins belonging to the same person do not '
                   + 'constitute independent approval"';
 const APPROVE_PAYOUT = 'vr_api.approve_payout(uuid,text)';
-const ACCEPT_PAYOUT = 'vr_api.accept_payout(text,text,uuid,text,text,uuid,integer)';
+const ACCEPT_PAYOUT = 'vr_api.accept_payout(text,text,uuid,text,text,uuid,integer,uuid)';
+const ACCEPT_REFUND = 'vr_api.accept_refund(text,text,uuid,text,text,integer,uuid)';
 const PAYOUT_THEFT = { file: T.review, test: 'session theft + new beneficiary' };
 const EXACT_DIGEST = { file: T.review, test: 'the checker approves the exact instruction digest' };
 const STAYS_NEW = { file: T.review, test: 'a beneficiary stays new until a checker approves a payout to it' };
@@ -436,6 +439,35 @@ const WITH_FEE = { file: T.paymentStatus, test: 'a debit without a name can hold
 const FORGOTTEN = { file: T.paymentStatus, test: 'after a restore the books lack what the lost primary heard' };
 const LOST_TIME = { file: T.paymentStatus, test: 'a debit without a name on a statement of the time that a restore lost' };
 const RESTORED_AT = 'vr.payment_restored_at(vr.execution_instruction)';
+const NO_REFUND_REISSUE = 'Money and obligation flows, refund: "unknown refund cannot be reissued as a new payout"';
+const OLD_ORDERS = 'Migration, quarantine of old exposure: "No reissue of old unknown orders"';
+const NEXT_STEP = 'Major workflows, unknown execution: "explicit next action and owner"';
+const COMMIT_DISPATCH = 'vr_api.commit_dispatch(uuid)';
+const AUTHORIZE_SEND = 'vr_api.authorize_send(uuid)';
+const REQUIRE_REISSUE = 'vr.require_reissue(uuid,vr.book,uuid,uuid)';
+const PAYMENT_ATTEMPTS = 'vr.payment_attempts(uuid,uuid)';
+const PAYMENT_LOST = 'vr.payment_lost(uuid,uuid)';
+const PAID_ALREADY = 'vr.perhaps_paid_already(uuid,text,numeric,vr.beneficiary_version)';
+const REFUND_PAID_ALREADY = 'vr.refund_perhaps_paid_already(uuid,text,numeric,uuid)';
+const PAYMENT_ANSWER = 'vr.payment_answer(uuid,uuid,timestamp with time zone)';
+const INSTRUCTION_PAYLOAD = 'vr.instruction_payload(uuid,uuid,uuid,text,numeric,numeric,text,text,text,bigint,text,uuid)';
+const CREATE_ORDER = 'vr.create_order(uuid,vr.book,text,text,numeric,numeric,text,integer,vr.beneficiary_version,vr.collection,'
+                   + 'bigint,uuid)';
+const RECORD_ORDER = 'vr.record_order(uuid,vr.book,uuid,uuid,uuid,text,text,numeric,numeric,text,timestamp with time zone,'
+                   + 'vr.beneficiary_version,vr.collection,bigint,text,uuid)';
+const AFTER_THE_PROOF = { file: T.reissues, test: 'a payment that waits or was sent is not paid again before the proof' };
+const OVERTAKEN = { file: T.reissues, test: 'a debit of the first payment that is heard before the second one goes out stops it' };
+const LEFT_ALREADY = { file: T.reissues, test: 'a send that was authorised is answered again' };
+const ONE_DEBT = { file: T.reissues, test: 'the attempts are one debt, whichever of them is named' };
+const ITS_KIND = { file: T.reissues, test: 'a payment pays one of its own book and direction again' };
+const SAME_REQUEST = { file: T.reissues, test: 'the same request is answered again, and the same key with another payment' };
+const ONE_AT_A_TIME = { file: T.reissues, test: 'requests at the same time: one pays the debt again' };
+const LOOKS_ALIKE = { file: T.reissues, test: 'an equal payout to the same destination waits for a checker' };
+const LATE_WORD = { file: T.reissues, test: 'a debit that is heard after the proof counts like a payment on its way' };
+const NOT_HIDDEN = { file: T.reissues, test: 'a payment that names an old failed one does not hide' };
+const UNKNOWN_REFUND = { file: T.reissues, test: 'an unknown refund is not sent again' };
+const LOST_REISSUE = { file: T.reissues, test: 'a lost reissue comes back only with the first attempt' };
+const FIRST_LOST = { file: T.reissues, test: 'a first attempt that was never sent stays lost' };
 const UNKNOWN_EXPOSURE = 'RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as '
   + 'unknown"';
 
@@ -615,7 +647,7 @@ const LISTED: UnsafeVariant[] = [
     title: 'A send is authorized while the tenant is paused',
     property: 'Pause blocks sends; it is re-checked at send time',
     edits: [{
-      kind: 'function', fn: 'vr_api.authorize_send(uuid)',
+      kind: 'function', fn: AUTHORIZE_SEND,
       find: '  PERFORM vr.require_execution_open(v_tenant, v_book);',
       replace: '  -- UNSAFE: the send does not re-check pause or freeze',
     }],
@@ -627,7 +659,7 @@ const LISTED: UnsafeVariant[] = [
     title: 'An instruction committed under an older authority epoch is sent',
     property: 'The authority epoch fences instructions prepared or committed before it advanced',
     edits: [{
-      kind: 'function', fn: 'vr_api.authorize_send(uuid)',
+      kind: 'function', fn: AUTHORIZE_SEND,
       find: '  IF v_ins.authorization_epoch <> v_epoch THEN',
       replace: '  IF false THEN -- UNSAFE: the authority epoch is not compared at send',
     }],
@@ -1133,7 +1165,7 @@ const LISTED: UnsafeVariant[] = [
     property: 'A payout under review goes out only with a checker\'s approval of its exact instruction digest',
     foundation: REVIEW_POLICY,
     edits: [{
-      kind: 'function', fn: 'vr_api.commit_dispatch(uuid)',
+      kind: 'function', fn: COMMIT_DISPATCH,
       find: 'IF EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.instruction_id = v_ins.instruction_id',
       replace: 'IF false AND EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.instruction_id = v_ins.instruction_id '
              + '-- UNSAFE: the gateway dispatches a payout nobody approved',
@@ -1738,7 +1770,7 @@ const LISTED: UnsafeVariant[] = [
     property: 'accept_refund needs the collection scope',
     foundation: SCOPES,
     edits: [{
-      kind: 'function', fn: 'vr_api.accept_refund(text,text,uuid,text,text,integer)',
+      kind: 'function', fn: ACCEPT_REFUND,
       find: "vr.require_api_scope('collection')",
       replace: "vr.require_api_scope('read') /* UNSAFE: a reading key refunds */",
     }],
@@ -3072,7 +3104,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: MISSING_FACTS,
     edits: [{
       kind: 'function', fn: APPROVE_RECONSTRUCTION,
-      find: '  IF (SELECT i.payload_digest FROM vr.execution_instruction i WHERE i.instruction_id = r.instruction_id) <> r.payload_digest THEN',
+      find: '  IF (SELECT i.payload_digest FROM vr.execution_instruction i WHERE i.instruction_id = r.instruction_id)\n'
+          + '     <> r.payload_digest THEN',
       replace: '  IF false THEN -- UNSAFE: the rebuilt instruction is not compared with the receipt',
     }],
     probes: [FACTS, ENVELOPE, ORDER_REBUILT],
@@ -6618,9 +6651,9 @@ const LISTED: UnsafeVariant[] = [
     property: 'Asking for a payment waits for no recognition and holds none up',
     edits: [{
       kind: 'function', fn: PAYMENT_STATUS,
-      find: '  RETURN vr.payment_view(',
+      find: '  RETURN vr.payment_answer(',
       replace: '  PERFORM 1 FROM vr.payment_order o WHERE o.order_id = p_order_id FOR SHARE; -- UNSAFE: it holds the '
-             + 'payment\n  RETURN vr.payment_view(',
+             + 'payment\n  RETURN vr.payment_answer(',
     }],
     probes: [ONE_MOMENT],
     expect: 'killed',
@@ -6972,6 +7005,545 @@ const LISTED: UnsafeVariant[] = [
       replace: 'i.terminal_at /* UNSAFE: whatever was lost */',
     }],
     probes: [LOST_TIME],
+    expect: 'killed',
+  },
+  {
+    id: 'U528',
+    title: 'A payment is paid again on request',
+    property: 'A payment is paid again only with the permission',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: '  IF NOT vr.permits_another(p_tenant, p_named) OR vr.another_attempt_open(p_tenant, p_named) THEN',
+      replace: '  IF false THEN -- UNSAFE: nobody asks whether it may be paid again',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U529',
+    title: 'Only the payment that is named has to permit another one',
+    property: 'A debit of any attempt means that the debt is paid, whichever one is named',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: ' OR vr.another_attempt_open(p_tenant, p_named) THEN',
+      replace: ' THEN -- UNSAFE: the other attempts are not asked',
+    }],
+    probes: [ONE_DEBT],
+    expect: 'killed',
+  },
+  {
+    id: 'U530',
+    title: 'Only the other attempts have to permit another one',
+    property: 'The payment that is named has the proof itself',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: '  IF NOT vr.permits_another(p_tenant, p_named) OR vr.another_attempt_open(',
+      replace: '  IF vr.another_attempt_open( -- UNSAFE: the one that is named is not asked\n'
+             + '    ',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U531',
+    title: 'A payout pays one of another account again',
+    property: 'A reissue belongs to the book of the first payment, which holds what is known of it',
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: 'o.book_id <> p_book.book_id OR ',
+      replace: '/* UNSAFE: of any book */ ',
+    }],
+    probes: [ITS_KIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U532',
+    title: 'A refund pays any refund or payout again',
+    property: 'A refund goes back for its own original payment, and what it pays again did too',
+    foundation: NO_REFUND_REISSUE,
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: ' OR o.refund_of_collection_id IS DISTINCT FROM p_collection THEN',
+      replace: ' THEN -- UNSAFE: of any original payment',
+    }],
+    probes: [ITS_KIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U533',
+    title: 'The payment to pay again is looked for in every tenant',
+    property: 'A merchant names only payments of its own',
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: 'WHERE order_id = p_named AND tenant_id = p_tenant',
+      replace: 'WHERE order_id = p_named /* UNSAFE: of every tenant */',
+    }],
+    probes: [ITS_KIND],
+    expect: 'held',
+    heldBy: 'row-level security on vr.payment_order, forced on the kernel\'s owner, still shows a login only its '
+          + 'own tenant\'s rows',
+  },
+  {
+    id: 'U534',
+    title: 'The kernel keeps the payment that was named, not the first one',
+    property: 'All attempts at a debt are found from each of them',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: REQUIRE_REISSUE,
+      find: '  RETURN coalesce(o.reissue_of_order_id, o.order_id);',
+      replace: '  RETURN o.order_id; -- UNSAFE: the attempts become a chain',
+    }],
+    probes: [ONE_DEBT],
+    expect: 'killed',
+  },
+  {
+    id: 'U535',
+    title: 'The ledger does not keep what a payment pays again',
+    property: 'All attempts at a debt are found from each of them',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: RECORD_ORDER,
+      find: 'p_collection.collection_id, p_hash, p_reissue_of);',
+      replace: 'p_collection.collection_id, p_hash, NULL); -- UNSAFE: nobody knows the first one',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U536',
+    title: 'Two reissues of one book do not wait for each other',
+    property: 'One attempt at a debt is open at a time',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'SELECT * INTO v_book FROM vr.book WHERE book_id = p_book_id AND tenant_id = c.tenant_id FOR UPDATE;',
+      replace: 'SELECT * INTO v_book FROM vr.book WHERE book_id = p_book_id AND tenant_id = c.tenant_id; -- '
+             + 'UNSAFE: they ask about the debt side by side',
+    }],
+    probes: [ONE_AT_A_TIME],
+    expect: 'killed',
+  },
+  {
+    id: 'U537',
+    title: 'A payout\'s key does not cover what it pays again',
+    property: 'The same key with another payment to pay again is another request',
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p_reissue_of_order_id)',
+      replace: 'jsonb_build_object(\'reissue_of_order_id\', NULL) /* UNSAFE */',
+    }],
+    probes: [SAME_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U538',
+    title: 'A refund\'s key does not cover what it pays again',
+    property: 'The same key with another payment to pay again is another request',
+    edits: [{
+      kind: 'function', fn: ACCEPT_REFUND,
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p_reissue_of_order_id)',
+      replace: 'jsonb_build_object(\'reissue_of_order_id\', NULL) /* UNSAFE */',
+    }],
+    probes: [SAME_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U539',
+    title: 'The event does not say that a payment pays another one again',
+    property: 'Whoever hears of a reissue hears what it reissues',
+    edits: [{
+      kind: 'function', fn: CREATE_ORDER,
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p_reissue_of)',
+      replace: '\'{}\'::jsonb /* UNSAFE */',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U540',
+    title: 'The dispatch does not ask about the other attempts',
+    property: 'A payment goes out only while nothing says that its debt was paid',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: COMMIT_DISPATCH,
+      find: '  IF vr.another_attempt_open(c.tenant_id, v_order.order_id) THEN',
+      replace: '  IF false THEN -- UNSAFE: the acceptance asked once',
+    }],
+    probes: [OVERTAKEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U541',
+    title: 'The send does not ask about the other attempts',
+    property: 'A gateway that stopped after the commit sends nothing for a debt that was paid since',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '  IF vr.another_attempt_open(c.tenant_id, v_ins.order_id) THEN',
+      replace: '  IF false THEN -- UNSAFE: the dispatch asked once',
+    }],
+    probes: [OVERTAKEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U542',
+    title: 'A send that was authorised is asked again',
+    property: 'The answer about a payment that left does not change: it may have been paid',
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '  IF FOUND THEN\n'
+          + '    RETURN',
+      replace: '  IF FOUND AND NOT vr.another_attempt_open(c.tenant_id, v_ins.order_id) THEN -- UNSAFE: as if it '
+             + 'had not left\n'
+             + '    RETURN',
+    }],
+    probes: [LEFT_ALREADY],
+    expect: 'killed',
+  },
+  {
+    id: 'U543',
+    title: 'Nobody looks at a payout that may be a reissue',
+    property: 'A payout that looks like one in doubt waits for a person',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: '  v_reissue := vr.perhaps_paid_already(c.tenant_id, v_book.asset_id, v_amount, v_ben);',
+      replace: '  v_reissue := false; -- UNSAFE: only the merchant\'s own word counts',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U544',
+    title: 'A payment that names another one hides the one in doubt',
+    property: 'Naming an old failed payment does not answer for an equal one on its way',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: ACCEPT_PAYOUT,
+      find: '  v_reissue := vr.perhaps_paid_already(',
+      replace: '  v_reissue := p_reissue_of_order_id IS NULL AND vr.perhaps_paid_already( -- UNSAFE: its word is '
+             + 'taken\n'
+             + '    ',
+    }],
+    probes: [NOT_HIDDEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U545',
+    title: 'An unknown refund goes out again as a payout',
+    property: 'A payout that equals a refund without a result waits for a person',
+    foundation: NO_REFUND_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND o.direction = \'REFUND\'',
+      replace: 'AND false /* UNSAFE: refunds are not looked at */',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U546',
+    title: 'Only a refund with an unclear answer is unknown',
+    property: 'A refund has no result until evidence decides it, whatever the provider answered',
+    foundation: NO_REFUND_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'o.state IN (\'DISPATCH_COMMITTED\', \'PROCESSING\', \'UNKNOWN\')',
+      replace: 'o.state = \'UNKNOWN\' /* UNSAFE: the provider took it, so it is well */',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U547',
+    title: 'An equal payout that ended is taken at its word',
+    property: 'A debit that is heard after the proof counts like a payment on its way',
+    foundation: LATE_DEBIT,
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'FROM alike a WHERE NOT vr.permits_another(p_tenant, a.order_id)',
+      replace: 'FROM alike a JOIN vr.payment_order o USING (order_id) WHERE o.state NOT IN (\'CANCELLED\', '
+             + '\'NOT_EXECUTED\') /* UNSAFE */',
+    }],
+    probes: [LATE_WORD],
+    expect: 'killed',
+  },
+  {
+    id: 'U548',
+    title: 'Another version of a destination is another beneficiary',
+    property: 'A destination is its method and its number, however often it was registered',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: '(b.method, b.destination_digest) = (p_beneficiary.method, p_beneficiary.destination_digest)',
+      replace: 'b.beneficiary_version_id = p_beneficiary.beneficiary_version_id /* UNSAFE */',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U549',
+    title: 'An equal payout to anybody waits for a person',
+    property: 'Only a payment to the same destination can be the same debt',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: '(b.method, b.destination_digest) = (p_beneficiary.method, p_beneficiary.destination_digest)',
+      replace: 'true /* UNSAFE: to anybody */',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U550',
+    title: 'The same number at another operator is the same destination',
+    property: 'Only a payment to the same destination can be the same debt',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: '(b.method, b.destination_digest) = (p_beneficiary.method, p_beneficiary.destination_digest)',
+      replace: 'b.destination_digest = p_beneficiary.destination_digest /* UNSAFE: by any method */',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U551',
+    title: 'A payout of any amount waits for a person',
+    property: 'Only an equal payment looks like the same debt',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND o.amount = p_amount AND o.direction = \'PAYOUT\'',
+      replace: '/* UNSAFE: of any amount */ AND o.direction = \'PAYOUT\'',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U552',
+    title: 'An equal amount of another currency is the same debt',
+    property: 'Only an equal payment looks like the same debt',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND o.asset_id = p_asset AND o.amount = p_amount AND o.direction = \'REFUND\'',
+      replace: '/* UNSAFE: of any currency */ AND o.amount = p_amount AND o.direction = \'REFUND\'',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U553',
+    title: 'A payout that was not sent may have been paid',
+    property: 'Nobody can have been paid by a payment that waits',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND o.state NOT IN (\'RESERVED\', \'EXECUTED\')',
+      replace: 'AND o.state <> \'EXECUTED\' /* UNSAFE */',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U554',
+    title: 'A payout that was paid is one in doubt',
+    property: 'An equal payment that was executed is a debt of its own',
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND o.state NOT IN (\'RESERVED\', \'EXECUTED\')',
+      replace: 'AND o.state <> \'RESERVED\' /* UNSAFE */',
+    }],
+    probes: [LOOKS_ALIKE],
+    expect: 'killed',
+  },
+  {
+    id: 'U555',
+    title: 'A payment that a restore lost is not looked at',
+    property: 'A receipt says that an equal payment went out, although the ledger lacks it',
+    foundation: OLD_ORDERS,
+    edits: [{
+      kind: 'function', fn: PAID_ALREADY,
+      find: 'AND r.outcome = \'MISSING_IDENTITY\'',
+      replace: 'AND false /* UNSAFE: the ledger knows best */',
+    }],
+    probes: [LOST_REISSUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U556',
+    title: 'An equal refund goes out while the first one may have been paid',
+    property: 'An unknown refund is not sent again',
+    foundation: NO_REFUND_REISSUE,
+    edits: [{
+      kind: 'function', fn: ACCEPT_REFUND,
+      find: '  IF vr.refund_perhaps_paid_already(',
+      replace: '  IF false AND vr.refund_perhaps_paid_already( -- UNSAFE: the remainder of the original payment is '
+             + 'enough\n'
+             + '    ',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U557',
+    title: 'A refund of another payment holds this one up',
+    property: 'Only a refund of the same original payment can be the same debt',
+    edits: [{
+      kind: 'function', fn: REFUND_PAID_ALREADY,
+      find: ' AND o.refund_of_collection_id = p_collection)',
+      replace: ' /* UNSAFE: of any original payment */)',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U558',
+    title: 'A refund of another amount holds this one up',
+    property: 'A payment is refunded in parts, and only an equal part looks like the same debt',
+    edits: [{
+      kind: 'function', fn: REFUND_PAID_ALREADY,
+      find: 'AND o.amount = p_amount AND',
+      replace: '/* UNSAFE: of any amount */ AND',
+    }],
+    probes: [UNKNOWN_REFUND],
+    expect: 'killed',
+  },
+  {
+    id: 'U559',
+    title: 'The answer about a payment forgets the other attempts',
+    property: 'A payment whose debt is open elsewhere may not be paid again',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ANSWER,
+      find: '  v_open := vr.another_attempt_open(p_tenant, p_order);',
+      replace: '  v_open := false; -- UNSAFE: each payment for itself',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U560',
+    title: 'An overtaken payment still says that it waits to be sent',
+    property: 'A payment that will never go out is to be cancelled, and says so',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ANSWER,
+      find: '    WHEN o.state = \'RESERVED\' AND v_open THEN \'CANCEL\'\n',
+      replace: '    -- UNSAFE: the dispatch will tell\n',
+    }],
+    probes: [OVERTAKEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U561',
+    title: 'A debt in doubt says that nothing is left to do',
+    property: 'The debt may be paid, whichever attempt is asked about, and somebody looks into it',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ANSWER,
+      find: '    WHEN v_action = \'NEW_PAYMENT\' AND (v_lost OR EXISTS (',
+      replace: '    WHEN false AND (v_lost OR EXISTS ( -- UNSAFE: nobody is told',
+    }],
+    probes: [OVERTAKEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U562',
+    title: 'The first attempt is not one of the attempts',
+    property: 'All attempts at a debt are found from each of them',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ATTEMPTS,
+      find: 'AND coalesce(x.reissue_of_order_id, x.order_id) = (',
+      replace: 'AND x.reissue_of_order_id = ( -- UNSAFE: only those that say so\n'
+             + '          ',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U563',
+    title: 'The answer about a payment forgets one that a restore lost',
+    property: 'The payment that a receipt proves may be a reissue of any payment of its book',
+    foundation: OLD_ORDERS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ANSWER,
+      find: '  v_lost := vr.payment_lost(p_tenant, o.book_id);',
+      replace: '  v_lost := false; -- UNSAFE: the restored ledger looks complete',
+    }],
+    probes: [LOST_REISSUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U564',
+    title: 'A lost payment holds up every account of the merchant',
+    property: 'A reissue is always of the same book, so the others know all their attempts',
+    edits: [{
+      kind: 'function', fn: PAYMENT_LOST,
+      find: 'AND r.book_id = p_book AND',
+      replace: '/* UNSAFE: of any book */ AND',
+    }],
+    probes: [LOST_REISSUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U565',
+    title: 'A payment that was reconstructed is still lost',
+    property: 'Once the lost payment is back, the ledger knows what it paid again',
+    edits: [{
+      kind: 'function', fn: PAYMENT_LOST,
+      find: '\n'
+          + '                    AND vr.receipt_order_held(r) IS NULL)',
+      replace: ' /* UNSAFE: for ever */)',
+    }],
+    probes: [LOST_REISSUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U566',
+    title: 'The instruction does not say what it pays again',
+    property: 'The receipt of a dispatch proves the first attempt',
+    foundation: OLD_ORDERS,
+    edits: [{
+      kind: 'function', fn: INSTRUCTION_PAYLOAD,
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p_reissue_of)',
+      replace: '\'{}\'::jsonb /* UNSAFE */',
+    }],
+    probes: [LEFT_ALREADY],
+    expect: 'killed',
+  },
+  {
+    id: 'U567',
+    title: 'The checker of a reconstruction does not approve what it pays again',
+    property: 'The second person approves every fact of the payment, the first attempt too',
+    foundation: MISSING_FACTS,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCTION_DIGEST,
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p.order_reissue_of_order_id)',
+      replace: '\'{}\'::jsonb /* UNSAFE */',
+    }],
+    probes: [LOST_REISSUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U568',
+    title: 'A lost reissue waits for a first attempt that nothing can bring back',
+    property: 'A first attempt that was never sent has no receipt, and what followed it comes back all the same',
+    foundation: MISSING_FACTS,
+    edits: [{
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  BEGIN\n'
+          + '    -- The hold ends where it began: the order has left already.',
+      replace: '  -- UNSAFE: only after the first attempt\n'
+             + '  IF p.order_reissue_of_order_id IS NOT NULL\n'
+             + '     AND NOT EXISTS (SELECT 1 FROM vr.payment_order o WHERE o.order_id = '
+             + 'p.order_reissue_of_order_id) THEN\n'
+             + '    RAISE EXCEPTION USING ERRCODE = \'VR412\', MESSAGE = \'reconstruct the first attempt first\';\n'
+             + '  END IF;\n'
+             + '  BEGIN\n'
+             + '    -- The hold ends where it began: the order has left already.',
+    }],
+    probes: [FIRST_LOST],
     expect: 'killed',
   },
 ];

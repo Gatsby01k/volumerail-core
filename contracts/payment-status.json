@@ -1,6 +1,6 @@
 {
-  "$comment": "What vr_api.payment_status (migration 0046) answers about a payout or a refund, each on its own: a payment is not reduced to one status. Amounts are strings of minor units and times are UTC; a time or an amount that is not known is null, never zero. requested.accepted_at and dispatch_committed_at are the times of these books: after a restore, of the receipt that brought the payment back. observed and fee are what happened on the payment's own account. may_pay_again is the only permission to pay the same thing again; no other field gives one, and NOT_EXECUTED alone does not. exception_refs are the incidents to ask VolumeRail about, the newest first; a conflict that the next comparison of a statement records has none yet, and a debit that evidence gives to two payments has none. Source: Master Foundation v1.2.0, system architecture §6 and §9.",
-  "version": "p0-2026-12-26.2",
+  "$comment": "What vr_api.payment_status (migrations 0046 and 0047) answers about a payout or a refund, each on its own: a payment is not reduced to one status. Amounts are strings of minor units and times are UTC; a time or an amount that is not known is null, never zero. requested.accepted_at and dispatch_committed_at are the times of these books: after a restore, of the receipt that brought the payment back. observed and fee are what happened on the payment's own account. may_pay_again is the only permission to pay the same thing again; no other field gives one, and NOT_EXECUTED alone does not. It is about the whole debt: attempts lists the payments that were to pay it, this one among them, in the order in which these books got them, and each may be paid again only if all of them permit it. reissue_of_order_id is the first attempt, and null for the first one itself; restored books can lack a first attempt that was never sent. A new payment belongs to the debt only if it names one of the attempts. exception_refs are the incidents to ask VolumeRail about, the newest first; a conflict that the next comparison of a statement records has none yet, and a debit that evidence gives to two payments has none. Source: Master Foundation v1.2.0, system architecture §6 and §9.",
+  "version": "p0-2026-12-26.3",
   "execution_status": {
     "REVIEW": "a checker of the merchant decides first; nothing was sent",
     "RESERVED": "accepted and not sent yet",
@@ -30,14 +30,14 @@
     "NOT_ESTABLISHED": "the rules of the payment method are not in the kernel, so it claims no finality: the money may still come back"
   },
   "next_action": {
-    "NONE": "nothing is left to do",
+    "NONE": "nothing is left to do about this payment; if attempts lists others, theirs say what became of the debt",
     "APPROVE": "a checker of the merchant approves or rejects",
     "AWAIT_DISPATCH": "it waits to be sent",
     "AWAIT_RESULT": "it may have been paid: do not pay again, and wait for the provider's evidence",
     "AWAIT_RETURN": "the provider says that the money came back; the statement and two people decide",
-    "CANCEL": "it can no longer be sent and still holds its money: cancel it",
-    "INVESTIGATE": "do not pay again: something about it is open, or the books were restored from a backup and the statements have not gone on past that; a person has to look at it",
-    "NEW_PAYMENT": "the money did not leave, or all of it came back: may_pay_again is true"
+    "CANCEL": "it can no longer be sent, or must not be because another attempt at the same debt may have been paid, and it still holds its money: cancel it",
+    "INVESTIGATE": "do not pay again: something about it or about another attempt at the same debt is open, or the books were restored from a backup and the statements have not gone on past that, or they lack a payment that a receipt shows; a person has to look at it",
+    "NEW_PAYMENT": "the money did not leave, or all of it came back, and so it is with every attempt at the debt: may_pay_again is true"
   },
   "next_action_by": {
     "MERCHANT": "the merchant",

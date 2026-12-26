@@ -306,6 +306,21 @@ export async function merchantWorld(opts: {
            ...(await worldLogins(tenant, database, opts.options, opts.poolMax)) };
 }
 
+/** Another account of the merchant at the processor, with its own book: what happens there happens in this world. */
+export async function anotherAccount(w: MerchantWorld, o: { asset?: string; prov?: Kernel } = {}): Promise<MerchantWorld> {
+  const prov = o.prov ?? await provisioner();
+  const asset = o.asset ?? w.asset;
+  if (asset !== w.asset) {
+    for (const [party, role] of [[w.merchantParty, 'MERCHANT'], [w.processorParty, 'FUND_HOLDER']]) {
+      await prov.call('prov_grant_party_role', [party, role, asset, asset.slice(5, 7), `agreement-${uid()}`, null, null]);
+    }
+  }
+  const perimeter = await prov.call<string>('prov_create_perimeter',
+    [w.tenant, w.processorParty, `wallet-${uid()}`, asset, 'ENFORCEABLE_CLAIM', `funds-answer-${uid()}`]);
+  const book = await prov.call<string>('prov_create_servicing_book', [w.tenant, w.recordingEntity, perimeter]);
+  return { ...w, asset, perimeter, book };
+}
+
 /** Fresh runtime logins for one tenant. In a restored copy, these stand for the new credentials
  *  that replace the old gateway's and workers'. */
 async function worldLogins(tenant: string, database: string, options: KernelOptions = {}, poolMax = 10):
@@ -818,9 +833,14 @@ export interface Accepted {
   state: string;
   replayed: boolean;
   reserve_journal_id: string;
-  /** Why the payout needs a checker before dispatch (0016, 0017, 0021), or null if it needs none. */
-  review: { high_value: boolean; new_beneficiary: boolean; over_velocity: boolean; over_beneficiary_velocity: boolean } | null;
+  /** Why the payout needs a checker before dispatch (0016, 0017, 0021, 0047), or null if it needs none. */
+  review: Review | null;
 }
+const REVIEW_REASONS = ['high_value', 'new_beneficiary', 'over_velocity', 'over_beneficiary_velocity', 'possible_reissue'] as const;
+export type Review = Record<typeof REVIEW_REASONS[number], boolean>;
+/** A review for these reasons and no other. */
+export const reviewOf = (...reasons: (keyof Review)[]): Review =>
+  Object.fromEntries(REVIEW_REASONS.map((r) => [r, reasons.includes(r)])) as Review;
 
 export interface PayoutInput {
   amount: string;

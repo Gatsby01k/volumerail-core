@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 481 killed, 46 held, 527 in total.**
+**Result: every variant behaved as expected — 521 killed, 47 held, 568 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -542,6 +542,47 @@ These variants show that these particular defects are detected. They do not show
 | U525 | After a restore a payment that was never sent waits too | The inventory of the receipts shows what was sent: a payment without one took no money | KILLED | **KILLED** |
 | U526 | A payment accepted after the recovery waits for its statements | The restored books heard everything about a payment of their own epoch | KILLED | **KILLED** |
 | U527 | The statements that had closed a payment before a restore still close it | A debit without a name on a statement of the lost time can be of any payment that had been sent: the lost primary may have heard whose it was | KILLED | **KILLED** |
+| U528 | A payment is paid again on request | A payment is paid again only with the permission | KILLED | **KILLED** |
+| U529 | Only the payment that is named has to permit another one | A debit of any attempt means that the debt is paid, whichever one is named | KILLED | **KILLED** |
+| U530 | Only the other attempts have to permit another one | The payment that is named has the proof itself | KILLED | **KILLED** |
+| U531 | A payout pays one of another account again | A reissue belongs to the book of the first payment, which holds what is known of it | KILLED | **KILLED** |
+| U532 | A refund pays any refund or payout again | A refund goes back for its own original payment, and what it pays again did too | KILLED | **KILLED** |
+| U533 | The payment to pay again is looked for in every tenant | A merchant names only payments of its own | HELD | **HELD** |
+| U534 | The kernel keeps the payment that was named, not the first one | All attempts at a debt are found from each of them | KILLED | **KILLED** |
+| U535 | The ledger does not keep what a payment pays again | All attempts at a debt are found from each of them | KILLED | **KILLED** |
+| U536 | Two reissues of one book do not wait for each other | One attempt at a debt is open at a time | KILLED | **KILLED** |
+| U537 | A payout's key does not cover what it pays again | The same key with another payment to pay again is another request | KILLED | **KILLED** |
+| U538 | A refund's key does not cover what it pays again | The same key with another payment to pay again is another request | KILLED | **KILLED** |
+| U539 | The event does not say that a payment pays another one again | Whoever hears of a reissue hears what it reissues | KILLED | **KILLED** |
+| U540 | The dispatch does not ask about the other attempts | A payment goes out only while nothing says that its debt was paid | KILLED | **KILLED** |
+| U541 | The send does not ask about the other attempts | A gateway that stopped after the commit sends nothing for a debt that was paid since | KILLED | **KILLED** |
+| U542 | A send that was authorised is asked again | The answer about a payment that left does not change: it may have been paid | KILLED | **KILLED** |
+| U543 | Nobody looks at a payout that may be a reissue | A payout that looks like one in doubt waits for a person | KILLED | **KILLED** |
+| U544 | A payment that names another one hides the one in doubt | Naming an old failed payment does not answer for an equal one on its way | KILLED | **KILLED** |
+| U545 | An unknown refund goes out again as a payout | A payout that equals a refund without a result waits for a person | KILLED | **KILLED** |
+| U546 | Only a refund with an unclear answer is unknown | A refund has no result until evidence decides it, whatever the provider answered | KILLED | **KILLED** |
+| U547 | An equal payout that ended is taken at its word | A debit that is heard after the proof counts like a payment on its way | KILLED | **KILLED** |
+| U548 | Another version of a destination is another beneficiary | A destination is its method and its number, however often it was registered | KILLED | **KILLED** |
+| U549 | An equal payout to anybody waits for a person | Only a payment to the same destination can be the same debt | KILLED | **KILLED** |
+| U550 | The same number at another operator is the same destination | Only a payment to the same destination can be the same debt | KILLED | **KILLED** |
+| U551 | A payout of any amount waits for a person | Only an equal payment looks like the same debt | KILLED | **KILLED** |
+| U552 | An equal amount of another currency is the same debt | Only an equal payment looks like the same debt | KILLED | **KILLED** |
+| U553 | A payout that was not sent may have been paid | Nobody can have been paid by a payment that waits | KILLED | **KILLED** |
+| U554 | A payout that was paid is one in doubt | An equal payment that was executed is a debt of its own | KILLED | **KILLED** |
+| U555 | A payment that a restore lost is not looked at | A receipt says that an equal payment went out, although the ledger lacks it | KILLED | **KILLED** |
+| U556 | An equal refund goes out while the first one may have been paid | An unknown refund is not sent again | KILLED | **KILLED** |
+| U557 | A refund of another payment holds this one up | Only a refund of the same original payment can be the same debt | KILLED | **KILLED** |
+| U558 | A refund of another amount holds this one up | A payment is refunded in parts, and only an equal part looks like the same debt | KILLED | **KILLED** |
+| U559 | The answer about a payment forgets the other attempts | A payment whose debt is open elsewhere may not be paid again | KILLED | **KILLED** |
+| U560 | An overtaken payment still says that it waits to be sent | A payment that will never go out is to be cancelled, and says so | KILLED | **KILLED** |
+| U561 | A debt in doubt says that nothing is left to do | The debt may be paid, whichever attempt is asked about, and somebody looks into it | KILLED | **KILLED** |
+| U562 | The first attempt is not one of the attempts | All attempts at a debt are found from each of them | KILLED | **KILLED** |
+| U563 | The answer about a payment forgets one that a restore lost | The payment that a receipt proves may be a reissue of any payment of its book | KILLED | **KILLED** |
+| U564 | A lost payment holds up every account of the merchant | A reissue is always of the same book, so the others know all their attempts | KILLED | **KILLED** |
+| U565 | A payment that was reconstructed is still lost | Once the lost payment is back, the ledger knows what it paid again | KILLED | **KILLED** |
+| U566 | The instruction does not say what it pays again | The receipt of a dispatch proves the first attempt | KILLED | **KILLED** |
+| U567 | The checker of a reconstruction does not approve what it pays again | The second person approves every fact of the payment, the first attempt too | KILLED | **KILLED** |
+| U568 | A lost reissue waits for a first attempt that nothing can bring back | A first attempt that was never sent has no receipt, and what followed it comes back all the same | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -1376,7 +1417,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: true,
 -   over_beneficiary_velocity: false,
--   over_velocity: false
+-   over_velocity: false,
+-   possible_reissue: false
 - }
 ```
 
@@ -1399,7 +1441,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: true,
 -   new_beneficiary: false,
 -   over_beneficiary_velocity: false,
--   over_velocity: false
+-   over_velocity: false,
+-   possible_reissue: false
 - }
 ```
 
@@ -1422,7 +1465,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: true,
 -   over_beneficiary_velocity: false,
--   over_velocity: false
+-   over_velocity: false,
+-   possible_reissue: false
 - }
 ```
 
@@ -1445,7 +1489,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: false,
 -   over_beneficiary_velocity: false,
--   over_velocity: true
+-   over_velocity: true,
+-   possible_reissue: false
 - }
 ```
 
@@ -1468,7 +1513,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: false,
 -   over_beneficiary_velocity: false,
--   over_velocity: true
+-   over_velocity: true,
+-   possible_reissue: false
 - }
 ```
 
@@ -1491,7 +1537,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: false,
 -   over_beneficiary_velocity: false,
--   over_velocity: true
+-   over_velocity: true,
+-   possible_reissue: false
 - }
 ```
 
@@ -1514,7 +1561,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: false,
 -   over_beneficiary_velocity: false,
--   over_velocity: true
+-   over_velocity: true,
+-   possible_reissue: false
 - }
 ```
 
@@ -1537,7 +1585,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: false,
 -   over_beneficiary_velocity: false,
--   over_velocity: true
+-   over_velocity: true,
+-   possible_reissue: false
 - }
 ```
 
@@ -1945,7 +1994,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: false,
 -   over_beneficiary_velocity: true,
--   over_velocity: false
+-   over_velocity: false,
+-   possible_reissue: false
 - }
 ```
 
@@ -1968,7 +2018,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: false,
 -   over_beneficiary_velocity: true,
--   over_velocity: false
+-   over_velocity: false,
+-   possible_reissue: false
 - }
 ```
 
@@ -1991,7 +2042,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: false,
 -   over_beneficiary_velocity: true,
--   over_velocity: false
+-   over_velocity: false,
+-   possible_reissue: false
 - }
 ```
 
@@ -2014,7 +2066,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   high_value: false,
 -   new_beneficiary: false,
 -   over_beneficiary_velocity: true,
--   over_velocity: false
+-   over_velocity: false,
+-   possible_reissue: false
 - }
 ```
 
@@ -2064,7 +2117,7 @@ Edits:
 Probe `tests/postgres/scopes.test.ts` › payout scope disabled by default: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"state":"RESERVED","review":{"high_value":true,"over_velocity":false,"new_beneficiary":true,"over_beneficiary_velocity":false},"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"state":"RESERVED","review":{"high_value":true,"over_velocity":false,"new_beneficiary":true,"possible_reissue":false,"over_beneficiary_velocity":false},"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provide
 ```
 
 ## U91 — A key without the payout scope registers beneficiaries
@@ -2220,7 +2273,7 @@ Edits:
 Probe `tests/postgres/checker.test.ts` › merchant payout maker and checker are separate rights: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"state":"RESERVED","review":{"high_value":true,"over_velocity":false,"new_beneficiary":true,"over_beneficiary_velocity":false},"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include payout/, but the command succeeded: {"state":"RESERVED","review":{"high_value":true,"over_velocity":false,"new_beneficiary":true,"possible_reissue":false,"over_beneficiary_velocity":false},"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provide
 ```
 
 ## U102 — A service login is bound with the checker scope
@@ -8588,17 +8641,12 @@ Edits:
 Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 + actual - expected
 
-  [
-+   'CANCELLED, CONFLICT: NEW_PAYMENT',
--   'CANCELLED, CONFLICT: INVESTIGATE',
-    'RESERVED, CONFLICT: INVESTIGATE',
-    'RESERVED, CONFLICT: INVESTIGATE',
-    'UNKNOWN, PENDING: AWAIT_RESULT',
-    'RESERVED, NOT_APPLICABLE: CANCEL',
-    'PROCESSING, PENDING: AWAIT_RESULT'
++ 'CANCELLED, CONFLICT: NEW_PAYMENT'
+- 'CANCELLED, CONFLICT: INVESTIGATE'
+                        ^
 ```
 
 ## U456 — Evidence that nobody decided leaves the permission to pay again
@@ -8868,7 +8916,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
   [
-+   'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT',
++   'CANCELLED, NOT_APPLICABLE: INVESTIGATE',
 +   'RESERVED, NOT_APPLICABLE: CANCEL',
 +   'RESERVED, NOT_APPLICABLE: CANCEL',
 -   'CANCELLED, CONFLICT: INVESTIGATE',
@@ -9354,8 +9402,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 
   [
     'UNKNOWN, PENDING: AWAIT_RESULT',
-+   'UNKNOWN, PENDING: AWAIT_RESULT'
--   'UNKNOWN, CONFLICT: INVESTIGATE'
++   'UNKNOWN, PENDING: AWAIT_RESULT',
+-   'UNKNOWN, CONFLICT: INVESTIGATE',
+    'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT'
   ]
 ```
 
@@ -9370,7 +9419,7 @@ Edits:
 Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery: this payment may have been sent .* so do not pay again/, but the command succeeded: {"fee":{"charged":"0","disputed":"0"},"as_of":"<time>","evidence":{"last_at":null,"age_seconds":null,"statements_until":null},"observed":{"debited":"0","disputed":"0","returned":"0"},"order_id":"<uuid>","direction":"PAYOUT","requested":{"amount":"100","fee_cap":"0","asset_id":"FIAT:GHS","accepted_at":"<time>"},"fee_status":"RESOLVED
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery: this payment may have been sent .* so do not pay again/, but the command succeeded: {"fee":{"charged":"0","disputed":"0"},"as_of":"<time>","attempts":["<uuid>"],"evidence":{"last_at":null,"age_seconds":null,"statements_until":null},"observed":{"debited":"0","disputed":"0","returned":"0"},"order_id":"<uuid>","direction":"PAYOUT","requested":{"amount":"100","fee_cap":"0","asset_id":"FIAT:GHS","accepted_at
 ```
 
 ## U490 — A payment that the backup lost is called unknown
@@ -9496,9 +9545,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 
   {
     as_of: '<time>',
-    cancel_requested_at: null,
-    direction: 'PAYOUT',
-    dispatch_committed_at: null,
+    attempts: [
+      '<uuid>'
+    ],
 ...
     fee: {
 +     charged: '0',
@@ -10227,4 +10276,709 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
     'NOT_EXECUTED, MATCHED: NEW_PAYMENT',
 +   'NOT_EXECUTED, MATCHED: NEW_PAYMENT'
   ]
+```
+
+## U528 — A payment is paid again on request
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr.require_reissue: IF false THEN -- UNSAFE: nobody asks whether it may be paid again`
+
+Probe `tests/postgres/reissues.test.ts` › a payment that waits or was sent is not paid again before the proof: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this payment, or another attempt at the same debt, waits, is on its way or may have been paid: do not pay again/, but the command succeeded: {"state":"RESERVED","review":null,"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U529 — Only the payment that is named has to permit another one
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr.require_reissue: THEN -- UNSAFE: the other attempts are not asked`
+
+Probe `tests/postgres/reissues.test.ts` › the attempts are one debt, whichever of them is named: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this payment, or another attempt at the same debt, waits, is on its way or may have been paid: do not pay again/, but the command succeeded: {"state":"RESERVED","review":null,"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U530 — Only the other attempts have to permit another one
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr.require_reissue: IF vr.another_attempt_open( -- UNSAFE: the one that is named is not asked`
+
+Probe `tests/postgres/reissues.test.ts` › a payment that waits or was sent is not paid again before the proof: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this payment, or another attempt at the same debt, waits, is on its way or may have been paid: do not pay again/, but the command succeeded: {"state":"RESERVED","review":null,"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U531 — A payout pays one of another account again
+
+Edits:
+
+- `vr.require_reissue: /* UNSAFE: of any book */`
+
+Probe `tests/postgres/reissues.test.ts` › a payment pays one of its own book and direction again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a payout pays a payout of its book again, and a refund one of the same original payment/, but the command succeeded: {"state":"RESERVED","review":{"high_value":true,"over_velocity":true,"new_beneficiary":true,"possible_reissue":false,"over_beneficiary_velocity":true},"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_
+```
+
+## U532 — A refund pays any refund or payout again
+
+Mirrors the foundation's control: Money and obligation flows, refund: "unknown refund cannot be reissued as a new payout".
+
+Edits:
+
+- `vr.require_reissue: THEN -- UNSAFE: of any original payment`
+
+Probe `tests/postgres/reissues.test.ts` › a payment pays one of its own book and direction again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a payout pays a payout of its book again, and a refund one of the same original payment/, but the command succeeded: {"state":"RESERVED","review":null,"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U533 — The payment to pay again is looked for in every tenant
+
+Edits:
+
+- `vr.require_reissue: WHERE order_id = p_named /* UNSAFE: of every tenant */`
+
+Held: row-level security on vr.payment_order, forced on the kernel's owner, still shows a login only its own tenant's rows.
+
+Probe `tests/postgres/reissues.test.ts` › a payment pays one of its own book and direction again: **passed**
+
+## U534 — The kernel keeps the payment that was named, not the first one
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr.require_reissue: RETURN o.order_id; -- UNSAFE: the attempts become a chain`
+
+Probe `tests/postgres/reissues.test.ts` › the attempts are one debt, whichever of them is named: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /this payment, or another attempt at the same debt, waits, is on its way or may have been paid: do not pay again/, but the command succeeded: {"state":"RESERVED","review":null,"order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U535 — The ledger does not keep what a payment pays again
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr.record_order: p_collection.collection_id, p_hash, NULL); -- UNSAFE: nobody knows the first one`
+
+Probe `tests/postgres/reissues.test.ts` › a payment that waits or was sent is not paid again before the proof: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    null,
+    [
+      '<uuid>',
+-     '<uuid>'
+    ],
++   true,
++   'NEW_PAYMENT',
++   'MERCHANT'
+-   false,
+-   'NONE',
+```
+
+## U536 — Two reissues of one book do not wait for each other
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr_api.accept_payout: SELECT * INTO v_book FROM vr.book WHERE book_id = p_book_id AND tenant_id = c.tenant_id; -- UNSAFE: they ask about the debt side by side`
+
+Probe `tests/postgres/reissues.test.ts` › requests at the same time: one pays the debt again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [],
++   []
+-   [
+-     'VR412',
+-     'VR412',
+-     'VR412'
+-   ]
+  ]
+```
+
+## U537 — A payout's key does not cover what it pays again
+
+Edits:
+
+- `vr_api.accept_payout: jsonb_build_object('reissue_of_order_id', NULL) /* UNSAFE */`
+
+Probe `tests/postgres/reissues.test.ts` › the same request is answered again, and the same key with another payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409, but the command succeeded: {"state":"RESERVED","review":null,"order_id":"<uuid>","replayed":true,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U538 — A refund's key does not cover what it pays again
+
+Edits:
+
+- `vr_api.accept_refund: jsonb_build_object('reissue_of_order_id', NULL) /* UNSAFE */`
+
+Probe `tests/postgres/reissues.test.ts` › the same request is answered again, and the same key with another payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409, but the command succeeded: {"state":"RESERVED","order_id":"<uuid>","replayed":true,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U539 — The event does not say that a payment pays another one again
+
+Edits:
+
+- `vr.create_order: '{}'::jsonb /* UNSAFE */`
+
+Probe `tests/postgres/reissues.test.ts` › a payment that waits or was sent is not paid again before the proof: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+      first: null,
+      says: false
+    },
+    {
++     first: null,
++     says: false
+-     first: '<uuid>',
+-     says: true
+    }
+```
+
+## U540 — The dispatch does not ask about the other attempts
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr_api.commit_dispatch: IF false THEN -- UNSAFE: the acceptance asked once`
+
+Probe `tests/postgres/reissues.test.ts` › a debit of the first payment that is heard before the second one goes out stops it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /another attempt at the same debt may have been paid: this payment is not sent/, but the command succeeded: {"state":"DISPATCH_COMMITTED","replayed":false,"journal_id":"<uuid>","instruction_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U541 — The send does not ask about the other attempts
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr_api.authorize_send: IF false THEN -- UNSAFE: the dispatch asked once`
+
+Probe `tests/postgres/reissues.test.ts` › a debit of the first payment that is heard before the second one goes out stops it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /another attempt at the same debt may have been paid: this payment is not sent/, but the command succeeded: {"payload":{"amount":"200","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"reissue_of_order_id":"<uuid>","original_
+```
+
+## U542 — A send that was authorised is asked again
+
+Edits:
+
+- `vr_api.authorize_send: IF FOUND AND NOT vr.another_attempt_open(c.tenant_id, v_ins.order_id) THEN -- UNSAFE: as if it had not left`
+
+Probe `tests/postgres/reissues.test.ts` › a send that was authorised is answered again: **failed**
+
+```text
+Error [KernelError]: authorize_send: VR412 another attempt at the same debt may have been paid: this payment is not sent, and the proof that it was not executed ends it
+```
+
+## U543 — Nobody looks at a payout that may be a reissue
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr_api.accept_payout: v_reissue := false; -- UNSAFE: only the merchant's own word counts`
+
+Probe `tests/postgres/reissues.test.ts` › an equal payout to the same destination waits for a checker: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'possible_reissue'
+- ]
+```
+
+## U544 — A payment that names another one hides the one in doubt
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr_api.accept_payout: v_reissue := p_reissue_of_order_id IS NULL AND vr.perhaps_paid_already( -- UNSAFE: its word is taken`
+
+Probe `tests/postgres/reissues.test.ts` › a payment that names an old failed one does not hide: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'possible_reissue'
+- ]
+```
+
+## U545 — An unknown refund goes out again as a payout
+
+Mirrors the foundation's control: Money and obligation flows, refund: "unknown refund cannot be reissued as a new payout".
+
+Edits:
+
+- `vr.perhaps_paid_already: AND false /* UNSAFE: refunds are not looked at */`
+
+Probe `tests/postgres/reissues.test.ts` › an unknown refund is not sent again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'possible_reissue'
+- ]
+```
+
+## U546 — Only a refund with an unclear answer is unknown
+
+Mirrors the foundation's control: Money and obligation flows, refund: "unknown refund cannot be reissued as a new payout".
+
+Edits:
+
+- `vr.perhaps_paid_already: o.state = 'UNKNOWN' /* UNSAFE: the provider took it, so it is well */`
+
+Probe `tests/postgres/reissues.test.ts` › an unknown refund is not sent again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'possible_reissue'
+- ]
+```
+
+## U547 — An equal payout that ended is taken at its word
+
+Mirrors the foundation's control: Public API: "An external debit after a prior no-execution certificate preserves historical state but forces reconciliation CONFLICT, an exception reference and a clear next action".
+
+Edits:
+
+- `vr.perhaps_paid_already: FROM alike a JOIN vr.payment_order o USING (order_id) WHERE o.state NOT IN ('CANCELLED', 'NOT_EXECUTED') /* UNSAFE */`
+
+Probe `tests/postgres/reissues.test.ts` › a debit that is heard after the proof counts like a payment on its way: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'possible_reissue'
+- ]
+```
+
+## U548 — Another version of a destination is another beneficiary
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr.perhaps_paid_already: b.beneficiary_version_id = p_beneficiary.beneficiary_version_id /* UNSAFE */`
+
+Probe `tests/postgres/reissues.test.ts` › an equal payout to the same destination waits for a checker: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a new version of the same destination
++ actual - expected
+
++ []
+- [
+-   'possible_reissue'
+- ]
+```
+
+## U549 — An equal payout to anybody waits for a person
+
+Edits:
+
+- `vr.perhaps_paid_already: true /* UNSAFE: to anybody */`
+
+Probe `tests/postgres/reissues.test.ts` › an equal payout to the same destination waits for a checker: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: and so is another destination
++ actual - expected
+
++ [
++   'possible_reissue'
++ ]
+- []
+```
+
+## U550 — The same number at another operator is the same destination
+
+Edits:
+
+- `vr.perhaps_paid_already: b.destination_digest = p_beneficiary.destination_digest /* UNSAFE: by any method */`
+
+Probe `tests/postgres/reissues.test.ts` › an equal payout to the same destination waits for a checker: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: or the same number at another operator
++ actual - expected
+
++ [
++   'possible_reissue'
++ ]
+- []
+```
+
+## U551 — A payout of any amount waits for a person
+
+Edits:
+
+- `vr.perhaps_paid_already: /* UNSAFE: of any amount */ AND o.direction = 'PAYOUT'`
+
+Probe `tests/postgres/reissues.test.ts` › an equal payout to the same destination waits for a checker: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: another amount is another debt
++ actual - expected
+
++ [
++   'possible_reissue'
++ ]
+- []
+```
+
+## U552 — An equal amount of another currency is the same debt
+
+Edits:
+
+- `vr.perhaps_paid_already: /* UNSAFE: of any currency */ AND o.amount = p_amount AND o.direction = 'REFUND'`
+
+Probe `tests/postgres/reissues.test.ts` › an unknown refund is not sent again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: 50 of another currency is another amount
+
+true !== false
+```
+
+## U553 — A payout that was not sent may have been paid
+
+Edits:
+
+- `vr.perhaps_paid_already: AND o.state <> 'EXECUTED' /* UNSAFE */`
+
+Probe `tests/postgres/reissues.test.ts` › an equal payout to the same destination waits for a checker: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the first one was not sent, so nobody can have been paid
++ actual - expected
+
++ [
++   'possible_reissue'
++ ]
+- []
+```
+
+## U554 — A payout that was paid is one in doubt
+
+Edits:
+
+- `vr.perhaps_paid_already: AND o.state <> 'RESERVED' /* UNSAFE */`
+
+Probe `tests/postgres/reissues.test.ts` › an equal payout to the same destination waits for a checker: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: both were paid, so the next one is a new debt
++ actual - expected
+
++ [
++   'possible_reissue'
++ ]
+- []
+```
+
+## U555 — A payment that a restore lost is not looked at
+
+Mirrors the foundation's control: Migration, quarantine of old exposure: "No reissue of old unknown orders".
+
+Edits:
+
+- `vr.perhaps_paid_already: AND false /* UNSAFE: the ledger knows best */`
+
+Probe `tests/postgres/reissues.test.ts` › a lost reissue comes back only with the first attempt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the receipt names no beneficiary
+
+false !== true
+```
+
+## U556 — An equal refund goes out while the first one may have been paid
+
+Mirrors the foundation's control: Money and obligation flows, refund: "unknown refund cannot be reissued as a new payout".
+
+Edits:
+
+- `vr_api.accept_refund: IF false AND vr.refund_perhaps_paid_already( -- UNSAFE: the remainder of the original payment is enough`
+
+Probe `tests/postgres/reissues.test.ts` › an unknown refund is not sent again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /an equal refund of this payment may have been paid/, but the command succeeded: {"state":"RESERVED","order_id":"<uuid>","replayed":false,"instruction_id":"<uuid>","reservation_id":"<uuid>","reserve_journal_id":"<uuid>","provider_execution_id":"<uuid>"}
+```
+
+## U557 — A refund of another payment holds this one up
+
+Edits:
+
+- `vr.refund_perhaps_paid_already: /* UNSAFE: of any original payment */)`
+
+Probe `tests/postgres/reissues.test.ts` › an unknown refund is not sent again: **failed**
+
+```text
+Error [KernelError]: accept_refund: VR412 an equal refund of this payment may have been paid and has no result that permits another one: do not pay again before its status does
+```
+
+## U558 — A refund of another amount holds this one up
+
+Edits:
+
+- `vr.refund_perhaps_paid_already: /* UNSAFE: of any amount */ AND`
+
+Probe `tests/postgres/reissues.test.ts` › an unknown refund is not sent again: **failed**
+
+```text
+Error [KernelError]: accept_refund: VR412 an equal refund of this payment may have been paid and has no result that permits another one: do not pay again before its status does
+```
+
+## U559 — The answer about a payment forgets the other attempts
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_answer: v_open := false; -- UNSAFE: each payment for itself`
+
+Probe `tests/postgres/reissues.test.ts` › a payment that waits or was sent is not paid again before the proof: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    null,
+    [
+      '<uuid>',
+      '<uuid>'
+    ],
++   true,
++   'NEW_PAYMENT',
++   'MERCHANT'
+-   false,
+-   'NONE',
+```
+
+## U560 — An overtaken payment still says that it waits to be sent
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.payment_answer: -- UNSAFE: the dispatch will tell`
+
+Probe `tests/postgres/reissues.test.ts` › a debit of the first payment that is heard before the second one goes out stops it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED: INVESTIGATE',
++   'RESERVED: AWAIT_DISPATCH'
+-   'RESERVED: CANCEL'
+  ]
+```
+
+## U561 — A debt in doubt says that nothing is left to do
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.payment_answer: WHEN false AND (v_lost OR EXISTS ( -- UNSAFE: nobody is told`
+
+Probe `tests/postgres/reissues.test.ts` › a debit of the first payment that is heard before the second one goes out stops it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the debt may be paid, whichever attempt is asked about
++ actual - expected
+
++ 'CANCELLED: NONE'
+- 'CANCELLED: INVESTIGATE'
+              ^
+```
+
+## U562 — The first attempt is not one of the attempts
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr.payment_attempts: AND x.reissue_of_order_id = ( -- UNSAFE: only those that say so`
+
+Probe `tests/postgres/reissues.test.ts` › a payment that waits or was sent is not paid again before the proof: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    null,
+    [
+-     '<uuid>',
+      '<uuid>'
+    ],
+    false,
+    'NONE',
+    null
+```
+
+## U563 — The answer about a payment forgets one that a restore lost
+
+Mirrors the foundation's control: Migration, quarantine of old exposure: "No reissue of old unknown orders".
+
+Edits:
+
+- `vr.payment_answer: v_lost := false; -- UNSAFE: the restored ledger looks complete`
+
+Probe `tests/postgres/reissues.test.ts` › a lost reissue comes back only with the first attempt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the lost payment may be its reissue
++ actual - expected
+
++ 'CANCELLED: NEW_PAYMENT'
+- 'CANCELLED: INVESTIGATE'
+              ^
+```
+
+## U564 — A lost payment holds up every account of the merchant
+
+Edits:
+
+- `vr.payment_lost: /* UNSAFE: of any book */ AND`
+
+Probe `tests/postgres/reissues.test.ts` › a lost reissue comes back only with the first attempt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a reissue is always of the same book
++ actual - expected
+
++ 'CANCELLED: INVESTIGATE'
+- 'CANCELLED: NEW_PAYMENT'
+              ^
+```
+
+## U565 — A payment that was reconstructed is still lost
+
+Edits:
+
+- `vr.payment_lost: /* UNSAFE: for ever */)`
+
+Probe `tests/postgres/reissues.test.ts` › a lost reissue comes back only with the first attempt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nothing is missing any more
++ actual - expected
+
++ 'CANCELLED: INVESTIGATE'
+- 'CANCELLED: NEW_PAYMENT'
+              ^
+```
+
+## U566 — The instruction does not say what it pays again
+
+Mirrors the foundation's control: Migration, quarantine of old exposure: "No reissue of old unknown orders".
+
+Edits:
+
+- `vr.instruction_payload: '{}'::jsonb /* UNSAFE */`
+
+Probe `tests/postgres/reissues.test.ts` › a send that was authorised is answered again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the payment has left already
++ actual - expected
+
+  [
+    true,
++   undefined
+-   '<uuid>'
+  ]
+```
+
+## U567 — The checker of a reconstruction does not approve what it pays again
+
+Mirrors the foundation's control: Recovery targets: "recovery may require reconstructing missing facts from provider statements, merchant records and immutable dispatch receipts".
+
+Edits:
+
+- `vr.reconstruction_digest: '{}'::jsonb /* UNSAFE */`
+
+Probe `tests/postgres/reissues.test.ts` › a lost reissue comes back only with the first attempt: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /digest/, got VR409: approve_order_reconstruction: VR409 the reconstructed instruction is not the one that the receipt names
+```
+
+## U568 — A lost reissue waits for a first attempt that nothing can bring back
+
+Mirrors the foundation's control: Recovery targets: "recovery may require reconstructing missing facts from provider statements, merchant records and immutable dispatch receipts".
+
+Edits:
+
+- `vr_api.approve_order_reconstruction: -- UNSAFE: only after the first attempt`
+
+Probe `tests/postgres/reissues.test.ts` › a first attempt that was never sent stays lost: **failed**
+
+```text
+Error [KernelError]: approve_order_reconstruction: VR412 reconstruct the first attempt first
 ```

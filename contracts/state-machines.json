@@ -1,6 +1,6 @@
 {
   "$comment": "P0 lifecycle transitions. Anything not listed is forbidden and refused by the database (VR412). Source: Master Foundation v1.2.0, system architecture §4-§6 and durable contracts §3-§4. P0 runs one attempt per order (generation = 1). EXECUTED and CONSUMED end a payment for all evidence; the one way back is the correction of the debit that two people approve (migration 0042), which makes the result UNKNOWN and holds the principal in flight again.",
-  "version": "p0-2026-12-26.2",
+  "version": "p0-2026-12-26.3",
   "machines": {
     "order": {
       "initial": "RESERVED",

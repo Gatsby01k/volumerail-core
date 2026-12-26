@@ -11,7 +11,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, beneficiary, bound, executed, financeFor, merchantWorld, outboxTypes, payout, prefund, proposeDestination,
-  rejectsWith, resume, row, scalar, sleep, uid, uuid, waitsForLock, type MerchantWorld,
+  rejectsWith, resume, reviewOf, row, scalar, sleep, uid, uuid, waitsForLock, type MerchantWorld,
 } from './harness.ts';
 
 interface Limits {
@@ -40,7 +40,7 @@ const START: Limits = {
   beneficiary_velocity_amount: '1000000000', beneficiary_velocity_count: 1000,
   statement_alert_seconds: 172_800, statement_stop_seconds: 345_600,
 };
-const OVER = { high_value: false, new_beneficiary: false, over_velocity: true, over_beneficiary_velocity: false };
+const OVER = reviewOf('over_velocity');
 
 const world = () => merchantWorld({
   payoutReview: { from: START.payout_review_from, newBeneficiaryFrom: START.new_beneficiary_review_from },

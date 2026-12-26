@@ -78,6 +78,12 @@ describe('contracts', () => {
       next_action: said('v_action :='),
       next_action_by: said(`'next_action_by',`),
     };
+    // The answer about the whole debt changes the step, and says nothing that the contract lacks.
+    const debt = (await admin.query<{ d: string }>(
+      `SELECT pg_get_functiondef('vr.payment_answer(uuid,uuid,timestamptz)'::regprocedure) AS d`)).rows[0]!.d;
+    const steps = [...debt.matchAll(/(?:THEN|ELSE)\s+'([A-Z_]+)'/g)].map((m) => m[1]!);
+    assert.deepEqual(new Set(steps), new Set(['NEW_PAYMENT', 'INVESTIGATE', 'NONE', 'CANCEL', 'MERCHANT', 'VOLUMERAIL']));
+    for (const step of steps) assert.ok(step in c.next_action! || step in c.next_action_by!, step);
     const documented = Object.entries(c).filter(([name]) => name in answers).map(([name, v]) => [name, Object.keys(v).sort()]);
     const possible = Object.entries(answers).map(([name, v]) => [name, [...new Set(v)].sort()]);
     assert.deepEqual(Object.fromEntries(documented), Object.fromEntries(possible));

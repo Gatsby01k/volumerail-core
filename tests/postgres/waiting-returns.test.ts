@@ -83,13 +83,17 @@ describe('the return of a payment that waits for two people', { concurrency: 4 }
       ['the return of another debit', { related_ref: `exec-${uid()}` }], ['money of its own', { event_type: 'PREFUND_RECEIPT' }],
       ['another line', { movement_ref: `return-${uid()}` }],
     ];
-    await Promise.all(other.map(async ([what, change]) => {
+    const seen = await Promise.all(other.map(async ([what, change]) => {
       const { w, p, back } = await world();
       const s = await compared(w, { ...back, ...change });
-      assert.deepEqual([found(s), await kinds(s)], [STOPS, ['UNRECORDED']], what);
-      await stopped(w);
-      if (what === 'another amount') assert.deepEqual(await says(w, p), ['EXECUTED, CONFLICT: INVESTIGATE', await incidents(w)]);
+      return { what, w, p, says: [found(s), await kinds(s)] };
     }));
+    for (const s of seen) {
+      assert.deepEqual(s.says, [STOPS, ['UNRECORDED']], s.what);
+      await stopped(s.w);
+    }
+    const { w: first, p: paid } = seen[0]!;
+    assert.deepEqual(await says(first, paid), ['EXECUTED, CONFLICT: INVESTIGATE', await incidents(first)]);
     // A line that does not say which debit came back is explained by the evidence that does.
     const { w, p, back } = await world();
     const { related_ref: _, ...unnamed } = back;

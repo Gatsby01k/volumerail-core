@@ -8347,7 +8347,7 @@ const LISTED: UnsafeVariant[] = [
       replace: `  FOR i IN 1 .. 0 LOOP -- UNSAFE: the fees were booked already
     PERFORM vr.post_journal(c.tenant_id, v_book.book_id, 'R18',`,
     }],
-    probes: [PENDING_FEE],
+    probes: [PENDING_AT_COMMIT],
     expect: 'killed',
   },
   {
@@ -8432,14 +8432,14 @@ const LISTED: UnsafeVariant[] = [
   },
   {
     id: 'U626',
-    title: 'A collection is corrected below the fees that were taken from it',
+    title: 'A collection is corrected below the fees that were taken from it, and the floors are gone too',
     property: 'A collection is not corrected below the fees on its pending money',
     foundation: ABOVE_ENTITLEMENT,
     edits: [{
       kind: 'function', fn: COLLECTION_EVIDENCE,
       find: 'IF vr.pending_money(x) < 0 THEN',
       replace: 'IF false THEN -- UNSAFE: the fees are looked at later',
-    }],
+    }, ...NO_FLOORS],
     probes: [NOT_BELOW_ITS_FEES],
     expect: 'killed',
   },

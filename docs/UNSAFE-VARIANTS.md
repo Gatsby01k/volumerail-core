@@ -640,7 +640,7 @@ These variants show that these particular defects are detected. They do not show
 | U623 | The same evidence after the release is answered with a journal that was taken back | A replay answers with the journal that is in force | KILLED | **KILLED** |
 | U624 | What a corrected fee gives back goes to the available money, wherever it came from | A corrected fee gives back what it took to where it was | KILLED | **KILLED** |
 | U625 | A correction is approved after the collection was released | Two people approve the correction of the fee that they saw | KILLED | **KILLED** |
-| U626 | A collection is corrected below the fees that were taken from it | A collection is not corrected below the fees on its pending money | KILLED | **KILLED** |
+| U626 | A collection is corrected below the fees that were taken from it, and the floors are gone too | A collection is not corrected below the fees on its pending money | KILLED | **KILLED** |
 | U627 | The commit of a collection does not look at its fees | At COMMIT a collection has at least the fees that were taken from it, whoever writes it | KILLED | **KILLED** |
 | U628 | The commit of a fee does not look at the pending money | At COMMIT a fee on pending money is covered by its collection, whoever writes it | KILLED | **KILLED** |
 | U629 | The sender asks again with the key of a request that may have left | A request that may have left goes out again only if the kernel allows another send | KILLED | **KILLED** |
@@ -11891,10 +11891,10 @@ Edits:
 
 - `vr_api.release_collection: FOR i IN 1 .. 0 LOOP -- UNSAFE: the fees were booked already`
 
-Probe `tests/postgres/pending-fees.test.ts` › is taken from its pending money, stops nothing: **failed**
+Probe `tests/postgres/pending-fees.test.ts` › is checked at COMMIT, whoever writes it: **failed**
 
 ```text
-Error [KernelError]: release_collection: VR402 insufficient balance in M210 for this J03 journal
+Error [KernelError]: release_collection: VR500 collection <uuid> (AVAILABLE, amount 700) does not match its journals (credits in force 1, releases in force 1, left of its pending money -30, not matching: none)
 ```
 
 ## U620 — A release forgets the fees that it gave back
@@ -11998,18 +11998,20 @@ Probe `tests/postgres/pending-fees.test.ts` › a correction that two people saw
 AssertionError [ERR_ASSERTION]: expected VR412 /was released after the proposal; propose again/, but the command succeeded: {"amount":"30","order_id":null,"movement_ref":"fee-<id>","collection_id":"<uuid>","corrected_amount":"20","exception_amount":"0","release_journal_id":null,"fee_reversal_journal_id":"<uuid>","corrected_fee_journal_id":"<uuid>","exception_reversal_journal_id":null,"corrected_exception_journal_id":null}
 ```
 
-## U626 — A collection is corrected below the fees that were taken from it
+## U626 — A collection is corrected below the fees that were taken from it, and the floors are gone too
 
 Mirrors the foundation's control: Financial specification: "Unexpected fee, reversal or chargeback above usable entitlement: record actual fact to a designated deficit/exception account with provenance".
 
 Edits:
 
 - `vr.collection_correction_evidence: IF false THEN -- UNSAFE: the fees are looked at later`
+- `vr.post_journal: -- UNSAFE: no floor on protected balances`
+- `vr.check_balance_row: IF false THEN -- UNSAFE: no floor on protected balances`
 
 Probe `tests/postgres/pending-fees.test.ts` › a collection is corrected with its fee on it, but not below it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR402 /fees of 300 are taken from the pending money of this collection, more than its corrected amount 250/, got VR402: approve_collection_correction: VR402 insufficient balance in P110 for this R02 journal
+AssertionError [ERR_ASSERTION]: expected VR402 /fees of 300 are taken from the pending money of this collection, more than its corrected amount 250/, got VR500: approve_collection_correction: VR500 collection <uuid> (PROVISIONAL, amount 250) does not match its journals (credits in force 1, releases in force 0, left of its pending money -50, not matching: none)
 ```
 
 ## U627 — The commit of a collection does not look at its fees

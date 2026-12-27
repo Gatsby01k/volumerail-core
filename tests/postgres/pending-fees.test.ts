@@ -228,5 +228,7 @@ describe('the fee of a collection that is still pending', () => {
                                          p_reference => '${c.collectionId}') AS id)
        UPDATE vr.collection SET state = 'AVAILABLE', release_journal_id = j.id FROM j WHERE collection_id = '${c.collectionId}'`),
       'VR500', /does not match its journals \(credits in force 1, releases in force 1, left of its pending money -30, not matching: none\)/);
+    await release(v, c, '700');
+    assert.deepEqual(await nonZero(v.book), { P100: 670n, M200: 670n, P110: 5000n, M210: 5000n });
   });
 });

@@ -20,6 +20,7 @@ import { loadMigrations, migrate } from '../../db/migrate.ts';
 import { scramVerifier } from '../../db/scram.ts';
 import { type Command, Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
+import { COMPLETE_STATEMENTS } from './history.ts';
 import { cutShort } from './shown.ts';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -1149,7 +1150,9 @@ export async function outboxTypes(tenant: string, aggregateId?: string): Promise
  *  - debit-normal balances equal credit-normal balances in total (the book balances);
  *  - each instruction is as far as its payment;
  *  - what payouts have taken of the velocity limits is their sum, wherever the window begins (0051);
- *  - the last `statements` find in a comparison what the whole account shows (0052).
+ *  - the last `statements` find in a comparison what the whole account shows (0052);
+ *  - its statements are complete as far as each of them says (0053);
+ *  - evidence of what is recorded already is answered without the book as it is by whoever holds it (0053).
  */
 export async function assertBookIntegrity(book: string, db: pg.Pool = admin, statements = 1_000): Promise<void> {
   const unbalanced = await db.query(
@@ -1190,6 +1193,8 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   assert.equal(apart.rowCount, 0, `instructions that are not as far as their payments: ${JSON.stringify(apart.rows)}`);
   await assertVelocity(book, db);
   await assertComparisons(book, db, statements);
+  await assertProgress(book, db);
+  await assertAnswers(book, db);
 }
 
 /** What a payout still may take of the book's window (0017), against the payouts themselves: the totals of 0051, and the window
@@ -1314,6 +1319,55 @@ export async function assertComparisons(book: string, db: pg.Pool = admin, n = 1
     assert.deepEqual(r.found, r.whole, `the comparison of the statement from ${r.statement} differs from the whole account`);
     assert.deepEqual(r.gaps, r.whole_gaps, `the gaps of the statement from ${r.statement} differ from the whole account`);
     assert.equal(r.before, r.whole_before, `the statement from ${r.statement} follows another comparison`);
+  }
+}
+
+/** How far the statements of the account are complete, as the kernel follows them (0053), against all of them. */
+export async function assertProgress(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regclass('vr.statement_progress') IS NOT NULL`, [], db)) return; // before 0053
+  const [followed, all] = await Promise.all(['vr.statement_progress', `(${COMPLETE_STATEMENTS})`].map((from) => scalar<string | null>(
+    `SELECT (SELECT x.last_from AT TIME ZONE 'UTC' || ' to ' || x.until AT TIME ZONE 'UTC' FROM ${from} x
+              WHERE x.perimeter_id = b.perimeter_id) FROM vr.book b WHERE b.book_id = $1`, [book], db)));
+  assert.equal(followed, all, 'the last complete statement of the account is another one');
+}
+
+/** What a command decides about evidence while it holds the book (0040, 0041, 0049): the movement that the evidence repeats, or
+ *  nothing if the books do not hold it, or if the evidence contradicts them and is refused. */
+const UNDER_THE_LOCK = `
+  CREATE OR REPLACE FUNCTION pg_temp.under_the_lock(o vr.observation) RETURNS vr.external_movement LANGUAGE plpgsql AS $$
+  DECLARE m vr.external_movement; credit boolean := o.assertion IN ('PREFUND_RECEIPT', 'COLLECTION_CREDIT');
+  BEGIN
+    IF o.asset_id <> (SELECT b.asset_id FROM vr.book b WHERE b.perimeter_id = o.perimeter_id) THEN RETURN NULL; END IF;
+    m := vr.movement_replay(o.tenant_id, o.perimeter_id, o.movement_ref, CASE WHEN credit THEN 'CREDIT' ELSE 'DEBIT' END, o.amount,
+                            CASE WHEN o.assertion IN ('EXECUTED', 'FEE') THEN vr.instruction_named(o.tenant_id, o) END);
+    IF m.movement_ref IS NOT NULL AND NOT credit THEN
+      PERFORM vr.require_same_debit(m, o);
+    ELSIF m.classification <> (CASE o.assertion WHEN 'PREFUND_RECEIPT' THEN 'PREFUND' ELSE 'COLLECTION' END)
+       OR EXISTS (SELECT 1 FROM vr.collection x WHERE x.perimeter_id = o.perimeter_id AND x.movement_ref = o.movement_ref
+                     AND x.payer_ref <> o.payer_ref) THEN
+      RETURN NULL;
+    END IF;
+    RETURN m;
+  EXCEPTION WHEN SQLSTATE 'VR409' OR SQLSTATE 'VR412' THEN
+    RETURN NULL;
+  END $$`;
+
+/** The answer that evidence gets without the book, against the one that it gets under its lock, for the last `n` reports. */
+export async function assertAnswers(book: string, db: pg.Pool = admin, n = 1_000): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regprocedure('vr.recorded_as_said(vr.observation)') IS NOT NULL`, [], db)) return; // before 0053
+  const c = await db.connect();
+  try {
+    await c.query(UNDER_THE_LOCK);
+    const { rows } = await c.query<{ said: string; known: unknown; held: unknown }>(`
+      SELECT concat_ws(' ', (q.o).assertion, 'of', (q.o).amount) AS said, to_jsonb(vr.recorded_as_said(q.o)) AS known,
+             to_jsonb(pg_temp.under_the_lock(q.o)) AS held
+        FROM (SELECT x AS o FROM vr.observation x JOIN vr.book b ON b.perimeter_id = x.perimeter_id
+               WHERE b.book_id = $1 AND x.movement_ref IS NOT NULL AND x.authenticity = 'VERIFIED'
+                 AND x.assertion IN ('PREFUND_RECEIPT', 'COLLECTION_CREDIT', 'COLLECTION_FEE', 'EXECUTED', 'FEE')
+               ORDER BY x.received_at DESC LIMIT $2) q`, [book, n]);
+    for (const r of rows) assert.deepEqual(r.known, r.held, `${r.said} is answered in another way without the book`);
+  } finally {
+    c.release();
   }
 }
 

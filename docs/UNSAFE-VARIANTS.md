@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 642 killed, 47 held, 689 in total.**
+**Result: every variant behaved as expected — 669 killed, 48 held, 717 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -423,8 +423,8 @@ These variants show that these particular defects are detected. They do not show
 | U406 | A statement keeps the book going before anybody compared it | A statement shows the account once it was compared with the books | KILLED | **KILLED** |
 | U407 | A statement with breaks holds the money after two people decided on them | What differs freezes the perimeter, and two people lift that; the stop is only for a statement that is not here | KILLED | **KILLED** |
 | U408 | A later statement covers for an earlier one | The statements are complete until the first that is not | KILLED | **KILLED** |
-| U409 | A time without a statement is passed over | A new version of a statement that leaves a hole behind it ends what the statements show, whenever the later one was compared | KILLED | **KILLED** |
-| U410 | An earlier version of a statement is read | A period is shown by the last export of it | KILLED | **KILLED** |
+| U409 | Whoever decides is not shown a time without a statement | A new version of a statement that leaves a hole behind it ends what the statements show, whenever the later one was compared | KILLED | **KILLED** |
+| U410 | Whoever decides is shown an earlier version of a statement | A period is shown by the last export of it | KILLED | **KILLED** |
 | U411 | A book that never had a statement is never late | Without any statement the time counts from the first movement | KILLED | **KILLED** |
 | U412 | Each movement gives a book without a statement more time | Without any statement the time counts from the first movement, not from the last | KILLED | **KILLED** |
 | U413 | Any limit is raised past the stop, together with the two of the statements | Past the stop only the time without a statement may be raised | KILLED | **KILLED** |
@@ -498,9 +498,9 @@ These variants show that these particular defects are detected. They do not show
 | U481 | The statement of the same day answers what was heard | Only a complete statement that begins after the evidence shows that no debit came | KILLED | **KILLED** |
 | U482 | A statement that nobody compared yet is not read | A line that names the payment counts from the moment that it is recorded | KILLED | **KILLED** |
 | U483 | The return of a debit that the books lack is not told | A line that names a debit of the payment is about the payment | KILLED | **KILLED** |
-| U484 | A statement with a hole matches a payment | Only a complete statement matches a payment | KILLED | **KILLED** |
-| U485 | A statement matches a payment before anybody compared it | Only a statement that was compared matches a payment | KILLED | **KILLED** |
-| U486 | A statement behind a hole counts | Each statement counts only if every one before it is complete: the debit can be in the hole | KILLED | **KILLED** |
+| U484 | Any statement matches a payment, whole or not | Only a complete statement matches a payment | KILLED | **KILLED** |
+| U485 | A line is a conflict of its payment before anybody compared its statement | Only a complete statement says that the books lack a movement; until then the line waits to be looked into | KILLED | **KILLED** |
+| U486 | The next statement ends the search for a debit without a name, whole or not | What a statement does not show, only a complete one after the result shows | KILLED | **KILLED** |
 | U487 | Only a receipt that names the order counts | A receipt that names the payment's execution is about the payment, whichever order it names | KILLED | **KILLED** |
 | U488 | A second receipt of a rebuilt payment is forgotten | A payment that was rebuilt from one receipt is a conflict as long as another one says something else | KILLED | **KILLED** |
 | U489 | The backup answers before the resume | After a restore nobody hears of a payment before the receipts are complete and two people resume | KILLED | **KILLED** |
@@ -644,7 +644,7 @@ These variants show that these particular defects are detected. They do not show
 | U627 | The commit of a collection does not look at its fees | At COMMIT a collection has at least the fees that were taken from it, whoever writes it | KILLED | **KILLED** |
 | U628 | The commit of a fee does not look at the pending money | At COMMIT a fee on pending money is covered by its collection, whoever writes it | KILLED | **KILLED** |
 | U629 | The sender asks again with the key of a request that may have left | A request that may have left goes out again only if the kernel allows another send | KILLED | **KILLED** |
-| U630 | The sender goes on when the kernel refuses | A payment is sent only on an answer of authorize_send | KILLED | **KILLED** |
+| U630 | The sender goes on when the kernel refuses | A payment is sent only on an answer of commit_dispatch or authorize_send to its key | KILLED | **KILLED** |
 | U631 | The sender writes its key down after it has asked | An answer that was lost with the sender is asked for again under the same key | KILLED | **KILLED** |
 | U632 | The sender marks its key as used once the request has left | Before a request leaves, the notes say that it may have | KILLED | **KILLED** |
 | U633 | The sender keeps the receipt once the request has left | Before a request leaves, its receipt is kept outside the database | KILLED | **KILLED** |
@@ -704,6 +704,34 @@ These variants show that these particular defects are detected. They do not show
 | U687 | Every comparison begins at the beginning | A comparison reads its own period, and not everything that the account has seen | KILLED | **KILLED** |
 | U688 | What came since the last comparison is looked for among all statements | A comparison reads its own period, and not everything that the account has seen | KILLED | **KILLED** |
 | U689 | A line is looked up among the lines of all merchants | What another account calls its lines costs this one nothing | KILLED | **KILLED** |
+| U690 | The outcome of a send holds nothing | What a payment has come to stands, whatever a sender reports of its request | KILLED | **KILLED** |
+| U691 | The outcome of a send takes the instruction before the order | Whoever holds rows of a payment has taken them in one order | KILLED | **KILLED** |
+| U692 | The outcome of a send waits for the book | A book is held by what changes its money, and by nobody else | KILLED | **KILLED** |
+| U693 | Evidence of what is recorded already waits for the book | A book is held by what changes its money, and by nobody else | KILLED | **KILLED** |
+| U694 | Evidence with another amount is answered as recorded | What contradicts the books is refused, also when its movement is recorded already | KILLED | **KILLED** |
+| U695 | Evidence in another currency is answered as recorded | What contradicts the books is refused, also when its movement is recorded already | KILLED | **KILLED** |
+| U696 | Evidence of something else is answered as recorded | What contradicts the books is refused, also when its movement is recorded already | KILLED | **KILLED** |
+| U697 | Evidence that names another execution is answered as recorded | What contradicts the books is refused, also when its movement is recorded already | KILLED | **KILLED** |
+| U698 | The fee of another collection is answered as recorded | What contradicts the books is refused, also when its movement is recorded already | KILLED | **KILLED** |
+| U699 | A collection from another payer is looked up as recorded | What says something else than the books is decided while the book is held | KILLED | **KILLED** |
+| U700 | What the books could not explain is answered as recorded for a payment that has its name | What contradicts the books is refused, also when its movement is recorded already | HELD | **HELD** |
+| U701 | The commit of a dispatch gives the payload again without asking what holds now | A stop holds for whoever asks next, also under the same key | KILLED | **KILLED** |
+| U702 | The commit of a dispatch hands out the payload and does not write the send down | Every request that is handed out is on record with its key | KILLED | **KILLED** |
+| U703 | What the sender knows as sent goes out again when the database has forgotten it | A key that is marked as used means that the request may have left, whatever the database knows | KILLED | **KILLED** |
+| U704 | What was complete stays complete when a statement comes in again | Another version of a statement counts only after its comparison, and what is behind it only after that | KILLED | **KILLED** |
+| U705 | A statement that comes in changes nothing until it is compared | Another version of a statement counts only after its comparison, and what is behind it only after that | KILLED | **KILLED** |
+| U706 | The first version of a statement counts | A period is shown by the last export of it | KILLED | **KILLED** |
+| U707 | What a statement goes on from is read in its first version | A statement follows the last export of the one before it | KILLED | **KILLED** |
+| U708 | The first comparison of a statement counts | What a statement lacked when it was compared first can be there when it is compared again | KILLED | **KILLED** |
+| U709 | Two that are written at the same time do not wait for each other | How far the statements are complete is found with every statement and comparison written before | KILLED | **KILLED** |
+| U710 | Each statement is followed from the first one on | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
+| U711 | The next statement is looked for with a condition that no index helps with | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
+| U712 | Each payment finds again how far the statements are complete | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
+| U713 | A debit without a name is looked for from the first statement on | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
+| U714 | A debit without a name is looked for only on the last complete statement and behind it | A debit can be on every statement since the one in which the payment was sent | KILLED | **KILLED** |
+| U715 | Of statements that overlap only the last one is looked at for a debit without a name | Only up to the last complete statement does each one begin where the one before it ended | KILLED | **KILLED** |
+| U716 | The check of a statement for holes and overlaps keeps one plan for all of them | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
+| U717 | A plan expects an account of average size in the statements | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -6003,7 +6031,7 @@ Mirrors the foundation's control: Financial specification: "recorded once per **
 
 Edits:
 
-- `vr.movement_replay: IF false THEN -- UNSAFE: replays do not follow the correction`
+- `vr.movement_now: IF false THEN -- UNSAFE: replays do not follow the correction`
 
 Probe `tests/postgres/collection-corrections.test.ts` › a released collection recorded too high is corrected by two people: **failed**
 
@@ -6317,7 +6345,7 @@ Mirrors the foundation's control: Financial specification: "recorded once per **
 
 Edits:
 
-- `vr.movement_replay: IF false THEN -- UNSAFE: replays do not follow the correction`
+- `vr.movement_now: IF false THEN -- UNSAFE: replays do not follow the correction`
 
 Probe `tests/postgres/fee-corrections.test.ts` › the fee of a payment recorded too high is corrected by two people: **failed**
 
@@ -6673,7 +6701,7 @@ Mirrors the foundation's control: Financial specification: "recorded once per **
 
 Edits:
 
-- `vr.movement_replay: SELECT * INTO m FROM vr.external_movement WHERE -- UNSAFE: replays do not follow the correction`
+- `vr.movement_now: SELECT * INTO m FROM vr.external_movement WHERE -- UNSAFE: replays do not follow the correction`
 
 Probe `tests/postgres/debit-corrections.test.ts` › a payment whose debit was another amount than ordered is not executed by it: **failed**
 
@@ -7654,7 +7682,7 @@ Mirrors the foundation's control: Financial specification: "Missing or conflicti
 
 Edits:
 
-- `vr.statement_coverage: s.state <> 'NOT_COMPARED' /* UNSAFE: a hole in it does not matter */`
+- `vr.follow_statements: EXIT WHEN NOT FOUND /* UNSAFE: a hole in it does not matter */`
 
 Probe `tests/postgres/late-statements.test.ts` › only complete statements count, one after another: **failed**
 
@@ -7672,13 +7700,24 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
   ]
 ```
 
+Probe `tests/postgres/payment-status.test.ts` › a statement that is not compared, not verified: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'EXECUTED, MATCHED: NONE'
+- 'EXECUTED, PENDING: NONE'
+             ^
+```
+
 ## U406 — A statement keeps the book going before anybody compared it
 
 Mirrors the foundation's control: Operational controls: "ingest every available statement period within one business day".
 
 Edits:
 
-- `vr.statement_coverage: s.state <> 'INCOMPLETE' /* UNSAFE: compared or not */`
+- `vr.follow_statements: EXIT WHEN v_state = 'INCOMPLETE' /* UNSAFE: compared or not */`
 
 Probe `tests/postgres/late-statements.test.ts` › only complete statements count, one after another: **failed**
 
@@ -7690,11 +7729,22 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 - 'STOPPED'
 ```
 
+Probe `tests/postgres/payment-status.test.ts` › a statement that is not compared, not verified: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'EXECUTED, MATCHED: NONE'
+- 'EXECUTED, PENDING: NONE'
+             ^
+```
+
 ## U407 — A statement with breaks holds the money after two people decided on them
 
 Edits:
 
-- `vr.statement_coverage: s.state = 'MATCHED' /* UNSAFE: breaks count as no statement */`
+- `vr.follow_statements: v_state <> 'MATCHED' /* UNSAFE: breaks count as no statement */`
 
 Probe `tests/postgres/late-statements.test.ts` › only complete statements count, one after another: **failed**
 
@@ -7716,25 +7766,7 @@ Mirrors the foundation's control: Operational controls: "ingest every available 
 
 Edits:
 
-- `vr.statement_coverage: s.state IN ('MATCHED', 'BREAKS') AS so_far /* UNSAFE: whatever came before */`
-
-Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
-
-```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
-+ actual - expected
-
-+ '<time>'
-- null
-```
-
-## U409 — A time without a statement is passed over
-
-Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
-
-Edits:
-
-- `vr.statement_chain: WHEN NOT n.known /* UNSAFE: only the last comparison knows of holes */ THEN 'INCOMPLETE'`
+- `vr.follow_statements: EXIT WHEN NOT FOUND /* UNSAFE: whatever is missing before it */`
 
 Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
 
@@ -7746,7 +7778,30 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 - 'STOPPED'
 ```
 
-## U410 — An earlier version of a statement is read
+Probe `tests/postgres/payment-status.test.ts` › a statement behind a hole proves nothing: **passed**
+
+## U409 — Whoever decides is not shown a time without a statement
+
+Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `vr.statement_chain: WHEN NOT n.known /* UNSAFE: only the last comparison knows of holes */ THEN 'INCOMPLETE'`
+
+Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   '<time>',
+    '<time>',
+-   '<time>'
+  ]
+```
+
+## U410 — Whoever decides is shown an earlier version of a statement
 
 Edits:
 
@@ -7755,11 +7810,14 @@ Edits:
 Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
-+ '<time>'
-- null
+  [
++   '<time>',
+    '<time>',
+-   '<time>'
+  ]
 ```
 
 ## U411 — A book that never had a statement is never late
@@ -9358,7 +9416,7 @@ Mirrors the foundation's control: Public API: "the UI must not show unqualified 
 
 Edits:
 
-- `vr.payment_account: m.debited = m.returned, s.complete, s.until /* UNSAFE: it ends after it */)`
+- `vr.payment_account: m.debited = m.returned, s.until /* UNSAFE: it ends after it */)`
 
 Probe `tests/postgres/payment-status.test.ts` › evidence that nobody decided takes the permission: **failed**
 
@@ -9380,7 +9438,7 @@ Mirrors the foundation's control: Public API: "the UI must not show unqualified 
 
 Edits:
 
-- `vr.payment_claims: WHERE s.statement_id = (n.l).statement_id AND s.statement_id = ANY (p_complete) /* UNSAFE */ AND`
+- `vr.payment_claims: WHERE x.statement_id = (n.l).statement_id AND x.period_from <= p_last_from /* UNSAFE */ AND`
 
 Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
 
@@ -9427,13 +9485,13 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
   ]
 ```
 
-## U484 — A statement with a hole matches a payment
+## U484 — Any statement matches a payment, whole or not
 
 Mirrors the foundation's control: Screens, reconciliation: "Incomplete export cannot show 'all matched'".
 
 Edits:
 
-- `vr.complete_statements: c.state <> 'NOT_COMPARED' /* UNSAFE: a hole in it does not matter */`
+- `vr.payment_movements: /* UNSAFE: whole or not */`
 
 Probe `tests/postgres/payment-status.test.ts` › a statement that is not compared, not verified: **failed**
 
@@ -9446,42 +9504,54 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
              ^
 ```
 
-## U485 — A statement matches a payment before anybody compared it
+Probe `tests/postgres/payment-status.test.ts` › a statement behind a hole proves nothing: **passed**
+
+## U485 — A line is a conflict of its payment before anybody compared its statement
 
 Mirrors the foundation's control: Screens, reconciliation: "Incomplete export cannot show 'all matched'".
 
 Edits:
 
-- `vr.complete_statements: c.state <> 'INCOMPLETE' /* UNSAFE: compared or not */`
+- `vr.payment_claims: true /* UNSAFE: compared or not */`
 
-Probe `tests/postgres/payment-status.test.ts` › a statement that is not compared, not verified: **failed**
+Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
-+ 'EXECUTED, MATCHED: NONE'
-- 'EXECUTED, PENDING: NONE'
-             ^
+  [
+    'EXECUTED, PENDING: NONE',
+    'EXECUTED, PENDING: NONE',
+    'EXECUTED, PENDING: NONE',
++   'EXECUTED, CONFLICT: INVESTIGATE',
++   'EXECUTED, CONFLICT: INVESTIGATE',
+-   'EXECUTED, PENDING: INVESTIGATE',
+-   'EXECUTED, PENDING: INVESTIGATE',
+    'EXECUTED, PENDING: NONE',
++   'CANCELLED, CONFLICT: INVESTIGATE'
+-   'CANCELLED, PENDING: INVESTIGATE'
 ```
 
-## U486 — A statement behind a hole counts
+## U486 — The next statement ends the search for a debit without a name, whole or not
 
-Mirrors the foundation's control: Screens, reconciliation: "Incomplete export cannot show 'all matched'".
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
 
 Edits:
 
-- `vr.complete_statements: c.state IN ('MATCHED', 'BREAKS') /* UNSAFE: each on its own */`
+- `vr.payment_claims: true /* UNSAFE: whole or not */`
 
-Probe `tests/postgres/payment-status.test.ts` › a statement behind a hole proves nothing: **failed**
+Probe `tests/postgres/payment-status.test.ts` › such a debit is looked for in every statement: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
-+ 'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT'
-- 'CANCELLED, PENDING: INVESTIGATE'
-              ^
+  [
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    '<time>'
+  ]
 ```
 
 ## U487 — Only a receipt that names the order counts
@@ -10085,7 +10155,7 @@ Mirrors the foundation's control: Public API: "the UI must not show unqualified 
 
 Edits:
 
-- `vr.payment_account: m.debited = 0 /* UNSAFE: it has its debit */, s.complete`
+- `vr.payment_account: m.debited = 0 /* UNSAFE: it has its debit */, s.last_from`
 
 Probe `tests/postgres/payment-status.test.ts` › where a statement does not say which payment a line is about: **failed**
 
@@ -11281,22 +11351,17 @@ Mirrors the foundation's control: Financial specification: "File checksum alone 
 
 Edits:
 
-- `vr.statement_chain: true /* UNSAFE */`
+- `vr.statements_complete: -- UNSAFE: whatever is known of the processor`
 
 Probe `tests/postgres/integrations.test.ts` › a statement counts as complete only if a missing line of it would be noticed: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 + actual - expected
 
-  {
-+   gaps: [],
-+   state: 'MATCHED'
--   gaps: [
--     'NOT_GUARANTEED'
--   ],
--   state: 'INCOMPLETE'
-  }
++ 'EXECUTED, MATCHED: NONE by null'
+- 'EXECUTED, PENDING: NONE by null'
+             ^
 ```
 
 ## U581 — A payment is dispatched through another integration than its own
@@ -11986,7 +12051,7 @@ Mirrors the foundation's control: Safe retry and authority table, provider compl
 
 Edits:
 
-- `vr.movement_replay: NULL; -- UNSAFE: as it was recorded`
+- `vr.movement_now: NULL; -- UNSAFE: as it was recorded`
 
 Probe `tests/postgres/pending-fees.test.ts` › is taken from its pending money, stops nothing: **failed**
 
@@ -13457,19 +13522,22 @@ Edits:
 
 - `vr.not_shown: v_from bigint := -9223372036854775808; -- UNSAFE: the beginning, wherever the last one ended`
 
-Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, after fifteen hundred others: **failed**
+Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, and a payment the statements around it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: the comparison reads more than 200 rows of these tables
+AssertionError [ERR_ASSERTION]: these commands read more than a thousand rows of these tables
 + actual - expected
 
-+ [
-+   'external_movement',
-+   'observation',
-+   'statement',
-+   'statement_line'
-+ ]
-- []
+  [
+    'approve_unfreeze statement',
+    'approve_unfreeze statement_comparison',
++   'compare_statement external_movement',
++   'compare_statement observation',
++   'compare_statement statement',
++   'compare_statement statement_line',
+    'propose_unfreeze statement',
+    'propose_unfreeze statement_comparison'
+  ]
 ```
 
 ## U688 — What came since the last comparison is looked for among all statements
@@ -13480,16 +13548,19 @@ Edits:
 
 - `DROP INDEX vr.statement_in_order`
 
-Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, after fifteen hundred others: **failed**
+Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, and a payment the statements around it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: the comparison reads more than 200 rows of these tables
+AssertionError [ERR_ASSERTION]: these commands read more than a thousand rows of these tables
 + actual - expected
 
-+ [
-+   'statement'
-+ ]
-- []
+  [
+    'approve_unfreeze statement',
+    'approve_unfreeze statement_comparison',
++   'compare_statement statement',
+    'propose_unfreeze statement',
+    'propose_unfreeze statement_comparison'
+  ]
 ```
 
 ## U689 — A line is looked up among the lines of all merchants
@@ -13510,4 +13581,566 @@ AssertionError [ERR_ASSERTION]: compare_statement reads more than 200 rows of th
 +   'statement_line'
 + ]
 - []
+```
+
+## U690 — The outcome of a send holds nothing
+
+Mirrors the foundation's control: Execution protocol, T3: "Out-of-order observations are evidence, not last-write-wins status updates.".
+
+Edits:
+
+- `vr.lock_payment: -- UNSAFE: it moves no money, so it holds nothing`
+
+Probe `tests/postgres/held-books.test.ts` › the outcome of a send and the result of the payment wait for each other: **failed**
+
+```text
+Error [KernelError]: record_dispatch_outcome: 23514 new row for relation "execution_instruction" violates check constraint "execution_instruction_terminal"
+```
+
+## U691 — The outcome of a send takes the instruction before the order
+
+Mirrors the foundation's control: Execution protocol, T4: "lock order, reservation, related accounts/obligation and recognition key".
+
+Edits:
+
+- `vr.lock_payment: PERFORM 1 FROM vr.execution_instruction WHERE instruction_id = p_instruction FOR UPDATE; -- UNSAFE: the other way round`
+
+Probe `tests/postgres/held-books.test.ts` › the rows of a payment are taken in one order: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the report of a send holds the instruction while it waits for the order
+
+0 !== 1
+```
+
+## U692 — The outcome of a send waits for the book
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr_api.record_dispatch_outcome: PERFORM vr.lock_instruction_chain(c.tenant_id, p_instruction_id); -- UNSAFE: as everybody else`
+
+Probe `tests/postgres/held-books.test.ts` › the outcome of a send is recorded while the book is held: **failed**
+
+```text
+Error [KernelError]: record_dispatch_outcome: 55P03 canceling statement due to lock timeout
+```
+
+## U693 — Evidence of what is recorded already waits for the book
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.recorded_as_said: IF false AND -- UNSAFE: only who holds the book may say so`
+
+Probe `tests/postgres/held-books.test.ts` › evidence of what is recorded already is answered while the book is held: **failed**
+
+```text
+Error [KernelError]: recognize_prefund: 55P03 canceling statement due to lock timeout
+```
+
+## U694 — Evidence with another amount is answered as recorded
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.recorded_as_said: IF m.asset_id -- UNSAFE: the reference says which movement it is`
+
+Probe `tests/postgres/held-books.test.ts` › evidence of what is recorded already is answered while the book is held: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected 55P03, but the command succeeded: {"replayed":true,"journal_id":"<uuid>"}
+```
+
+## U695 — Evidence in another currency is answered as recorded
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.recorded_as_said: /* UNSAFE: the reference says which movement it is */`
+
+Probe `tests/postgres/held-books.test.ts` › evidence of what is recorded already is answered while the book is held: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected 55P03, but the command succeeded: {"replayed":true,"journal_id":"<uuid>"}
+```
+
+## U696 — Evidence of something else is answered as recorded
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.recorded_as_said: -- UNSAFE: a debit is a debit`
+
+Probe `tests/postgres/held-books.test.ts` › evidence of what is recorded already is answered while the book is held: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected 55P03, but the command succeeded: {"outcome":"ALREADY_RECORDED","order_id":"<uuid>","replayed":true,"journal_id":"<uuid>"}
+```
+
+## U697 — Evidence that names another execution is answered as recorded
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.recorded_as_said: -- UNSAFE: whose debit it was is recorded already`
+
+Probe `tests/postgres/held-books.test.ts` › evidence of what is recorded already is answered while the book is held: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected 55P03, but the command succeeded: {"outcome":"ALREADY_RECORDED","order_id":null,"replayed":true,"journal_id":"<uuid>","classification":"EXCEPTION"}
+```
+
+## U698 — The fee of another collection is answered as recorded
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.recorded_as_said: -- UNSAFE: a fee is a fee`
+
+Probe `tests/postgres/held-books.test.ts` › evidence of what is recorded already is answered while the book is held: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected 55P03, but the command succeeded: {"outcome":"ALREADY_RECORDED","replayed":true,"journal_id":"<uuid>"}
+```
+
+## U699 — A collection from another payer is looked up as recorded
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.recorded_as_said: -- UNSAFE: money is money`
+
+Probe `tests/postgres/held-books.test.ts` › evidence of what is recorded already is answered while the book is held: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected 55P03, got VR409: recognize_collection: VR409 external movement credit-<id> was already recorded with different facts
+```
+
+## U700 — What the books could not explain is answered as recorded for a payment that has its name
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.recorded_as_said: /* UNSAFE: both name the same execution */`
+
+Held: an instruction keeps the name that the processor knows it by, and an order whose debit is booked as an unexplained one is not reconstructed (0036), so what names the same execution names the same payment.
+
+Probe `tests/postgres/held-books.test.ts` › evidence of what is recorded already is answered while the book is held: **passed**
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **passed**
+
+## U701 — The commit of a dispatch gives the payload again without asking what holds now
+
+Mirrors the foundation's control: Revocation and merchant-visible exceptions: "New creation, dispatch commitment and send authorization check the current tenant execution control under a common lock boundary".
+
+Edits:
+
+- `vr_api.commit_dispatch: IF p_send_key IS NOT NULL THEN -- UNSAFE: it was handed out, so it may be handed out again`
+
+Probe `tests/postgres/held-books.test.ts` › what is refused commits nothing, and a stop holds for whoever asks again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /paused/, but the command succeeded: {"payload":{"amount":"100","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":nul
+```
+
+## U702 — The commit of a dispatch hands out the payload and does not write the send down
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Blind POST resend, time-based failure or hold release".
+
+Edits:
+
+- `vr_api.commit_dispatch: IF p_send_key IS NOT NULL THEN -- UNSAFE: the first send needs no permission`
+
+Probe `tests/postgres/held-books.test.ts` › with a send key it commits the dispatch and answers as authorize_send does: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    events: [
+      'order.reserved',
+      'order.dispatch_committed',
+-     'order.send_authorized'
+    ],
+    journals: [
+      'J05',
+      'J06'
+    ],
+```
+
+## U703 — What the sender knows as sent goes out again when the database has forgotten it
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `modules/execution/sender.ts: if (false) { // UNSAFE: the database knows best`
+
+Probe `tests/postgres/processor.test.ts` › what the notes know as sent is held as in flight and not sent again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   true,
++   'ACKNOWLEDGED',
++   undefined
+-   false,
+-   'DISPATCH_COMMITTED',
+-   'VR412'
+  ]
+```
+
+## U704 — What was complete stays complete when a statement comes in again
+
+Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `vr.follow_statements: IF k.last_from IS NOT NULL THEN -- UNSAFE: it was complete already`
+
+Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ '<time>'
+- null
+```
+
+Probe `tests/postgres/complete-statements.test.ts` › seeded weeks: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: never seen: every statement is complete
+```
+
+## U705 — A statement that comes in changes nothing until it is compared
+
+Mirrors the foundation's control: Operational controls: "ingest every available statement period within one business day".
+
+Edits:
+
+- `vr.follow_statement: WHERE s.statement_id = NEW.statement_id AND TG_TABLE_NAME <> 'statement'; -- UNSAFE: that can wait`
+
+Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ '<time>'
+- null
+```
+
+Probe `tests/postgres/complete-statements.test.ts` › seeded weeks: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: never seen: every statement is complete
+```
+
+## U706 — The first version of a statement counts
+
+Edits:
+
+- `vr.follow_statements: x.period_from = v_next ORDER BY x.version LIMIT 1; -- UNSAFE: the first export counts`
+
+Probe `tests/postgres/late-statements.test.ts` › a shorter export of an earlier period leaves a hole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ '<time>'
+- null
+```
+
+Probe `tests/postgres/complete-statements.test.ts` › seeded weeks: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: never seen: every statement is complete
+```
+
+## U707 — What a statement goes on from is read in its first version
+
+Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `vr.follow_statements: ORDER BY x.period_from DESC, x.version LIMIT 1; -- UNSAFE: the first export counts`
+
+Probe `tests/postgres/complete-statements.test.ts` › a statement goes on from the last export of the one before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    '<time>',
++   '<time>'
+-   '<time>'
+  ]
+```
+
+## U708 — The first comparison of a statement counts
+
+Edits:
+
+- `vr.follow_statements: ORDER BY x.run_no LIMIT 1; -- UNSAFE: the first word counts`
+
+Probe `tests/postgres/complete-statements.test.ts` › seeded weeks: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the last complete statement of the account is another one
+  + actual - expected
+  
+  + '<time> to <time>'
+  - '<time> to <time>'
+  
+      at assertProgress (file://[repo]/tests/postgres/harness.ts:1331:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async week (file://[repo]/tests/postgres/complete-statements.test.ts:124:5)
+      at async TestContext.<anonymous> (file://[repo]/tests/postgres/complete-statements.test.ts:145:23)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '<time> to <time>',
+    expected: '<time> to <time>',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+```
+
+Probe `tests/postgres/payment-status.test.ts` › a statement behind a hole proves nothing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'CANCELLED, PENDING: INVESTIGATE'
+- 'CANCELLED, NOT_APPLICABLE: NEW_PAYMENT'
+              ^
+```
+
+## U709 — Two that are written at the same time do not wait for each other
+
+Mirrors the foundation's control: Execution protocol, T4: "lock order, reservation, related accounts/obligation and recognition key".
+
+Edits:
+
+- `vr.follow_statement: NULL; -- UNSAFE: whoever writes has the book`
+
+Probe `tests/postgres/complete-statements.test.ts` › two that are written at the same time wait for each other: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   '<time>',
+    '<time>',
+-   '<time>'
+  ]
+```
+
+## U710 — Each statement is followed from the first one on
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.follow_statements: IF false THEN -- UNSAFE: only the time that it takes`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, and a payment the statements around it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: these commands read more than a thousand rows of these tables
++ actual - expected
+
+  [
+    'approve_unfreeze statement',
+    'approve_unfreeze statement_comparison',
++   'compare_statement login_binding',
++   'compare_statement statement',
++   'compare_statement statement_comparison',
+    'propose_unfreeze statement',
+    'propose_unfreeze statement_comparison',
++   'record_statement login_binding',
++   'record_statement statement',
++   'record_statement statement_comparison'
+```
+
+## U711 — The next statement is looked for with a condition that no index helps with
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.follow_statements: x.period_from > coalesce(v_from, '-infinity') /* UNSAFE: the same, but checked only after the row security */ ORDER BY`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, and a payment the statements around it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: these commands read more than a thousand rows of these tables
++ actual - expected
+
+  [
+    'approve_unfreeze statement',
+    'approve_unfreeze statement_comparison',
++   'compare_statement statement',
+    'propose_unfreeze statement',
+    'propose_unfreeze statement_comparison',
++   'record_statement statement'
+  ]
+```
+
+## U712 — Each payment finds again how far the statements are complete
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.statements_complete: SELECT max(p.period_from), max(p.period_to) -- UNSAFE: only the time that it takes`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, and a payment the statements around it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: these commands read more than a thousand rows of these tables
++ actual - expected
+
+  [
++   'accept_payout login_binding',
++   'accept_payout statement',
++   'accept_payout statement_comparison',
++   'accept_refund login_binding',
++   'accept_refund statement',
++   'accept_refund statement_comparison',
+    'approve_unfreeze statement',
+    'approve_unfreeze statement_comparison',
++   'authorize_send login_binding',
++   'authorize_send statement',
+```
+
+## U713 — A debit without a name is looked for from the first statement on
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.payment_claims: /* UNSAFE: only the time that it takes */`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, and a payment the statements around it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: these commands read more than a thousand rows of these tables
++ actual - expected
+
+  [
++   'accept_payout statement',
+    'approve_unfreeze statement',
+    'approve_unfreeze statement_comparison',
++   'authorize_send statement',
++   'commit_dispatch statement',
++   'payment_status statement',
+    'propose_unfreeze statement',
+    'propose_unfreeze statement_comparison'
+  ]
+```
+
+## U714 — A debit without a name is looked for only on the last complete statement and behind it
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: /* UNSAFE: whenever it was sent */`
+
+Probe `tests/postgres/payment-status.test.ts` › such a debit is looked for in every statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    '<time>'
+  ]
+```
+
+## U715 — Of statements that overlap only the last one is looked at for a debit without a name
+
+Mirrors the foundation's control: Public API: "the UI must not show unqualified failure or retry permission".
+
+Edits:
+
+- `vr.payment_claims: c.period_from <= a.sent_after /* UNSAFE: whole or not */`
+
+Probe `tests/postgres/payment-status.test.ts` › such a debit is looked for in every statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'NOT_EXECUTED, PENDING: NEW_PAYMENT',
+-   'NOT_EXECUTED, PENDING: INVESTIGATE',
+    '<time>'
+  ]
+```
+
+## U716 — The check of a statement for holes and overlaps keeps one plan for all of them
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.statement_gaps: -- UNSAFE: only the time that it takes`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, and a payment the statements around it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: these commands read more than a thousand rows of these tables
++ actual - expected
+
+  [
+    'approve_unfreeze statement',
+    'approve_unfreeze statement_comparison',
++   'compare_statement statement',
+    'propose_unfreeze statement',
+    'propose_unfreeze statement_comparison'
+  ]
+```
+
+## U717 — A plan expects an account of average size in the statements
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `ALTER TABLE vr.statement ALTER COLUMN perimeter_id RESET (n_distinct)`
+
+Probe `tests/postgres/bounded-reads.test.ts` › is planned as if the merchant alone excluded nothing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'notification_delivery.channel_id',
+-   'statement.perimeter_id'
+  ]
 ```

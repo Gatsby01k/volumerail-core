@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0052).
+// rows written before them (0030 to 0053).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -999,6 +999,63 @@ describe('migrations', () => {
       assert.equal(BigInt(open_from!), BigInt(seen_until!) + 1n);
       await assertBookIntegrity(w.book, db);
     }
+  });
+
+  test('0053 applies over statements in every state: each account is complete as far as before, so what is said of its payments '
+     + 'stays the same, and the next statement goes on from there', async () => {
+    const database = await databaseAt('vr_upgrade', '0052');
+    const db = adminFor(database);
+    const days = Array.from({ length: 5 }, (_, n) => new Date(Date.now() - (5 - n) * 86_400_000).toISOString());
+    type Shown = [from: number, to: number, o?: { compared?: false; pageCount?: number }];
+    const show = async (w: MerchantWorld, [from, to, o = {}]: Shown) => {
+      const s = await exportStatement(w, [], {
+        from: days[from]!, to: days[to]!, collectedAt: new Date().toISOString(), pageCount: o.pageCount ?? 1, db });
+      if (o.compared !== false) await compareStatement(w, s);
+    };
+    // Until which day the statements of an account are complete, and the statements.
+    const accounts: [until: number | null, ...Shown[]][] = [
+      [null],
+      [4, [0, 1], [1, 3], [3, 4]],
+      [1, [0, 1], [2, 3]], // a hole
+      [1, [0, 1], [1, 2, { compared: false }], [2, 3]],
+      [1, [0, 1], [1, 2, { pageCount: 2 }], [2, 3]],
+      [null, [0, 1], [1, 2], [0, 1, { compared: false }]], // the first one again
+      [1, [0, 2], [2, 3], [0, 1]], // and shorter
+      [null, [0, 1, { pageCount: 2 }], [1, 2]],
+    ];
+    const worlds: { w: MerchantWorld; until: number | null; orders: string[] }[] = [];
+    for (const [until, ...statements] of accounts) {
+      const w = await merchantWorld({ database });
+      await prefund(w, '100');
+      const [p, failed] = [await payout(w, { amount: '10' }), await payout(w, { amount: '20' })];
+      for (const x of [p, failed]) await dispatch(w, x.instruction_id, 'UNKNOWN');
+      await notExecuted(w, failed.provider_execution_id);
+      for (const s of statements) await show(w, s);
+      worlds.push({ w, until, orders: [p.order_id, failed.order_id] });
+    }
+    const said = async () => Promise.all(worlds.map(async ({ w, orders }) => ({
+      coverage: await row(`SELECT c.complete_until, c.alert_at, c.stops_at, c.level
+                             FROM vr.book b, vr.statement_coverage(b, clock_timestamp()) c WHERE b.book_id = $1`, [w.book], db),
+      payments: await Promise.all(orders.map(async (o) => {
+        const { as_of, evidence, ...rest } = await w.api.call<{ as_of: string; evidence: { statements_until: string | null } }>('payment_status', [o]);
+        assert.ok(as_of);
+        return { ...rest, statements_until: evidence.statements_until };
+      })),
+    })));
+    const shownUntil = (x: { payments: { statements_until: string | null }[] }) => x.payments[0]!.statements_until?.slice(0, 19);
+    const before = await said();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0053_held_for_less');
+    assert.deepEqual(await said(), before);
+    for (const [i, { w, until }] of worlds.entries()) {
+      assert.equal(shownUntil(before[i]!), until === null ? undefined : days[until]!.slice(0, 19), `account ${i}`);
+      await assertBookIntegrity(w.book, db);
+    }
+    // The one that nobody had compared comes in again and is compared: the one behind it counts as well.
+    const { w } = worlds[3]!;
+    await show(w, [1, 2]);
+    await assertBookIntegrity(w.book, db);
+    assert.equal(shownUntil((await said())[3]!), days[3]!.slice(0, 19));
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

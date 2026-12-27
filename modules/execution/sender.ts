@@ -3,17 +3,18 @@
 //
 // The order of the steps is what makes a crash between any two of them safe:
 //
-//   1. commit_dispatch       from here on the payment may be executed;
-//   2. write down a send key outside the database, before asking;
-//   3. authorize_send(key)   an answer that is lost is asked for again under the same key;
-//   4. store the receipt, so that a restore of the database knows of the payment;
-//   5. mark the key as used: from here on the request may be on its way, and the key is never asked with again;
-//   6. submit;
-//   7. record_dispatch_outcome.
+//   1. write down a send key outside the database, before asking;
+//   2. commit_dispatch(key)  from here on the payment may be executed. An answer that is lost is asked for again under the
+//                            same key; for a payment that is committed already, authorize_send(key) gives the answer;
+//   3. store the receipt, so that a restore of the database knows of the payment;
+//   4. mark the key as used: from here on the request may be on its way, and the key is never asked with again;
+//   5. submit;
+//   6. record_dispatch_outcome.
 //
 // A sender that starts again finds the last key. If it was not used, nothing has left and the same key gets the
 // same answer. If it was used, the request may have arrived: the payment is in doubt (UNKNOWN), and only the
-// kernel says whether the same request may go out once more, under another key.
+// kernel says whether the same request may go out once more, under another key. If the database knows of no send
+// although a key was used, it was restored from before that send: the dispatch is committed and nothing goes out.
 //
 // Two senders of one payment may share the notes, and with them a key and the kernel's answer. The one that marks
 // the key sends; the other one does not.
@@ -65,7 +66,7 @@ export interface Sent {
   refused?: { code: string; message: string };
 }
 
-export type Step = 'committed' | 'key written' | 'authorized' | 'receipt kept' | 'key used' | 'submitted' | 'reported';
+export type Step = 'key written' | 'authorized' | 'receipt kept' | 'key used' | 'submitted' | 'reported';
 
 export interface SenderOptions {
   /** Test hook: runs after each step. If it throws, the sender has died there. */
@@ -106,18 +107,18 @@ export async function send(k: Kernel, adapter: Adapter, store: DispatchStore, in
     let held = await read(k, instructionId);
     // The kernel holds a payment to the integration it was written for; so does the sender, before it asks for it.
     if (held.integration !== adapter.integration) throw new Error('this payment goes out through another integration');
-    if (held.state === 'PREPARED') {
+    let last = await store.lastKey(instructionId);
+    if (held.state === 'PREPARED' && last?.used) {
+      // The database was restored from before the send, which it knows nothing of. The payment may have been executed.
       await certain(k, 'commit_dispatch', [instructionId], attempts);
-      await after('committed');
       held = await read(k, instructionId);
     }
-    let last = await store.lastKey(instructionId);
     if (held.state === 'DISPATCH_COMMITTED' && last?.used) {
       // An earlier run died after the request may have left. What became of it is not known.
       await certain(k, 'record_dispatch_outcome', [instructionId, 'UNKNOWN'], attempts);
       held = await read(k, instructionId);
     }
-    if (held.state !== 'DISPATCH_COMMITTED' && held.state !== 'UNKNOWN') return await state(false);
+    if (!['PREPARED', 'DISPATCH_COMMITTED', 'UNKNOWN'].includes(held.state)) return await state(false);
 
     if (!last || last.used) {
       const key = `send-${randomUUID()}`;
@@ -125,7 +126,8 @@ export async function send(k: Kernel, adapter: Adapter, store: DispatchStore, in
       last = { key, used: false };
       await after('key written');
     }
-    const answer = await certain<{ payload: Instruction }>(k, 'authorize_send', [instructionId, last.key], attempts);
+    const answer = await certain<{ payload: Instruction }>(k, held.state === 'PREPARED' ? 'commit_dispatch' : 'authorize_send',
+      [instructionId, last.key], attempts);
     await after('authorized');
     const { state: _, integration, ...identity } = held;
     await store.keep({ receipt_ref: `receipt:${instructionId}`, ...identity, ...(integration === null ? {} : { integration }) });

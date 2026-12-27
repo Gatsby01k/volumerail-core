@@ -6,6 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as timer } from 'node:timers/promises';
 import type pg from 'pg';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
 import { EvidenceWorker } from '../../modules/execution/evidence.ts';
@@ -187,9 +188,10 @@ export async function load(e: Environment): Promise<Outcome> {
   };
 
   // The programs of each book. They run until they are told to stop.
-  let running = true;
+  const end = new AbortController();
+  const rest = (ms: number): Promise<void> => timer(ms, undefined, { signal: end.signal }).catch(() => undefined);
   const loop = async (pause: number, step: () => Promise<unknown>): Promise<void> => {
-    while (running) if (await step() !== true) await sleep(pause);
+    while (!end.signal.aborted) if (await step() !== true) await rest(pause);
   };
   const programs = (b: Book): Promise<void>[] => [
     ...Array.from({ length: AT_A_TIME }, () => loop(5, async () => {
@@ -213,7 +215,7 @@ export async function load(e: Environment): Promise<Outcome> {
     loop(1_000, async () => b.processor.later()),
     loop(5_000, async () => { await b.worker.ask(b.adapter); }),
     loop(20, async () => (await deliverOnce(b.notifier, { send: async () => ({ status: 200 }) }, SECRETS, { limit: 100 })).length > 0),
-    loop(e.statementEvery * 1000, async () => { await sleep(e.statementEvery * 500); if (running) await statement(b); }),
+    loop(e.statementEvery * 500, async () => { await rest(e.statementEvery * 500); if (!end.signal.aborted) await statement(b); }),
     loop(1_000, async () => { // the timers of operations, far more often than they would run
       await b.w.recon.call('check_statement_coverage', []);
       await b.w.recon.call('check_overdue_work', []);
@@ -277,9 +279,9 @@ export async function load(e: Environment): Promise<Outcome> {
   await Promise.race([failed, Promise.all(asked)]);
   const last = performance.now();
   await Promise.race([failed, done()]);
-  const end = performance.now();
+  const finished = performance.now();
   measuring = false;
-  running = false;
+  end.abort();
   await Promise.all([watched, ...started]);
 
   // Nothing was lost, doubled or left open, and the processor's books agree.
@@ -295,7 +297,7 @@ export async function load(e: Environment): Promise<Outcome> {
   for (const t of times.values()) t.sort((a, b) => a - b);
   const commands = [...times].filter(([k]) => !k.includes(' ')).reduce((n, [, t]) => n + t.length, 0);
   return {
-    payouts: plan.length, history, size, times, commands, waits: waits.size, doubt, took: end - from, after: end - last,
+    payouts: plan.length, history, size, times, commands, waits: waits.size, doubt, took: finished - from, after: finished - last,
     locks: [...waits.values(), ...new Array<number>(Math.max(0, commands - waits.size)).fill(0)].sort((a, b) => a - b),
     statements: books.reduce((n, b) => n + b.statements, 0),
   };

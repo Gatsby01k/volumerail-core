@@ -21,6 +21,14 @@ describe('the text of a counterexample', () => {
     assert.equal(normalise('{"amount":"1200","state":"PAID"}'), '{"amount":"1200","state":"PAID"}');
   });
 
+  test('a name that a test made up for its run is replaced, whatever comes before the random part', () => {
+    const shown = (random: string) => `VR409 external movement credit-${random} of bank-account-${random}, asked by t_api_${random}`;
+    assert.equal(normalise(shown('263a9d54b491')), shown('<id>'));
+    // An identity is one as a whole, and what is not random stays as it is.
+    assert.equal(normalise('of 0c9d2f5e-6a1b-4c3d-8e7f-263a9d54b491'), 'of <uuid>');
+    assert.equal(normalise('the opening-balance of p0-2026-12-27.3'), 'the opening-balance of p0-2026-12-27.3');
+  });
+
   test('a long result is cut at the same place, however many digits PostgreSQL printed of its times', () => {
     const texts = (at: (fraction: string) => string) => ['', '.1', '.12', '.123', '.1234', '.12345', '.123456'].map((fraction) =>
       normalise(cutShort(JSON.stringify({ expires_at: at(fraction), last: at(fraction), rest: 'opqrstuvwxyz'.repeat(60) }))));

@@ -191,7 +191,7 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
       c.processor.deposit(10_000n);
       await hear(c);
       // First the steps after which the request has left.
-      for (const step of ['submitted', 'reported', 'key used', 'committed', 'key written', 'authorized', 'receipt kept'] as const) {
+      for (const step of ['submitted', 'reported', 'key used', 'key written', 'authorized', 'receipt kept'] as const) {
         const p = await pay(c, '1000');
         await assert.rejects(dispatched(c, p, (s) => { if (s === step) throw new Error('died'); }), died);
         const left = step === 'submitted' || step === 'reported' ? 1 : 0;
@@ -217,7 +217,7 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
       const c = await link(once ? {} : { breaks: ['SAME_REQUEST_ONCE'], answers: { SAME_REQUEST_ONCE: 'NO' } });
       c.processor.deposit(10_000n);
       await hear(c);
-      for (const step of ['last key read', 'committed', 'key written', 'authorized', 'receipt kept', 'key used', 'submitted', 'reported']) {
+      for (const step of ['last key read', 'key written', 'authorized', 'receipt kept', 'key used', 'submitted', 'reported']) {
         const p = await pay(c, '1000');
         let other: Sent | undefined;
         // The second sender does all of its work while the first one stands after this step.
@@ -572,6 +572,30 @@ describe('a database that is restored from before a payment', () => {
     assert.deepEqual([sent, never, later].map((p) => c.processor.debits(p.provider_execution_id).length), [1, 0, 1]);
     await agrees(r);
   });
+
+  test('and nobody began a recovery: what the notes know as sent is held as in flight and not sent again, and the processor decides', async () => {
+    const primary = await copyDatabase('vr_primary');
+    const c = await link({ database: primary, breaks: ['SAME_REQUEST_ONCE'], answers: { SAME_REQUEST_ONCE: 'NO' } });
+    c.processor.deposit(10_000n);
+    await hear(c);
+    const [sent, never] = [await pay(c, '1000'), await pay(c, '700')];
+    const backup = await copyDatabase('vr_backup', primary);
+    await dispatched(c, sent);
+    await dropDatabase(primary);
+
+    const w = await worldIn(c.w, backup);
+    const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    for (let i = 0; i < 2; i++) {
+      const again = await dispatched(r, sent);
+      assert.deepEqual([again.sent, again.state, again.refused?.code], [false, 'DISPATCH_COMMITTED', 'VR412']);
+    }
+    assert.equal(c.processor.arrivals.length, 1);
+    assert.equal((await dispatched(r, never)).sent, true, 'nothing is known of this one');
+    await hear(r);
+    assert.deepEqual([sent, never].map((p) => c.processor.debits(p.provider_execution_id).length), [1, 1]);
+    assert.deepEqual([(await orderStates(r.db, sent.order_id)).order, (await orderStates(r.db, never.order_id)).order], ['EXECUTED', 'EXECUTED']);
+    await agrees(r);
+  });
 });
 
 function mulberry32(seed: number): () => number {
@@ -614,7 +638,7 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
     await c.worker.retry();
   };
   const sendOne = async (p: Accepted, dies: Step | null): Promise<void> => {
-    let meets = rnd() < 0.2 ? pick(['last key read', 'committed', 'key written', 'authorized', 'receipt kept', 'key used', 'submitted']) : null;
+    let meets = rnd() < 0.2 ? pick(['last key read', 'key written', 'authorized', 'receipt kept', 'key used', 'submitted']) : null;
     try {
       const r = await dispatched(c, p, async (s) => {
         if (s === meets) {
@@ -665,7 +689,7 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
           continue;
         }
         debts.push([p]);
-        await sendOne(p, rnd() < 0.3 ? pick(['committed', 'key written', 'authorized', 'receipt kept', 'key used', 'submitted', 'reported']) : null);
+        await sendOne(p, rnd() < 0.3 ? pick(['key written', 'authorized', 'receipt kept', 'key used', 'submitted', 'reported']) : null);
         seen.add(what);
       }
     } else if (what === 'resend') {

@@ -22,6 +22,23 @@ export const ADD_UP_PAYOUTS = `
      AND NOT EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.order_id = o.order_id)
    GROUP BY 1, 2, 3, 4`;
 
+/** How far the statements of every account are complete (0053), from the statements and their last comparisons alone. */
+export const COMPLETE_STATEMENTS = `
+  SELECT y.perimeter_id, y.tenant_id, max(y.period_from) AS last_from, max(y.period_to) AS until
+    FROM (SELECT z.*, bool_and(z.compared AND z.follows) OVER (PARTITION BY z.perimeter_id ORDER BY z.period_from) AS so_far
+            FROM (SELECT s.perimeter_id, s.tenant_id, s.period_from, s.period_to, coalesce(k.state IN ('MATCHED', 'BREAKS'), false) AS compared,
+                         coalesce(lag(s.period_to) OVER (PARTITION BY s.perimeter_id ORDER BY s.period_from) = s.period_from, true) AS follows
+                    FROM (SELECT DISTINCT ON (x.perimeter_id, x.period_from) x.* FROM vr.statement x
+                           ORDER BY x.perimeter_id, x.period_from, x.version DESC) s
+                    LEFT JOIN (SELECT DISTINCT ON (c.statement_id) c.statement_id, c.state FROM vr.statement_comparison c
+                                ORDER BY c.statement_id, c.run_no DESC) k USING (statement_id)) z) y
+   WHERE y.so_far GROUP BY y.perimeter_id, y.tenant_id`;
+
+/** The same, written down once more. */
+export const FOLLOW_STATEMENTS = `
+  DELETE FROM vr.statement_progress;
+  INSERT INTO vr.statement_progress (perimeter_id, tenant_id, last_from, until) ${COMPLETE_STATEMENTS}`;
+
 /** The balances once more from the entries, for the same reason. */
 export const ADD_UP_BALANCES = `
   UPDATE vr.account_balance b
@@ -33,28 +50,30 @@ export const ADD_UP_BALANCES = `
 /** What counts up over the tables of a book, all from one sequence (0052). */
 const IN_ORDER = /^(db_seq|seen_until|open_from)$/;
 const NAMES = /(_ref|_key|_id|^name|^login_name|^reference)$/;
+const PEOPLE = /^(destination|beneficiary)_digest$/;
 const FIXED = /^(account_ref|asset_id|contract_ref|ownership_evidence_ref|claim_evidence_ref|bank_destination_ref|payer_ref)$/;
 
 /**
  * Writes every row of these stretches `copies` times again, each time `hours` earlier than the time before, under
  * identifiers of its own. What a row refers to is the copy, if there is one, and otherwise the same as before.
  * `keep`: tables whose rows are not copied, so the copies refer to the rows that are there. `sameNames`: what the processor
- * names has the same names in the copies, as in another account of it. Returns its own stretch.
+ * names has the same names in the copies, as in another account of it. `otherPeople`: each copy has paid to accounts of its own,
+ * and not to the same ones again. Returns its own stretch.
  */
 export async function repeat(db: pg.Pool, spans: Span[], copies: number,
-                             o: { hours?: number; keep?: string[]; sameNames?: boolean } = {}): Promise<Span> {
+                             o: { hours?: number; keep?: string[]; sameNames?: boolean; otherPeople?: boolean } = {}): Promise<Span> {
   const c = await db.connect();
   const keep = new Set(o.keep ?? []);
   const salt = randomBytes(3).toString('hex');
   try {
     await c.query('BEGIN');
     await c.query('SET LOCAL session_replication_role = replica');
-    // Without the totals of the payouts: they are added up again below, for every book.
+    // Without what is only added up or followed from other tables: that is done again below, for every book.
     const columns = (await c.query<{ t: string; col: string; type: string; own: boolean; identity: boolean }>(`
       SELECT c.relname AS t, a.attname AS col, format_type(a.atttypid, NULL) AS type, a.attidentity <> '' AS identity,
              EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisunique AND a.attnum = ANY (i.indkey::int2[])) AS own
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid
-       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND c.relname <> 'payout_total'
+       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND c.relname NOT IN ('payout_total', 'statement_progress')
          AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
        ORDER BY c.relname, a.attnum`)).rows;
     const tables = Map.groupBy(columns, (x) => x.t);
@@ -90,6 +109,7 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number,
                         WHEN ${x} ~ ':${UUID}$' THEN regexp_replace(${x}, '${UUID}$', '') || ${id(`right(${x}, 36)`)}
                         ELSE ${x} || '-${salt}' || k END)::${type}`;
         }
+        if (o.otherPeople && PEOPLE.test(col)) return `encode(sha256(convert_to(${x} || '-${salt}' || k, 'UTF8')), 'hex')`;
         if (type === 'timestamp with time zone') return `${x} - k * interval '${o.hours ?? 0} hours'`;
         if (identity) return `${x} - k * ${width ?? 0}::bigint`;
         if (IN_ORDER.test(col)) return `${x} - k * ${before ?? 0}::bigint`;
@@ -102,6 +122,7 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number,
                      ON CONFLICT DO NOTHING`);
     }
     await c.query(ADD_UP_PAYOUTS);
+    await c.query(FOLLOW_STATEMENTS);
     const own = (await c.query<{ x: string }>('SELECT pg_current_xact_id()::text AS x')).rows[0]!.x;
     await c.query('COMMIT');
     return [own, own];

@@ -1223,7 +1223,9 @@ export async function exportStatement(w: MerchantWorld, lines: StatementLine[], 
   return { ...r, from, to, closing };
 }
 export interface Compared {
-  comparison_id: string; state: 'MATCHED' | 'BREAKS' | 'INCOMPLETE'; gaps: string[]; breaks: number; new_breaks: number;
+  comparison_id: string; state: 'MATCHED' | 'BREAKS' | 'INCOMPLETE'; gaps: string[]; breaks: number;
+  /** Of the breaks: the lines that wait for two people (0050), and the ones that the last comparison did not have and that stop the book. */
+  waiting: number; new_breaks: number;
   froze: boolean; replayed: boolean;
 }
 export const compareStatement = (w: MerchantWorld, s: Pick<Exported, 'statement_id'>, k = w.recon): Promise<Compared> =>

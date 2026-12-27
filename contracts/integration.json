@@ -1,6 +1,6 @@
 {
-  "$comment": "What an adapter of a processor has to know and to say (migration 0048). An integration is one adapter with one version of the processor's interface and one method pack, written adapter/interface/pack. Provisioning records, version by version, what is known of its guarantees, each time with the evidence. What nobody recorded is UNKNOWN, and the kernel refuses every command that asks for a guarantee whose answer is not YES. No payment gets around that. P0 has no adapter: this is what the first one is held to. asked_by names every command that asks for a guarantee, and a test finds them in the functions of the database. Source: Master Foundation v1.2.0, system architecture §4, §5, §8 and §9, and the questions to a provider (RFI04, RFI05, RFI06 and RFI08).",
-  "version": "p0-2026-12-27.1",
+  "$comment": "What an adapter of a processor has to know and to say (migration 0048). An integration is one adapter with one version of the processor's interface and one method pack, written adapter/interface/pack. Provisioning records, version by version, what is known of its guarantees, each time with the evidence. What nobody recorded is UNKNOWN, and the kernel refuses every command that asks for a guarantee whose answer is not YES. No payment gets around that. The first adapter speaks to the fake processor of the tests and is held to this; P0 has none for a real processor. tests/contract/certification.ts tries each guarantee in a processor's sandbox. asked_by names every command that asks for a guarantee, and a test finds them in the functions of the database. Source: Master Foundation v1.2.0, system architecture §4, §5, §8 and §9, and the questions to a provider (RFI04, RFI05, RFI06 and RFI08).",
+  "version": "p0-2026-12-27.2",
   "answers": {
     "YES": "documented for this integration and tested; the only answer that permits anything",
     "YES_WITH_CONDITIONS": "holds only under conditions. The kernel cannot check them, so it permits nothing; an adapter that reports only what meets them has the answer YES",
@@ -92,7 +92,9 @@
       "send_key": "the sender's own name for this send, 8 to 200 characters, which it writes down before it asks"
     },
     "answer": ["instruction_id", "authorized", "provider_execution_id", "payload", "exchange", "authorized_at", "replayed"],
-    "rules": ["The same key again gets the same answer. It says that the sender lost the answer and has not sent; a sender that cannot be sure of that uses another key.", "Another key, or none, asks for a second send of the same request. That needs SAME_REQUEST_ONCE, and less than resend_seconds since the first send.", "The sender reports each send with record_dispatch_outcome: ACKNOWLEDGED if the processor took the request, UNKNOWN if that is not clear. What was reported is not handed out again under the key of the first send, and a payment is not sent again while it stands as acknowledged.", "A payment is not sent once a movement of its money is recorded or reported, on any account of the merchant, whatever is known of the processor.", "An answer is for a send now. A stop cannot take it back, and holds for whoever asks next, also under the same key."]
+    "rules": ["The same key again gets the same answer. It says that the sender lost the answer and has not sent; a sender that cannot be sure of that uses another key.",
+      "Two senders that share a key share its answer. They agree on one of them before a request leaves: the one that marked the key as used.",
+      "Another key, or none, asks for a second send of the same request. That needs SAME_REQUEST_ONCE, and less than resend_seconds since the first send.", "The sender reports each send with record_dispatch_outcome: ACKNOWLEDGED if the processor took the request, UNKNOWN if that is not clear. What was reported is not handed out again under the key of the first send, and a payment is not sent again while it stands as acknowledged.", "A payment is not sent once a movement of its money is recorded or reported, on any account of the merchant, whatever is known of the processor.", "An answer is for a send now. A stop cannot take it back, and holds for whoever asks next, also under the same key."]
   },
   "evidence": {
     "$comment": "What an adapter reports with record_observation, under a message id that is its own. UNVERIFIED evidence changes no money. The kernel keeps every report, also one that it then refuses to act on.",
@@ -109,7 +111,7 @@
     "assertions": {
       "PREFUND_RECEIPT": { "means": "money of the merchant arrived on the account", "needs": ["amount", "movement_ref"] },
       "COLLECTION_CREDIT": { "means": "a payer's money was credited, not released yet", "needs": ["amount", "movement_ref", "payer_ref"] },
-      "COLLECTION_RELEASE": { "means": "a collection can be used", "needs": ["amount", "related_movement_ref"] },
+      "COLLECTION_RELEASE": { "means": "a collection can be used. A fee that was taken for it is reported first, or the money may be spent before the kernel hears of the fee", "needs": ["amount", "related_movement_ref"] },
       "COLLECTION_FEE": { "means": "the processor took a fee for a collection", "needs": ["amount", "movement_ref", "related_movement_ref"] },
       "EXECUTED": { "means": "the account was debited for a payment", "needs": ["amount", "movement_ref", "provider_execution_id"] },
       "NO_EXECUTION": { "means": "a payment was not executed and never will be", "needs": ["provider_execution_id"], "refuses": ["amount", "movement_ref"] },

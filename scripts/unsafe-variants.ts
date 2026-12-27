@@ -3,8 +3,9 @@
 // tests/unsafe/variants.ts.
 //
 // For each variant this script:
-//   1. copies the migrated database (CREATE DATABASE … TEMPLATE) into a disposable database;
-//   2. applies the variant's edits there as the superuser;
+//   1. copies the migrated database (CREATE DATABASE … TEMPLATE) into a disposable database, and for a variant of
+//      the sender, the evidence worker or the adapter the sources into a directory of their own;
+//   2. applies the variant's edits there, to the database as the superuser;
 //   3. runs its probe tests against that copy;
 //   4. drops the copy.
 // A variant is KILLED when a probe fails; the failure is retained as its counterexample. It is
@@ -27,20 +28,22 @@
 // The source database must have no other connections while it is copied.
 
 import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { databaseAccessSql } from '../db/bootstrap.ts';
 import { Redactor } from '../modules/redaction/redact.ts';
-import { VARIANTS, type Edit, type Probe, type UnsafeVariant } from '../tests/unsafe/variants.ts';
+import { VARIANTS, type Edit, type Probe, type SourceEdit, type UnsafeVariant } from '../tests/unsafe/variants.ts';
 import { readState, type DbState } from './db.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const WORK = resolve(ROOT, '.tmp/unsafe');
 const EVIDENCE = resolve(ROOT, '.tmp/evidence');
 const DOC = resolve(ROOT, 'docs/UNSAFE-VARIANTS.md');
+/** What a probe needs of the repository. The packages are found above the copy, in the repository itself. */
+const SOURCES = ['adapters', 'contracts', 'db', 'modules', 'scripts', 'tests'];
 
 export interface ProbeResult extends Probe {
   passed: boolean;
@@ -136,9 +139,9 @@ export async function pooled<T, R>(items: readonly T[], limit: number, work: (it
   return results;
 }
 
-function runNode(args: string[], env: NodeJS.ProcessEnv): Promise<{ status: number | null; output: string }> {
+function runNode(args: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<{ status: number | null; output: string }> {
   return new Promise((done, fail) => {
-    const child = spawn(process.execPath, args, { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
@@ -148,11 +151,13 @@ function runNode(args: string[], env: NodeJS.ProcessEnv): Promise<{ status: numb
   });
 }
 
-async function runProbe(stateFile: string, probe: Probe): Promise<ProbeResult> {
+interface Copy { stateFile: string; root: string }
+
+async function runProbe({ stateFile, root }: Copy, probe: Probe): Promise<ProbeResult> {
   const { status, output } = await runNode([
     '--test', '--test-concurrency=1', '--test-timeout=180000', '--test-reporter=spec',
     `--test-name-pattern=${escapeRegExp(probe.test)}`, probe.file,
-  ], { ...process.env, VR_PG_STATE: stateFile });
+  ], { ...process.env, VR_PG_STATE: stateFile }, root);
   const count = (label: string) => Number(new RegExp(`^ℹ ${label} (\\d+)`, 'm').exec(output)?.[1] ?? 0);
   if (count('pass') + count('fail') < 1) {
     throw new Error(`probe ran no test: ${probe.file} › ${probe.test}\n${output.slice(-2000)}`);
@@ -163,10 +168,35 @@ async function runProbe(stateFile: string, probe: Probe): Promise<ProbeResult> {
 function describeEdit(e: Edit): string {
   if (e.kind === 'policy') return `policy ${e.policy} on ${e.table}: USING (${e.using})`;
   if (e.kind === 'grant') return `GRANT SELECT ON ${e.table} TO ${e.role}`;
-  return `${e.fn.replace(/\(.*$/, '')}: ${e.replace.split('\n').find((l) => l.includes('UNSAFE'))?.trim() ?? 'edited'}`;
+  const where = e.kind === 'source' ? e.file : e.fn.replace(/\(.*$/, '');
+  return `${where}: ${e.replace.split('\n').find((l) => l.includes('UNSAFE'))?.trim() ?? 'edited'}`;
 }
 
-async function applyEdit(db: pg.Client, e: Edit): Promise<void> {
+/** The text with the guard replaced. A guard that is not there exactly once has changed, and the variant with it. */
+export function edited(where: string, text: string, e: { find: string; replace: string }): string {
+  const found = text.split(e.find).length - 1;
+  if (found !== 1) {
+    throw new Error(`${where}: the guarded text occurs ${found} times, not once; review the variant against ${
+      where.includes('(') ? 'the migration' : 'the source'}`);
+  }
+  return text.replace(e.find, () => e.replace);
+}
+
+/** A copy of the sources with the variant's edits in it, or the repository itself if there are none. */
+function sourcesWith(name: string, edits: SourceEdit[]): string {
+  if (edits.length === 0) return ROOT;
+  const root = resolve(WORK, name);
+  rmSync(root, { recursive: true, force: true });
+  for (const d of SOURCES) cpSync(resolve(ROOT, d), resolve(root, d), { recursive: true });
+  for (const e of edits) {
+    if (!/^(?:adapters|modules)\/[a-z0-9/-]+\.ts$/.test(e.file)) throw new Error(`a source edit names a file of the runtime, not ${e.file}`);
+    const file = resolve(root, e.file);
+    writeFileSync(file, edited(e.file, readFileSync(file, 'utf8'), e));
+  }
+  return root;
+}
+
+async function applyEdit(db: pg.Client, e: Exclude<Edit, SourceEdit>): Promise<void> {
   if (e.kind === 'policy') {
     await db.query(`ALTER POLICY ${e.policy} ON ${e.table} USING (${e.using})`);
     return;
@@ -179,24 +209,21 @@ async function applyEdit(db: pg.Client, e: Edit): Promise<void> {
     return;
   }
   const r = await db.query<{ def: string }>('SELECT pg_get_functiondef($1::regprocedure) AS def', [e.fn]);
-  const def = r.rows[0]!.def;
-  const found = def.split(e.find).length - 1;
-  if (found !== 1) {
-    throw new Error(`${e.fn}: the guarded text occurs ${found} times, not once; review the variant against the migration`);
-  }
-  await db.query(def.replace(e.find, () => e.replace));
+  await db.query(edited(e.fn, r.rows[0]!.def, e));
 }
 
 // A disposable copy of the migrated database, with the same connect grants and the variant's edits
 // applied. The probes run with no session of the runner open on it: a probe may copy it in turn
 // (the restore exercise).
-async function withCopy<T>(state: DbState, name: string, edits: Edit[], run: (stateFile: string) => Promise<T>): Promise<T> {
+async function withCopy<T>(state: DbState, name: string, edits: Edit[], run: (copy: Copy) => Promise<T>): Promise<T> {
   if (!IDENT.test(name) || !IDENT.test(state.database)) throw new Error('database names must be simple identifiers');
   const conn = { host: state.host, port: state.port, user: state.superuser, password: state.superPassword };
   const server = new pg.Client({ ...conn, database: 'postgres' });
   await server.connect();
   const stateFile = resolve(WORK, `${name}.json`);
+  const inSources = edits.filter((e): e is SourceEdit => e.kind === 'source');
   try {
+    const root = sourcesWith(name, inSources);
     await server.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     await server.query(`CREATE DATABASE ${name} TEMPLATE ${state.database} OWNER vr_owner`);
     const db = new pg.Client({ ...conn, database: name });
@@ -204,18 +231,19 @@ async function withCopy<T>(state: DbState, name: string, edits: Edit[], run: (st
     try {
       await db.query(databaseAccessSql(name));
       await db.query('BEGIN');
-      for (const e of edits) await applyEdit(db, e);
+      for (const e of edits) if (e.kind !== 'source') await applyEdit(db, e);
       await db.query('COMMIT');
     } finally {
       await db.end();
     }
     writeFileSync(stateFile, JSON.stringify({ ...state, database: name }, null, 2) + '\n', { mode: 0o600 });
     try {
-      return await run(stateFile);
+      return await run({ stateFile, root });
     } finally {
       rmSync(stateFile, { force: true });
     }
   } finally {
+    if (inSources.length > 0) rmSync(resolve(WORK, name), { recursive: true, force: true });
     await server.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`).catch(() => undefined);
     await server.end();
   }
@@ -247,7 +275,7 @@ export async function runUnsafeVariants(state: DbState, log: (line: string) => v
   const probes = uniqueProbes(VARIANTS);
   log(`control: ${probes.length} probe tests, each against its own unmodified copy; ${limit} at a time`);
   const control = await pooled(probes, limit, (p, i) =>
-    withCopy(state, `vr_unsafe_control_${i + 1}`, [], (file) => runProbe(file, p)));
+    withCopy(state, `vr_unsafe_control_${i + 1}`, [], (copy) => runProbe(copy, p)));
   const broken = control.filter((p) => !p.passed);
   if (broken.length) {
     for (const p of broken) log(`  control FAILED: ${p.file} › ${p.test}\n${p.counterexample ?? ''}`);
@@ -257,9 +285,9 @@ export async function runUnsafeVariants(state: DbState, log: (line: string) => v
   const finished: VariantResult[] = [];
   let logged = 0;
   const variants = await pooled(VARIANTS, limit, async (v, i) => {
-    const results = await withCopy(state, `vr_unsafe_${v.id.toLowerCase()}`, v.edits, async (file) => {
+    const results = await withCopy(state, `vr_unsafe_${v.id.toLowerCase()}`, v.edits, async (copy) => {
       const each: ProbeResult[] = [];
-      for (const p of v.probes) each.push(await runProbe(file, p));
+      for (const p of v.probes) each.push(await runProbe(copy, p));
       return each;
     });
     const outcome = results.some((p) => !p.passed) ? 'killed' : 'held';
@@ -284,7 +312,7 @@ export function renderDoc(report: UnsafeReport, generatedAt: string): string {
     '',
     `Generated by \`node scripts/unsafe-variants.ts --write-doc\` on ${generatedAt}. \`npm run verify\` runs the same check.`,
     '',
-    'P0 acceptance requires a retained failing unsafe-model counterexample. Each variant below deliberately breaks one guard of the kernel, or one layered pair of guards. It runs in a disposable copy of the migrated database, and the acceptance tests that must notice are run against it.',
+    'P0 acceptance requires a retained failing unsafe-model counterexample. Each variant below deliberately breaks one guard of the kernel, or one layered pair of guards; some of the last ones break the sender, the evidence worker or the adapter instead. It runs in a disposable copy of the migrated database, or of the sources, and the acceptance tests that must notice are run against it.',
     '',
     '- **KILLED:** a probe test failed. The failure shown is the retained counterexample.',
     '- **HELD:** every probe still passed, because another control kept the property. The variant names that control.',

@@ -15,5 +15,5 @@
     "skipLibCheck": true,
     "resolveJsonModule": true
   },
-  "include": ["db/**/*.ts", "modules/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"]
+  "include": ["adapters/**/*.ts", "db/**/*.ts", "modules/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"]
 }

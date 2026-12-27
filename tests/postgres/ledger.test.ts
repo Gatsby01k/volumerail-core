@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 import {
   admin, assertBookIntegrity, balances, beneficiary, collect, collectionFee, commitSettlement, correctedPrefund, debitStatement, dispatch, executed, executedPayout, fee,
   feeStatement, financeFor, journals, lines, merchantWorld, nonZero, notExecuted, observe, payout, payoutFee, platformWorld, prefund,
-  proposeCollectionCorrection, proposeCreditNote, proposePaymentReversal, proposeReturn, readJson, rejectsWith, row, sha, uid, uuid,
+  proposeCollectionCorrection, proposeCreditNote, proposePaymentReversal, proposeReturn, readJson, releaseEvidence, rejectsWith, row, sha, uid, uuid,
   type Line, type Proposed, type RecordedFee,
 } from './harness.ts';
 
@@ -17,7 +17,7 @@ interface JournalContract {
 const contract = readJson<JournalContract>('contracts/journals.json');
 
 describe('ledger', () => {
-  test('every journal kind J01-J17, R01-R09, R11, R12 and X01-X04 posts exactly its contract lines', async () => {
+  test('every journal kind J01-J18, R01-R09, R11, R12, R18 and X01-X04 posts exactly its contract lines', async () => {
     const w = await merchantWorld();
     await prefund(w, '100000');                                                     // J01
     await correctedPrefund(w, '1000', '900');                                       // J01 + R01
@@ -73,6 +73,11 @@ describe('ledger', () => {
     };
     await debits(String((await nonZero(w.book)).P100! + 150n));                     // R06, X01
     await debits('100');                                                            // X04, J07
+    // A merchant whose first money is still pending when the processor takes its fee.
+    const fresh = await merchantWorld();
+    const first = await collect(fresh, '1000', false);                              // J02
+    await collectionFee(fresh, first, '30');                                        // J18
+    await fresh.recon.call('release_collection', [await releaseEvidence(fresh, first.movementRef, '1000')]); // R18, J03, J04
 
     const pw = await platformWorld();
     await pw.makerA.call('record_founder_funding', [`fund-${uid()}`, pw.book, '900000', 'bank-receipt-001']); // J17
@@ -88,7 +93,7 @@ describe('ledger', () => {
     await pw.checkerB.call('approve_credit_note', [credit.proposal_id, credit.payload_digest]); // R11
     await pw.makerA.call('record_credit_refund', [`refund-${uid()}`, credit.invoice_id, '50', 'bank-debit-001']); // R12
 
-    const posted = [...await journals(w.book), ...await journals(pw.book)];
+    const posted = [...await journals(w.book), ...await journals(fresh.book), ...await journals(pw.book)];
     const seen = new Set(posted.map((j) => j.journal_kind));
     assert.deepEqual([...seen].sort(), Object.keys(contract.kinds).sort(), 'every journal kind was exercised');
 

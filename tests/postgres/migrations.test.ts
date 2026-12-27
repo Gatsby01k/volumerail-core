@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0048).
+// rows written before them (0030 to 0050).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -18,9 +18,10 @@ import {
   IDENTITY_COLUMNS_SQL, integrate, integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted,
   notificationChannel, observe, orderFacts, orderState, orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch,
   proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
-  proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReversal,
-  proposeUnfreeze, provisioner, rejectsWith, reportReturn, returnedAmount, reviewOf, row, scalar, SERVICE_SCOPES,
-  settlementReceipt, sleep, state, uid, uuid, worldIn, type Accepted, type ExportInput, type Proposed, type StatementLine,
+  proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReturn, proposeReversal,
+  proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, returnedAmount, reviewOf, row, scalar, SERVICE_SCOPES,
+  settlementReceipt, sleep, state, uid, uuid, worldIn, type Accepted, type Collected,
+  type ExportInput, type MerchantWorld, type Proposed, type RecordedFee, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -812,6 +813,93 @@ describe('migrations', () => {
     assert.deepEqual([first.exchange, 'integration' in first.payload], [1, false]);
     await rejectsWith(w.gateway.call('commit_dispatch', [now.instruction_id]), 'VR412', /was written for the integration/);
     await assertBookIntegrity(w.book, db);
+  });
+
+  test('0049 applies over fees of collections in every state: each stays as it was, one that was no real deficit is corrected and '
+     + 'its stop lifted, and a proposal made before it is approved', async () => {
+    const database = await databaseAt('vr_upgrade', '0048');
+    const db = adminFor(database);
+    const [w, stopped] = [await merchantWorld({ database }), await merchantWorld({ database })];
+    const [f, g] = [await financeFor(w.tenant, database), await financeFor(stopped.tenant, database)];
+    const propose = async (k: Kernel, of: MerchantWorld, x: RecordedFee, amount: string) => k.call<Proposed>('propose_fee_correction',
+      [await feeStatement(of, x, amount), 'the statement shows another fee', 600]);
+    const approve = (k: Kernel, p: Proposed) =>
+      k.call<{ corrected_fee_journal_id: string }>('approve_fee_correction', [p.proposal_id, p.payload_digest]);
+    const release = async (of: MerchantWorld, c: Collected, amount: string) =>
+      of.recon.call('release_collection', [await releaseEvidence(of, c.movementRef, amount)]);
+    const kind = async (journal: string) => scalar('SELECT journal_kind FROM vr.journal WHERE journal_id = $1', [journal], db);
+    const taken = await collectionFee(w, await collect(w, '1000'), '30');
+    const waiting = await collect(w, '2000', false);
+    const open = await propose(f.makerA, w, await collectionFee(w, waiting, '70'), '60');
+    const early = await collect(stopped, '500', false);
+    const refused = await collectionFee(stopped, early, '30');
+    assert.equal(refused.result.outcome, 'FEE_EXCEPTION', 'the account covers it, and the kernel did not see that');
+    const facts = async () => ({
+      collections: (await db.query('SELECT * FROM vr.collection ORDER BY created_at')).rows,
+      journals: (await db.query('SELECT * FROM vr.journal ORDER BY db_seq')).rows,
+      incidents: (await db.query('SELECT * FROM vr.financial_incident')).rows,
+      balances: [await nonZero(w.book, db), await nonZero(stopped.book, db)],
+    });
+    const before = await facts();
+    assert.deepEqual(before.balances, [{ P100: 900n, M200: 900n, P110: 2000n, M210: 2000n },
+                                       { P110: 500n, M210: 500n, X900: 30n, X901: 30n }]);
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0049_pending_fees');
+    assert.deepEqual(await facts(), before);
+    assert.equal(await kind((await approve(f.checkerB, open)).corrected_fee_journal_id), 'J04');
+    await release(w, waiting, '2000');
+    assert.equal(await kind((await approve(f.checkerB, await propose(f.makerA, w, taken, '20'))).corrected_fee_journal_id), 'J04');
+    assert.deepEqual(await nonZero(w.book, db), { P100: 2920n, M200: 2920n });
+
+    await rejectsWith(proposeUnfreeze(stopped), 'VR423', /deficit of 30/);
+    assert.equal(await kind((await approve(g.checkerB, await propose(g.makerA, stopped, refused, '25'))).corrected_fee_journal_id), 'J18');
+    await approveUnfreeze(g.checkerB, await proposeUnfreeze(stopped));
+    await release(stopped, early, '500');
+    assert.deepEqual(await nonZero(stopped.book, db), { P100: 475n, M200: 475n });
+    await payout(stopped, { amount: '475', feeCap: '0' });
+    for (const x of [w, stopped]) await assertBookIntegrity(x.book, db);
+  });
+
+  test('0050 applies over returns that stopped their books: the stop stays until two people lift it and is not repeated, a return '
+     + 'proposed before it is posted, and one rejected before it stays what it was', async () => {
+    const database = await databaseAt('vr_upgrade', '0049');
+    const db = adminFor(database);
+    const cameBack = async () => {
+      const w = await merchantWorld({ database });
+      const f = await financeFor(w.tenant, database);
+      const deposit = `prefund-${uid()}`;
+      await w.recon.call('recognize_prefund', [await observe(w, { assertion: 'PREFUND_RECEIPT', amount: '5000', movementRef: deposit })]);
+      const p = await executedPayout(w, '1000');
+      const r = await proposeReturn(w, f.makerA, p, { movementRef: `return-${p.debit}` });
+      const s = await exportStatement(w, [
+        { movement_ref: deposit, event_type: 'PREFUND_RECEIPT', direction: 'CREDIT', amount: '5000' },
+        { movement_ref: p.debit, event_type: 'EXECUTED', direction: 'DEBIT', amount: '1000', related_ref: p.provider_execution_id },
+        { movement_ref: `return-${p.debit}`, event_type: 'EXECUTION_REVERSAL', direction: 'CREDIT', amount: '1000', related_ref: p.debit },
+      ], { db });
+      const c = await compareStatement(w, s);
+      assert.deepEqual([c.state, c.new_breaks, c.froze], ['BREAKS', 1, true], 'every return stopped the book');
+      return { w, f, p, r, s };
+    };
+    const [waits, rejected] = [await cameBack(), await cameBack()];
+    await rejected.f.checkerB.call('reject_reversal_evidence', [rejected.r.reversal_id, 'the network knows no such return']);
+    const facts = async () => Object.fromEntries(await Promise.all(
+      ['payment_reversal', 'statement_comparison', 'statement_break', 'financial_incident', 'book'].map(async (t) =>
+        [t, (await db.query(`SELECT to_jsonb(x) AS x FROM vr.${t} x ORDER BY to_jsonb(x)::text`)).rows])));
+    const before = await facts();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0050_waiting_returns');
+    assert.deepEqual(await facts(), before);
+    const again = await compareStatement(waits.w, waits.s);
+    assert.deepEqual([again.state, again.waiting, again.new_breaks, again.froze], ['BREAKS', 1, 0, false]);
+    await rejectsWith(payout(waits.w, { amount: '1' }), 'VR423', /frozen: statement_breaks/);
+    await approveUnfreeze(waits.f.checkerB, await proposeUnfreeze(waits.w));
+    await payout(waits.w, { amount: '1' });
+    await waits.f.checkerB.call('approve_payment_reversal', [waits.r.proposal_id, waits.r.payload_digest]);
+    assert.equal((await compareStatement(waits.w, waits.s)).state, 'MATCHED');
+
+    const same = await compareStatement(rejected.w, rejected.s);
+    assert.deepEqual([same.replayed, same.waiting, same.froze], [true, 0, false]);
+    for (const x of [waits, rejected]) await assertBookIntegrity(x.w.book, db);
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

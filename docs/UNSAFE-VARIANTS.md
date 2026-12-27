@@ -14391,20 +14391,7 @@ Edits:
 Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of these tables until PostgreSQL has looked at them
-+ actual - expected
-
-+ [
-+   'discharge',
-+   'execution_instruction',
-+   'external_movement',
-+   'financial_incident',
-+   'journal',
-+   'observation',
-+   'payment_order',
-+   'statement_line'
-+ ]
-- []
+AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of a table until PostgreSQL has looked at it
 ```
 
 ## U730 — A plan of a new database knows of the merchants and of nothing else
@@ -14418,15 +14405,7 @@ Edits:
 Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of these tables until PostgreSQL has looked at them
-+ actual - expected
-
-+ [
-+   'external_movement',
-+   'journal',
-+   'statement_line'
-+ ]
-- []
+AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of a table until PostgreSQL has looked at it
 ```
 
 ## U731 — What is held for a fee is in no queue

@@ -496,8 +496,8 @@ describe('what a command reads', () => {
     const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
     const over = most.filter(([what, n]) => n > LIMIT + (what.split(' ')[0]! in GROWS_WITH_ITS_OWN ? 10 * waiting : 0));
     t.diagnostic(`${waiting} wait: ${most.slice(0, Math.max(4, over.length)).map(([what, n]) => `${what} ${n}`).join(', ')}`);
-    assert.deepEqual([...new Set(over.map(([what]) => what.split(' ')[1]))].sort(), [],
-      `commands read more than ${LIMIT} rows of these tables until PostgreSQL has looked at them`);
+    // The diagnostic names the tables: with bad plans some are close to the limit, and not the same ones are above it in every run.
+    assert.ok(over.length === 0, `commands read more than ${LIMIT} rows of a table until PostgreSQL has looked at it`);
     // So every table that was empty counts as one that nobody has looked at, and what a plan has to expect there is said.
     const unsaid = (await adminFor(await databaseAt('vr_new')).query<{ name: string }>(`
       SELECT c.relname || '.' || a.attname AS name FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid

@@ -197,8 +197,9 @@ export async function copyDatabase(prefix: string, source = state.database): Pro
   return name;
 }
 
-/** A new scratch database as it was after one migration ('0029'): a test fills it and applies the later ones. */
-export async function databaseAt(prefix: string, version: string): Promise<string> {
+/** A new scratch database as it was after one migration ('0029'): a test fills it and applies the later ones. Without a version it
+ *  has all of them, and nothing else has ever happened in it. */
+export async function databaseAt(prefix: string, version = loadMigrations().at(-1)!.version): Promise<string> {
   if (!SCRATCH_PREFIX.test(prefix)) throw new Error(`invalid scratch database prefix ${prefix}`);
   const files = loadMigrations().filter((f) => f.version <= version);
   if (files.at(-1)?.version !== version) throw new Error(`no migration ${version}`);

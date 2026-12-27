@@ -597,30 +597,6 @@ describe('provisioning records what is known', { concurrency: 6 }, () => {
     await rejectsWith(end(w.merchantParty, w.asset, 'not a processor'), 'VR422', /a processor, a bank/);
   });
 
-  test('its versions and the sends are only ever added to, and no other login records or reads what is known', async () => {
-    const w = await merchantWorld();
-    await prefund(w, '100');
-    const p = await committed(w);
-    await send(w, p);
-    const stranger = await merchantWorld();
-    for (const table of ['integration_version', 'send_exchange']) {
-      const sql = [`DELETE FROM vr.${table}`, `TRUNCATE vr.${table} CASCADE`,
-                   `UPDATE vr.${table} SET ${table === 'send_exchange' ? 'send_key' : 'evidence_ref'} = 'another-one'`];
-      for (const s of sql) await rejectsWith(admin.query(s), 'VR500', /append-only/);
-    }
-    const f = await financeFor(w.tenant);
-    for (const k of [w.api, w.gateway, w.evidence, w.recon, w.ops, f.makerA]) {
-      await rejectsWith(k.pool.query('SELECT 1 FROM vr.integration_version'), '42501');
-      for (const call of [`prov_retire_integration($1, $2, 'by the merchant')`,
-                          `prov_record_integration($1, $2, 'a/b/c', true, '{}', NULL, 'by the merchant')`]) {
-        await rejectsWith(k.pool.query(`SELECT vr_api.${call}`, [w.processorParty, w.asset]), '42501');
-      }
-    }
-    const seen = async (k: Kernel) =>
-      (await k.pool.query('SELECT 1 FROM vr.send_exchange WHERE instruction_id = $1', [p.instruction_id])).rowCount;
-    assert.deepEqual([await seen(w.api), await seen(stranger.api)], [1, 0]);
-  });
-
   test('every tenant with an account at that processor in that currency hears of a change, without the evidence, and nobody '
      + 'else', async () => {
     const w = await merchantWorld();
@@ -736,5 +712,33 @@ describe('what a restore knows of an integration', () => {
       await db.end();
       await dropDatabase(name);
     }
+  });
+});
+
+// Not next to another test: TRUNCATE … CASCADE locks whole tables, one after the other, and a command that runs at the same time
+// holds some of them, so each could wait for the other until the database ends one of the two.
+describe('what is known is only ever added to', () => {
+  test('its versions and the sends are only ever added to, and no other login records or reads what is known', async () => {
+    const w = await merchantWorld();
+    await prefund(w, '100');
+    const p = await committed(w);
+    await send(w, p);
+    const stranger = await merchantWorld();
+    for (const table of ['integration_version', 'send_exchange']) {
+      const sql = [`DELETE FROM vr.${table}`, `TRUNCATE vr.${table} CASCADE`,
+                   `UPDATE vr.${table} SET ${table === 'send_exchange' ? 'send_key' : 'evidence_ref'} = 'another-one'`];
+      for (const s of sql) await rejectsWith(admin.query(s), 'VR500', /append-only/);
+    }
+    const f = await financeFor(w.tenant);
+    for (const k of [w.api, w.gateway, w.evidence, w.recon, w.ops, f.makerA]) {
+      await rejectsWith(k.pool.query('SELECT 1 FROM vr.integration_version'), '42501');
+      for (const call of [`prov_retire_integration($1, $2, 'by the merchant')`,
+                          `prov_record_integration($1, $2, 'a/b/c', true, '{}', NULL, 'by the merchant')`]) {
+        await rejectsWith(k.pool.query(`SELECT vr_api.${call}`, [w.processorParty, w.asset]), '42501');
+      }
+    }
+    const seen = async (k: Kernel) =>
+      (await k.pool.query('SELECT 1 FROM vr.send_exchange WHERE instruction_id = $1', [p.instruction_id])).rowCount;
+    assert.deepEqual([await seen(w.api), await seen(stranger.api)], [1, 0]);
   });
 });

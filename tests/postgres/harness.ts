@@ -1148,9 +1148,10 @@ export async function outboxTypes(tenant: string, aggregateId?: string): Promise
  *  - no protected (NONNEGATIVE) balance is negative;
  *  - debit-normal balances equal credit-normal balances in total (the book balances);
  *  - each instruction is as far as its payment;
- *  - what payouts have taken of the velocity limits is their sum, wherever the window begins (0051).
+ *  - what payouts have taken of the velocity limits is their sum, wherever the window begins (0051);
+ *  - the last `statements` find in a comparison what the whole account shows (0052).
  */
-export async function assertBookIntegrity(book: string, db: pg.Pool = admin): Promise<void> {
+export async function assertBookIntegrity(book: string, db: pg.Pool = admin, statements = 1_000): Promise<void> {
   const unbalanced = await db.query(
     `SELECT j.journal_id FROM vr.journal j LEFT JOIN vr.entry e USING (journal_id) WHERE j.book_id = $1
       GROUP BY j.journal_id
@@ -1188,7 +1189,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin): Pr
               WHEN 'NOT_EXECUTED' THEN 'NO_EXECUTION_PROVEN' ELSE o.state END`, [book]);
   assert.equal(apart.rowCount, 0, `instructions that are not as far as their payments: ${JSON.stringify(apart.rows)}`);
   await assertVelocity(book, db);
-  await assertComparisons(book, db);
+  await assertComparisons(book, db, statements);
 }
 
 /** What a payout still may take of the book's window (0017), against the payouts themselves: the totals of 0051, and the window

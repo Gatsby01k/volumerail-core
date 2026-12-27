@@ -22,6 +22,14 @@ export const ADD_UP_PAYOUTS = `
      AND NOT EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.order_id = o.order_id)
    GROUP BY 1, 2, 3, 4`;
 
+/** The balances once more from the entries, for the same reason. */
+export const ADD_UP_BALANCES = `
+  UPDATE vr.account_balance b
+     SET debit_total = x.d, credit_total = x.c, balance = CASE a.normal_side WHEN 'D' THEN x.d - x.c ELSE x.c - x.d END
+    FROM (SELECT account_id, coalesce(sum(amount) FILTER (WHERE side = 'D'), 0) AS d, coalesce(sum(amount) FILTER (WHERE side = 'C'), 0) AS c
+            FROM vr.entry GROUP BY account_id) x JOIN vr.account a USING (account_id)
+   WHERE b.account_id = x.account_id AND (b.debit_total, b.credit_total) <> (x.d, x.c)`;
+
 /** What counts up over the tables of a book, all from one sequence (0052). */
 const IN_ORDER = /^(db_seq|seen_until|open_from)$/;
 const NAMES = /(_ref|_key|_id|^name|^login_name|^reference)$/;

@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 700 killed, 50 held, 750 in total.**
+**Result: every variant behaved as expected — 704 killed, 50 held, 754 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -765,6 +765,10 @@ These variants show that these particular defects are detected. They do not show
 | U748 | A payment waits in every book of its merchant | Every book has a list of its own | KILLED | **KILLED** |
 | U749 | What nobody can put back is to be proposed | The next step in the queue is one that can be taken | KILLED | **KILLED** |
 | U750 | A receipt that contradicts the ledger is in no queue | Everything that waits is in the queue, and it adds up to the books | KILLED | **KILLED** |
+| U751 | The client commits a command with a message of its own | Nobody holds a book while something goes over the network | KILLED | **KILLED** |
+| U752 | A session keeps the isolation level that is set for its login | A command runs at the level that the kernel is written for | KILLED | **KILLED** |
+| U753 | A command without an answer counts as one that was not committed | What nobody knows is not reported as a refusal | KILLED | **KILLED** |
+| U754 | A broken pipe counts as an answer of the server | What nobody knows is not reported as a refusal | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -14881,4 +14885,64 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -       "the ledger already holds a batch under this receipt's identities"
 -     ]
 -   ],
+```
+
+## U751 — The client commits a command with a message of its own
+
+Mirrors the foundation's control: Financial specification §3 (posting procedure): "Retry serialization/deadlock failures with bounded jitter using the same command identity; perform no network calls inside the transaction or a database retry closure".
+
+Edits:
+
+- `modules/finance/kernel.ts: if (attempt === 0) { // UNSAFE: BEGIN, the command and COMMIT, each waits for the answer to the one before`
+
+Probe `tests/postgres/durability.test.ts` › a client that has stopped holds nobody up: **failed**
+
+```text
+Error [KernelError]: accept_payout: 55P03 canceling statement due to lock timeout
+```
+
+## U752 — A session keeps the isolation level that is set for its login
+
+Mirrors the foundation's control: Financial specification §3 (posting procedure): "Retry serialization/deadlock failures with bounded jitter using the same command identity; perform no network calls inside the transaction or a database retry closure".
+
+Edits:
+
+- `modules/finance/kernel.ts: /* UNSAFE */`
+
+Probe `tests/postgres/durability.test.ts` › a command runs READ COMMITTED, whatever level is set for its login: **failed**
+
+```text
+Error [KernelError]: accept_payout: 40001 could not serialize access due to concurrent update
+```
+
+## U753 — A command without an answer counts as one that was not committed
+
+Mirrors the foundation's control: Financial specification §3 (posting procedure): "Retry serialization/deadlock failures with bounded jitter using the same command identity; perform no network calls inside the transaction or a database retry closure".
+
+Edits:
+
+- `modules/finance/kernel.ts: if (phase === 'sent' && !refusal && open) { // UNSAFE`
+
+Probe `tests/postgres/durability.test.ts` › a command whose answer was lost after the commit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: The error is expected to be an instance of "OutcomeUnknownError". Received "KernelError"
+
+Error message:
+
+accept_payout: CONN not committed: Connection terminated unexpectedly
+```
+
+## U754 — A broken pipe counts as an answer of the server
+
+Mirrors the foundation's control: Financial specification §3 (posting procedure): "Retry serialization/deadlock failures with bounded jitter using the same command identity; perform no network calls inside the transaction or a database retry closure".
+
+Edits:
+
+- `modules/finance/kernel.ts: const refusal = /^[0-9A-Z]{5}$/.test((err as { code?: string }).code ?? '') ? err as pg.DatabaseError : undefined; // UNSAFE`
+
+Probe `tests/unit/kernel-client.test.ts` › an error of the network is no answer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: EPIPE
 ```

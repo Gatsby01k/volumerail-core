@@ -6,13 +6,50 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { MIGRATIONS_DIR } from '../../db/migrate.ts';
-import { admin, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith } from './harness.ts';
+import { COMMANDS } from '../../modules/finance/kernel.ts';
+import {
+  admin, beneficiary, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith, row, sha, uid, uuid,
+} from './harness.ts';
 
 interface Chart { accounts: Record<string, { book_class: string; role: string; normal_side: string; floor: string; enabled: boolean }> }
 interface Journals { kinds: Record<string, { book_class: string; lines: [string, string][] }> }
 interface Machines { machines: Record<string, { transitions: [string, string][] }> }
 interface Errors { codes: Record<string, string> }
+interface Integration {
+  answers: Record<string, string>; status: Record<string, string>; record: { fields: Record<string, string> };
+  guarantees: Record<string, { asked_by: string[] }>; instruction: { fields: Record<string, string> };
+  send: { fields: Record<string, string>; answer: string[] };
+  evidence: { sources: object; authenticity: object; assertions: Record<string, { needs: string[]; refuses?: string[] }> };
+  statement: { fields: string[]; line_event_types: string[] }; dispatch_receipt: { fields: string[] }; events: string;
+}
 interface Events { events: Record<string, { resource: string; schema_version: number }> }
+
+/** For each name, the commands that reach a function which asks for it: through the functions that they call and the triggers of the
+ *  tables that they write to. Provisioning records the answers and is left out. */
+async function commandsAsking(names: string[]): Promise<Map<string, string[]>> {
+  const functions = (await admin.query<{ name: string; body: string }>(
+    `SELECT n.nspname || '.' || p.proname AS name, pg_get_functiondef(p.oid) AS body
+       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN ('vr', 'vr_api') AND p.prokind = 'f'`)).rows;
+  const bodies = new Map<string, string>();
+  for (const f of functions) bodies.set(f.name, (bodies.get(f.name) ?? '') + f.body.replace(/--.*$/gm, ''));
+  const triggers = (await admin.query<{ on: string; runs: string }>(
+    `SELECT 'vr.' || c.relname AS on, 'vr.' || p.proname AS runs FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+       JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'vr' AND NOT t.tgisinternal`)).rows;
+  const reached = (name: string, seen = new Set<string>()): Set<string> => {
+    const body = bodies.get(name);
+    if (body === undefined || seen.has(name)) return seen;
+    seen.add(name);
+    for (const [, f] of body.matchAll(/\b(vr(?:_api)?\.\w+)\s*\(/g)) reached(f!, seen);
+    for (const [, table] of body.matchAll(/\b(?:INSERT INTO|UPDATE|DELETE FROM)\s+(vr\.\w+)/g)) {
+      for (const t of triggers) if (t.on === table) reached(t.runs, seen);
+    }
+    return seen;
+  };
+  const all = COMMANDS.filter((c) => !c.startsWith('prov_')).map((c) => ({ c, by: reached(`vr_api.${c}`) }));
+  return new Map(names.map((name) => [name, all.filter(({ by }) =>
+    [...by].some((f) => f !== 'vr.guarantee_names' && bodies.get(f)!.includes(`'${name}'`))).map(({ c }) => c).sort()]));
+}
 
 describe('contracts', () => {
   test('chart of accounts equals contracts/chart-of-accounts.json', async () => {
@@ -87,6 +124,71 @@ describe('contracts', () => {
     const documented = Object.entries(c).filter(([name]) => name in answers).map(([name, v]) => [name, Object.keys(v).sort()]);
     const possible = Object.entries(answers).map(([name, v]) => [name, [...new Set(v)].sort()]);
     assert.deepEqual(Object.fromEntries(documented), Object.fromEntries(possible));
+  });
+
+  test('what an adapter has to know and to say equals contracts/integration.json', async () => {
+    const c = readJson<Integration>('contracts/integration.json');
+    const values = async (table: string, constraint: string) => [...(await admin.query<{ d: string }>(
+      'SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = $1::regclass AND conname = $2',
+      [table, constraint])).rows[0]!.d.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]!).sort();
+    const parameters = async (command: string) => (await admin.query<{ names: string[] }>(
+      'SELECT proargnames AS names FROM pg_proc WHERE oid = to_regproc($1)', [`vr_api.${command}`]))
+      .rows[0]!.names.map((n) => n.replace(/^p_/, ''));
+    const names = Object.keys(c.guarantees);
+    assert.deepEqual((await admin.query<{ g: string[] }>('SELECT vr.guarantee_names() AS g')).rows[0]!.g, names);
+    for (const answer of Object.keys(c.answers)) {
+      assert.ok((await admin.query('SELECT vr.guarantee_answers($1) AS a', [{ [names[0]!]: answer }])).rows[0]!.a, answer);
+    }
+    for (const wrong of [{ [names[0]!]: 'MAYBE' }, { [names[0]!]: true }, { ALLOW_UNSAFE_RETRY: 'YES' }]) {
+      assert.equal((await admin.query('SELECT vr.guarantee_answers($1) AS a', [wrong])).rows[0]!.a, null);
+    }
+    assert.deepEqual(await values('vr.integration_version', 'integration_version_status_check'), Object.keys(c.status).sort());
+    assert.deepEqual(await parameters('prov_record_integration'), Object.keys(c.record.fields));
+    const askers = await commandsAsking(names);
+    for (const name of names) assert.deepEqual([...c.guarantees[name]!.asked_by].sort(), askers.get(name), name);
+
+    assert.deepEqual(await values('vr.observation', 'observation_source_check'), Object.keys(c.evidence.sources).sort());
+    assert.deepEqual(await values('vr.observation', 'observation_authenticity_check'), Object.keys(c.evidence.authenticity).sort());
+    assert.deepEqual(await values('vr.observation', 'observation_assertion_check'), Object.keys(c.evidence.assertions).sort());
+    assert.deepEqual(await values('vr.statement_line', 'statement_line_event_type_check'), [...c.statement.line_event_types].sort());
+    assert.deepEqual(await parameters('record_statement'), c.statement.fields);
+    assert.deepEqual(await parameters('authorize_send'), Object.keys(c.send.fields));
+    assert.deepEqual(await parameters('reconstruct_dispatch'), c.dispatch_receipt.fields);
+    assert.equal(c.events, 'contracts/events.json');
+
+    // What the database takes of each kind of evidence: with everything that it needs, and with nothing of that missing.
+    const w = await merchantWorld();
+    const all: Record<string, unknown> = {
+      amount: '10', movement_ref: 'movement-1', provider_execution_id: uuid(), related_movement_ref: 'movement-0', payer_ref: sha('payer'),
+    };
+    const report = (assertion: string, fields: string[]) => {
+      const o = Object.fromEntries(Object.entries(all).map(([k, v]) => [`p_${k}`, fields.includes(k) ? v : null]));
+      return w.evidence.call('record_observation', {
+        p_source: 'CALLBACK', p_message_id: `m-${uid()}`, p_assertion: assertion, p_perimeter_id: w.perimeter, p_asset_id: w.asset,
+        ...o, p_raw_hash: sha(uid()), p_authenticity: 'VERIFIED',
+      });
+    };
+    for (const [assertion, { needs, refuses = [] }] of Object.entries(c.evidence.assertions)) {
+      await report(assertion, assertion === 'FEE' ? [...needs, 'movement_ref'] : needs);
+      for (const field of needs) {
+        const rest = needs.filter((f) => f !== field);
+        await rejectsWith(report(assertion, assertion === 'FEE' ? [...rest, 'movement_ref'] : rest), 'VR422');
+      }
+      for (const field of refuses) await rejectsWith(report(assertion, [...needs, field]), 'VR422');
+    }
+
+    // The payload that is sent: a payout that pays another one again has every field.
+    await prefund(w, '100');
+    const ben = await beneficiary(w);
+    const pay = (again?: string) => w.api.call<{ instruction_id: string; order_id: string }>('accept_payout',
+      [`idem-${uid()}`, `ref-${uid()}`, w.book, '10', '1', ben, 900, again ?? null]);
+    const first = await pay();
+    await w.api.call('cancel_order', [first.order_id]);
+    const again = await pay(first.order_id);
+    await w.gateway.call('commit_dispatch', [again.instruction_id]);
+    const sent = await w.gateway.call<{ payload: object }>('authorize_send', [again.instruction_id, `send-${uid()}`]);
+    assert.deepEqual(Object.keys(sent).sort(), [...c.send.answer].sort());
+    assert.deepEqual(Object.keys(sent.payload).sort(), Object.keys(c.instruction.fields).sort());
   });
 
   test('every kernel error code is documented in contracts/errors.json', () => {

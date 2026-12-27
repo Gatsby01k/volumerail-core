@@ -101,11 +101,12 @@ const T = {
   overdue: 'tests/postgres/overdue.test.ts',
   paymentStatus: 'tests/postgres/payment-status.test.ts',
   reissues: 'tests/postgres/reissues.test.ts',
+  integrations: 'tests/postgres/integrations.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
 const RESTORE: Probe = { file: T.recovery, test: 'receipts rebuild surviving orders under their original identities' };
-const RECONSTRUCT = 'vr_api.reconstruct_dispatch(text,uuid,uuid,uuid,uuid,text,text,bigint)';
+const RECONSTRUCT = 'vr_api.reconstruct_dispatch(text,uuid,uuid,uuid,uuid,text,text,bigint,text)';
 // Since 0035 the dispatch that a receipt shows is recorded by one function, for a surviving order and a reconstructed one.
 const REBUILD_DISPATCH = 'vr.rebuild_dispatch(uuid,uuid,text,jsonb)';
 const GATE = 'vr.require_execution_open(vr.tenant,vr.book)';
@@ -443,21 +444,22 @@ const NO_REFUND_REISSUE = 'Money and obligation flows, refund: "unknown refund c
 const OLD_ORDERS = 'Migration, quarantine of old exposure: "No reissue of old unknown orders"';
 const NEXT_STEP = 'Major workflows, unknown execution: "explicit next action and owner"';
 const COMMIT_DISPATCH = 'vr_api.commit_dispatch(uuid)';
-const AUTHORIZE_SEND = 'vr_api.authorize_send(uuid)';
+const AUTHORIZE_SEND = 'vr_api.authorize_send(uuid,text)';
 const REQUIRE_REISSUE = 'vr.require_reissue(uuid,vr.book,uuid,uuid)';
 const PAYMENT_ATTEMPTS = 'vr.payment_attempts(uuid,uuid)';
 const PAYMENT_LOST = 'vr.payment_lost(uuid,uuid)';
 const PAID_ALREADY = 'vr.perhaps_paid_already(uuid,text,numeric,vr.beneficiary_version)';
 const REFUND_PAID_ALREADY = 'vr.refund_perhaps_paid_already(uuid,text,numeric,uuid)';
 const PAYMENT_ANSWER = 'vr.payment_answer(uuid,uuid,timestamp with time zone)';
-const INSTRUCTION_PAYLOAD = 'vr.instruction_payload(uuid,uuid,uuid,text,numeric,numeric,text,text,text,bigint,text,uuid)';
+const INSTRUCTION_PAYLOAD = 'vr.instruction_payload(uuid,uuid,uuid,text,numeric,numeric,text,text,text,bigint,text,uuid,'
+                          + 'text)';
 const CREATE_ORDER = 'vr.create_order(uuid,vr.book,text,text,numeric,numeric,text,integer,vr.beneficiary_version,vr.collection,'
                    + 'bigint,uuid)';
 const RECORD_ORDER = 'vr.record_order(uuid,vr.book,uuid,uuid,uuid,text,text,numeric,numeric,text,timestamp with time zone,'
-                   + 'vr.beneficiary_version,vr.collection,bigint,text,uuid)';
+                   + 'vr.beneficiary_version,vr.collection,bigint,text,uuid,text)';
 const AFTER_THE_PROOF = { file: T.reissues, test: 'a payment that waits or was sent is not paid again before the proof' };
 const OVERTAKEN = { file: T.reissues, test: 'a debit of the first payment that is heard before the second one goes out stops it' };
-const LEFT_ALREADY = { file: T.reissues, test: 'a send that was authorised is answered again' };
+const IN_HAND = { file: T.reissues, test: 'a send that its sender still has in hand is answered again' };
 const ONE_DEBT = { file: T.reissues, test: 'the attempts are one debt, whichever of them is named' };
 const ITS_KIND = { file: T.reissues, test: 'a payment pays one of its own book and direction again' };
 const SAME_REQUEST = { file: T.reissues, test: 'the same request is answered again, and the same key with another payment' };
@@ -468,6 +470,57 @@ const NOT_HIDDEN = { file: T.reissues, test: 'a payment that names an old failed
 const UNKNOWN_REFUND = { file: T.reissues, test: 'an unknown refund is not sent again' };
 const LOST_REISSUE = { file: T.reissues, test: 'a lost reissue comes back only with the first attempt' };
 const FIRST_LOST = { file: T.reissues, test: 'a first attempt that was never sent stays lost' };
+
+// What is known of a processor (0048).
+const HARD_DENIAL = 'Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee."';
+const BLIND_RESEND = 'Safe retry and authority table, forbidden: "Blind POST resend, time-based failure or hold release"';
+const RESEND_WINDOW = 'Safe retry and authority table: "optionally resend identical payload/identity within verified contract '
+                    + 'window"';
+const GENERIC_REJECTION = 'Safe retry and authority table, forbidden: "Taking a generic HTTP 4xx or cancellation acknowledgement '
+                        + 'as that guarantee"';
+const ANY_REPORT = 'Execution protocol, T4: "`ACCEPTED`/HTTP 200 cannot trigger principal discharge."';
+const LATER_SUCCESS = 'Safe retry and authority table: "Preserve evidence, freeze, investigate external breach/possible '
+                    + 'duplicate"';
+const RECOGNIZE_ONCE = 'Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; '
+                     + 'reconcile"';
+const ITS_TUPLE = 'Integration boundary: "Existing orders retain their tuple."';
+const ROUTE_REMOVED = 'Integration boundary: "Removing a route prevents new instructions while old evidence/query handlers '
+                    + 'remain readable."';
+const SILENCE = 'Provider answers: "silence is never approval"';
+const GUARANTEE_ANSWERS = 'vr.guarantee_answers(jsonb)';
+const INTEGRATION_OF = 'vr.integration_of(uuid,text,text)';
+const IN_FORCE = 'vr.integration_in_force(uuid)';
+const GUARANTEED = 'vr.guaranteed(vr.execution_instruction,text)';
+const BIND_INTEGRATION = 'vr.bind_instruction_integration()';
+const UNIQUE_REFERENCE = 'vr.require_unique_reference()';
+const APPEND_VERSION = 'vr.append_integration_version(vr.integration_version)';
+const INTEGRATION_FACTS = 'vr.integration_facts(vr.integration_version)';
+const LOCK_FUND_HOLDER = 'vr.lock_fund_holder(uuid)';
+const RECORD_INTEGRATION = 'vr_api.prov_record_integration(uuid,text,text,boolean,jsonb,integer,text)';
+const RECOGNIZE_NO_EXECUTION = 'vr_api.recognize_no_execution(uuid)';
+const ALL_OUTGOING = { file: T.integrations, test: 'nothing goes out, by any command, unless fees are known to have a bound' };
+const NO_RECORD = { file: T.integrations, test: 'without a record of the processor nothing goes out' };
+const OWN_REFERENCE = { file: T.integrations, test: 'no command records a movement whose reference may not be its own' };
+const ONE_SENDER = { file: T.integrations, test: 'a request is handed out for one send' };
+const SENT_AGAIN = { file: T.integrations, test: 'under the guarantee the same request goes out again' };
+const REPORTED_SEND = { file: T.integrations, test: 'what was reported of a send is not handed out as the first one again' };
+const FIRST_IN_HAND = { file: T.integrations, test: 'the sender of the first request gets it again only while nobody else' };
+const SENT_BEFORE = { file: T.integrations, test: 'a send that was authorised before 0048 is the first one' };
+const STOPPED_IN_HAND = { file: T.integrations, test: 'a stop holds for a send whose sender still has it in hand' };
+const FINAL_REJECTION = { file: T.integrations, test: 'a rejection releases the hold only if it is known to be final' };
+const FINAL_EXECUTION = { file: T.integrations, test: 'a callback or a query executes a payment only if it is known to be final' };
+const LINE_MISSED = { file: T.integrations, test: 'a statement counts as complete only if a missing line of it would be noticed' };
+const NO_OTHER = { file: T.integrations, test: 'it goes out through no other' };
+const OWN_ANSWERS = { file: T.integrations, test: 'what was sent follows what is known of its own integration today' };
+const ONE_CURRENCY = { file: T.integrations, test: 'a record holds for one processor and one currency' };
+const ONLY_TRUE = { file: T.integrations, test: 'only what can be true is recorded' };
+const SENDS_APART = { file: T.integrations, test: 'its versions and the sends are only ever added to' };
+const TENANTS_HEAR = { file: T.integrations, test: 'every tenant with an account at that processor in that currency hears' };
+const CHANGE_WAITS = { file: T.integrations, test: 'a change waits for what is on its way out' };
+const RESTORED_RECEIPT = { file: T.integrations, test: 'the receipt names it, the digest proves it' };
+const HAS_MOVED = { file: T.integrations, test: 'what the books have stops the dispatch and every send' };
+const SAID_TO_MOVE = { file: T.integrations, test: 'a report is enough, verified or not' };
+const PAYMENT_MOVED = 'vr.payment_moved(vr.execution_instruction)';
 const UNKNOWN_EXPOSURE = 'RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as '
   + 'unknown"';
 
@@ -5453,8 +5506,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: WHOLE_STATEMENT,
     edits: [{
       kind: 'function', fn: STATEMENT_CHAIN,
-      find: 'WHEN y.hole IS NOT NULL THEN \'INCOMPLETE\'',
-      replace: 'WHEN false /* UNSAFE: only the last comparison knows of holes */ THEN \'INCOMPLETE\'',
+      find: 'WHEN y.hole IS NOT NULL OR NOT n.known THEN \'INCOMPLETE\'',
+      replace: 'WHEN NOT n.known /* UNSAFE: only the last comparison knows of holes */ THEN \'INCOMPLETE\'',
     }],
     probes: [LEAVES_HOLE],
     expect: 'killed',
@@ -7190,17 +7243,16 @@ const LISTED: UnsafeVariant[] = [
   },
   {
     id: 'U542',
-    title: 'A send that was authorised is asked again',
-    property: 'The answer about a payment that left does not change: it may have been paid',
+    title: 'An answer that is given again does not ask about the other attempts',
+    property: 'A sender that still has the request in hand sends nothing for a debt that was paid since',
+    foundation: NO_REISSUE,
     edits: [{
       kind: 'function', fn: AUTHORIZE_SEND,
-      find: '  IF FOUND THEN\n'
-          + '    RETURN',
-      replace: '  IF FOUND AND NOT vr.another_attempt_open(c.tenant_id, v_ins.order_id) THEN -- UNSAFE: as if it '
-             + 'had not left\n'
-             + '    RETURN',
+      find: '  IF vr.another_attempt_open(c.tenant_id, v_ins.order_id) THEN',
+      replace: '  IF NOT v_replayed AND vr.another_attempt_open(c.tenant_id, v_ins.order_id) THEN -- UNSAFE: as if it '
+             + 'had left',
     }],
-    probes: [LEFT_ALREADY],
+    probes: [IN_HAND],
     expect: 'killed',
   },
   {
@@ -7428,8 +7480,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NEXT_STEP,
     edits: [{
       kind: 'function', fn: PAYMENT_ANSWER,
-      find: '    WHEN o.state = \'RESERVED\' AND v_open THEN \'CANCEL\'\n',
-      replace: '    -- UNSAFE: the dispatch will tell\n',
+      find: '    WHEN o.state = \'RESERVED\' AND (v_open OR v_stays) THEN \'CANCEL\'\n',
+      replace: '    WHEN o.state = \'RESERVED\' AND v_stays THEN \'CANCEL\' -- UNSAFE: the dispatch will tell\n',
     }],
     probes: [OVERTAKEN],
     expect: 'killed',
@@ -7506,10 +7558,10 @@ const LISTED: UnsafeVariant[] = [
     foundation: OLD_ORDERS,
     edits: [{
       kind: 'function', fn: INSTRUCTION_PAYLOAD,
-      find: 'jsonb_build_object(\'reissue_of_order_id\', p_reissue_of)',
-      replace: '\'{}\'::jsonb /* UNSAFE */',
+      find: 'jsonb_build_object(\'reissue_of_order_id\', p_reissue_of, ',
+      replace: 'jsonb_build_object(/* UNSAFE */ ',
     }],
-    probes: [LEFT_ALREADY],
+    probes: [IN_HAND],
     expect: 'killed',
   },
   {
@@ -7544,6 +7596,619 @@ const LISTED: UnsafeVariant[] = [
              + '    -- The hold ends where it began: the order has left already.',
     }],
     probes: [FIRST_LOST],
+    expect: 'killed',
+  },
+  {
+    id: 'U569',
+    title: 'A payment goes out though nothing is recorded of the processor',
+    property: 'Nothing goes out without an integration in force',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'function', fn: GATE,
+      find: '    IF v_int.integration IS NULL THEN',
+      replace: '    IF false THEN -- UNSAFE: no record is no objection',
+    }],
+    probes: [NO_RECORD],
+    expect: 'killed',
+  },
+  {
+    id: 'U570',
+    title: 'A payment goes out though its fee may have no bound',
+    property: 'The hold covers the fee, so a fee is known to stay within its cap',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'function', fn: GATE,
+      find: 'ARRAY[\'FEE_IS_BOUNDED\', \'REFERENCE_IS_UNIQUE\']',
+      replace: 'ARRAY[\'REFERENCE_IS_UNIQUE\'] /* UNSAFE */',
+    }],
+    probes: [ALL_OUTGOING],
+    expect: 'killed',
+  },
+  {
+    id: 'U571',
+    title: 'A payment goes out though its debit may carry the reference of another',
+    property: 'A debit is recognised by a reference of its own',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'function', fn: GATE,
+      find: 'ARRAY[\'FEE_IS_BOUNDED\', \'REFERENCE_IS_UNIQUE\']',
+      replace: 'ARRAY[\'FEE_IS_BOUNDED\'] /* UNSAFE */',
+    }],
+    probes: [ALL_OUTGOING],
+    expect: 'killed',
+  },
+  {
+    id: 'U572',
+    title: 'A guarantee under conditions opens the way out',
+    property: 'Only YES permits: the adapter meets the condition, or the answer is not YES',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'function', fn: GATE,
+      find: '     WHERE v_int.guarantees->>g IS DISTINCT FROM \'YES\';',
+      replace: '     WHERE v_int.guarantees->>g NOT IN (\'YES\', \'YES_WITH_CONDITIONS\'); -- UNSAFE',
+    }],
+    probes: [ALL_OUTGOING],
+    expect: 'killed',
+  },
+  {
+    id: 'U573',
+    title: 'What nobody answered counts as a yes',
+    property: 'A guarantee that is not named is UNKNOWN',
+    foundation: SILENCE,
+    edits: [{
+      kind: 'function', fn: GUARANTEE_ANSWERS,
+      find: 'coalesce(p_answers->g, \'"UNKNOWN"\')',
+      replace: 'coalesce(p_answers->g, (CASE g WHEN \'SAME_REQUEST_ONCE\' THEN \'"UNKNOWN"\' ELSE \'"YES"\' '
+             + 'END)::jsonb /* UNSAFE */)',
+    }],
+    probes: [ALL_OUTGOING],
+    expect: 'killed',
+  },
+  {
+    id: 'U574',
+    title: 'A guarantee under conditions permits a second send',
+    property: 'Only YES permits: the adapter meets the condition, or the answer is not YES',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'function', fn: GUARANTEED,
+      find: '= \'YES\', false)',
+      replace: 'IN (\'YES\', \'YES_WITH_CONDITIONS\') /* UNSAFE */, false)',
+    }],
+    probes: [ONE_SENDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U575',
+    title: 'Any rejection releases the hold',
+    property: 'The hold ends with a rejection that is final, or not at all',
+    foundation: GENERIC_REJECTION,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_NO_EXECUTION,
+      find: '  IF NOT vr.guaranteed(v_ins, \'REJECTION_IS_FINAL\') THEN',
+      replace: '  IF false THEN -- UNSAFE: any rejection will do',
+    }],
+    probes: [FINAL_REJECTION],
+    expect: 'killed',
+  },
+  {
+    id: 'U576',
+    title: 'Any callback executes the payment',
+    property: 'A payment is executed by a report that is final, or by the statement',
+    foundation: ANY_REPORT,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_EXECUTION,
+      find: '      IF o.source <> \'STATEMENT\' AND NOT vr.guaranteed(v_ins, \'EXECUTION_IS_FINAL\') THEN',
+      replace: '      IF false THEN -- UNSAFE: every report is the last word',
+    }],
+    probes: [FINAL_EXECUTION],
+    expect: 'killed',
+  },
+  {
+    id: 'U577',
+    title: 'A report that contradicts the books waits until it is final',
+    property: 'A debit that the books do not expect stops them at once',
+    foundation: LATER_SUCCESS,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_EXECUTION,
+      find: 'AND v_res.principal_state = \'IN_FLIGHT\' THEN\n'
+          + '    IF o.amount = v_ins.amount THEN',
+      replace: 'AND v_res.principal_state = \'IN_FLIGHT\' THEN\n'
+             + '    IF o.source <> \'STATEMENT\' AND NOT vr.guaranteed(v_ins, \'EXECUTION_IS_FINAL\') THEN -- '
+             + 'UNSAFE: before it is compared\n'
+             + '      RAISE EXCEPTION USING ERRCODE = \'VR412\', MESSAGE = \'not known to be final\';\n'
+             + '    END IF;\n'
+             + '    IF o.amount = v_ins.amount THEN',
+    }],
+    probes: [FINAL_EXECUTION],
+    expect: 'killed',
+  },
+  {
+    id: 'U578',
+    title: 'A movement is recorded though another one may have its reference',
+    property: 'A movement is new because nothing recorded has its reference',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'function', fn: UNIQUE_REFERENCE,
+      find: '  IF (vr.integration_known(NEW.perimeter_id, NULL)).guarantees->>\'REFERENCE_IS_UNIQUE\' IS '
+          + 'DISTINCT FROM \'YES\' THEN',
+      replace: '  IF false THEN -- UNSAFE: a reference is a reference',
+    }],
+    probes: [OWN_REFERENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U579',
+    title: 'Only the commands that recognise evidence ask for a reference of its own',
+    property: 'A return that two people approve is a movement like every other',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'function', fn: UNIQUE_REFERENCE,
+      find: '  IF (vr.integration_known(NEW.perimeter_id, NULL)).guarantees->>\'REFERENCE_IS_UNIQUE\' IS '
+          + 'DISTINCT FROM \'YES\' THEN',
+      replace: '  IF NEW.classification !~ \'_REVERSAL$\' /* UNSAFE: whoever approves has looked */\n'
+             + '     AND (vr.integration_known(NEW.perimeter_id, NULL)).guarantees->>\'REFERENCE_IS_UNIQUE\' IS '
+             + 'DISTINCT FROM \'YES\' THEN',
+    }],
+    probes: [OWN_REFERENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U580',
+    title: 'A statement counts as complete though a missing line would not be noticed',
+    property: 'What a statement does not show, it shows only if it is complete',
+    foundation: CHECKSUM,
+    edits: [{
+      kind: 'function', fn: STATEMENT_CHAIN,
+      find: 'coalesce((vr.integration_known(p_perimeter, NULL)).guarantees->>\'STATEMENT_IS_COMPLETE\' = '
+          + '\'YES\', false)',
+      replace: 'true /* UNSAFE */',
+    }],
+    probes: [LINE_MISSED],
+    expect: 'killed',
+  },
+  {
+    id: 'U581',
+    title: 'A payment is dispatched through another integration than its own',
+    property: 'A payment goes out only through the integration that it was written for',
+    foundation: ITS_TUPLE,
+    edits: [{
+      kind: 'function', fn: COMMIT_DISPATCH,
+      find: '  PERFORM vr.require_own_integration(v_ins);',
+      replace: '  -- UNSAFE: whatever is in force',
+    }],
+    probes: [NO_OTHER],
+    expect: 'killed',
+  },
+  {
+    id: 'U582',
+    title: 'A committed payment is sent through another integration than its own',
+    property: 'A payment goes out only through the integration that it was written for',
+    foundation: ITS_TUPLE,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '  PERFORM vr.require_own_integration(v_ins);',
+      replace: '  -- UNSAFE: the dispatch asked',
+    }],
+    probes: [NO_OTHER],
+    expect: 'killed',
+  },
+  {
+    id: 'U583',
+    title: 'A payment does not say which integration it was written for',
+    property: 'Every payment names its integration',
+    foundation: ITS_TUPLE,
+    edits: [{
+      kind: 'function', fn: CREATE_ORDER,
+      find: '(vr.integration_in_force(p_book.perimeter_id)).integration',
+      replace: 'NULL /* UNSAFE */',
+    }],
+    probes: [NO_OTHER],
+    expect: 'killed',
+  },
+  {
+    id: 'U584',
+    title: 'A payment that was sent follows the answers of whatever is in force',
+    property: 'What was sent is decided by what is known of its own integration',
+    foundation: ITS_TUPLE,
+    edits: [{
+      kind: 'function', fn: GUARANTEED,
+      find: 'vr.integration_known(i.perimeter_id, i.integration)',
+      replace: 'vr.integration_known(i.perimeter_id, NULL) /* UNSAFE */',
+    }],
+    probes: [OWN_ANSWERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U585',
+    title: 'A payment follows what was known when it was written',
+    property: 'What is learned of a processor counts for every payment that is still open',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'function', fn: GUARANTEED,
+      find: 'coalesce((vr.integration_known(i.perimeter_id, i.integration)).guarantees->>p_guarantee = '
+          + '\'YES\', false)',
+      replace: 'coalesce((SELECT v.guarantees->>p_guarantee = \'YES\' FROM vr.integration_version v\n'
+             + '           WHERE v.integration_version_id = i.integration_version_id), false) /* UNSAFE: once '
+             + 'known, always known */',
+    }],
+    probes: [FINAL_REJECTION],
+    expect: 'killed',
+  },
+  {
+    id: 'U586',
+    title: 'A payment whose integration was replaced still says that it waits to be sent',
+    property: 'A payment that will never go out is to be cancelled, and says so',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ANSWER,
+      find: '(i.integration <> (vr.integration_in_force(i.perimeter_id)).integration\n',
+      replace: '(false -- UNSAFE: the dispatch will tell\n',
+    }],
+    probes: [NO_OTHER],
+    expect: 'killed',
+  },
+  {
+    id: 'U587',
+    title: 'The same request is sent again though it may be paid twice',
+    property: 'A second send needs a processor that takes the same request once',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '    IF NOT vr.guaranteed(v_ins, \'SAME_REQUEST_ONCE\') THEN',
+      replace: '    IF false THEN -- UNSAFE: it is the same request',
+    }],
+    probes: [ONE_SENDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U588',
+    title: 'A request is sent again after the processor may have forgotten the first one',
+    property: 'The same request is taken once only for the time that is guaranteed',
+    foundation: RESEND_WINDOW,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '    IF clock_timestamp() >= v_authorized + make_interval(secs => v_int.resend_seconds) THEN',
+      replace: '    IF false THEN -- UNSAFE: once is for ever',
+    }],
+    probes: [SENT_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U589',
+    title: 'The time for a second send begins again with every send',
+    property: 'The processor counts from the first request that it got',
+    foundation: RESEND_WINDOW,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '    IF clock_timestamp() >= v_authorized + make_interval(secs => v_int.resend_seconds) THEN',
+      replace: '    IF clock_timestamp() >= (SELECT max(e.authorized_at) FROM vr.send_exchange e WHERE '
+             + 'e.instruction_id = p_instruction_id)\n'
+             + '                            + make_interval(secs => v_int.resend_seconds) THEN -- UNSAFE: '
+             + 'since the last one',
+    }],
+    probes: [SENT_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U590',
+    title: 'The first sender gets the request again after another one may have sent it',
+    property: 'Nothing has left only while nobody else was given the request',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: ' AND NOT EXISTS (\n'
+          + '    SELECT 1 FROM vr.send_exchange e WHERE e.instruction_id = p_instruction_id AND '
+          + 'e.exchange_no > 1));',
+      replace: '); -- UNSAFE: it was the first',
+    }],
+    probes: [FIRST_IN_HAND],
+    expect: 'killed',
+  },
+  {
+    id: 'U591',
+    title: 'A sender that gives no name gets the request again',
+    property: 'Whoever does not name its send cannot say that it has not sent',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: 'AND e.send_key = p_send_key;',
+      replace: 'AND e.send_key IS NOT DISTINCT FROM p_send_key; -- UNSAFE: no name is a name',
+    }],
+    probes: [ONE_SENDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U592',
+    title: 'An answer that is given again passes no stop',
+    property: 'A pause holds for a sender that still has the request in hand',
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '  PERFORM vr.require_execution_open(v_tenant, v_book);',
+      replace: '  IF NOT v_replayed THEN -- UNSAFE: it was allowed before\n'
+             + '    PERFORM vr.require_execution_open(v_tenant, v_book);\n'
+             + '  END IF;',
+    }],
+    probes: [STOPPED_IN_HAND],
+    expect: 'killed',
+  },
+  {
+    id: 'U593',
+    title: 'A request that has arrived is sent again',
+    property: 'What the processor has acknowledged is not sent again',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '  IF v_ins.state <> \'DISPATCH_COMMITTED\' AND (v_first OR v_ins.state <> \'UNKNOWN\') THEN',
+      replace: '  IF v_ins.state <> \'DISPATCH_COMMITTED\' AND (v_first OR v_ins.state NOT IN (\'UNKNOWN\', '
+             + '\'ACKNOWLEDGED\')) THEN -- UNSAFE',
+    }],
+    probes: [REPORTED_SEND],
+    expect: 'killed',
+  },
+  {
+    id: 'U594',
+    title: 'A send that was reported is handed out as the first one again',
+    property: 'A sender that reported its send has sent',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '  IF v_ins.state <> \'DISPATCH_COMMITTED\' AND (v_first OR v_ins.state <> \'UNKNOWN\') THEN',
+      replace: '  IF v_ins.state NOT IN (\'DISPATCH_COMMITTED\', \'UNKNOWN\') THEN -- UNSAFE: the name is the same',
+    }],
+    probes: [REPORTED_SEND],
+    expect: 'killed',
+  },
+  {
+    id: 'U595',
+    title: 'A send from before 0048 is forgotten',
+    property: 'A payment that was authorised for a send may have left',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '  v_first := v_authorized IS NULL OR (',
+      replace: '  v_first := NOT EXISTS (SELECT 1 FROM vr.send_exchange e WHERE e.instruction_id = '
+             + 'p_instruction_id) /* UNSAFE */ OR (',
+    }],
+    probes: [SENT_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U596',
+    title: 'A receipt that names another integration than the backup is taken',
+    property: 'A receipt that contradicts the restored ledger freezes its book',
+    foundation: FAIL_CLOSED,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT,
+      find: '        OR (p_integration IS NOT NULL AND v_ins.integration IS DISTINCT FROM p_integration)\n',
+      replace: '        -- UNSAFE: only the digest counts\n',
+    }],
+    probes: [RESTORED_RECEIPT],
+    expect: 'killed',
+  },
+  {
+    id: 'U597',
+    title: 'A receipt is presented again with another integration',
+    property: 'The same receipt reference always says the same',
+    foundation: FAIL_CLOSED,
+    edits: [{
+      kind: 'function', fn: RECONSTRUCT,
+      find: 'jsonb_build_object(\'integration\', p_integration)',
+      replace: '\'{}\'::jsonb /* UNSAFE */',
+    }],
+    probes: [RESTORED_RECEIPT],
+    expect: 'killed',
+  },
+  {
+    id: 'U598',
+    title: 'A payment comes back though nothing is known of its integration',
+    property: 'A payment that names an integration is rebuilt after that is recorded again',
+    foundation: MISSING_FACTS,
+    edits: [{
+      kind: 'function', fn: BIND_INTEGRATION,
+      find: '  IF NEW.integration IS NOT NULL AND NEW.integration_version_id IS NULL THEN',
+      replace: '  IF false THEN -- UNSAFE: nobody notices',
+    }],
+    probes: [RESTORED_RECEIPT],
+    expect: 'killed',
+  },
+  {
+    id: 'U599',
+    title: 'Whoever resumes does not see what the restore knows of the processor',
+    property: 'The person who approves a resume sees which integration it opens',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: BOOK_EXPOSURE,
+      find: '    \'integration\', vr.integration_facts(vr.integration_known(b.perimeter_id, NULL)),',
+      replace: '    -- UNSAFE: not shown',
+    }],
+    probes: [RESTORED_RECEIPT],
+    expect: 'killed',
+  },
+  {
+    id: 'U600',
+    title: 'A retired integration still sends',
+    property: 'Nothing goes out through an integration that was retired',
+    foundation: ROUTE_REMOVED,
+    edits: [{
+      kind: 'function', fn: IN_FORCE,
+      find: 'WHERE v.status = \'IN_FORCE\'',
+      replace: 'WHERE true /* UNSAFE */',
+    }],
+    probes: [ONE_CURRENCY],
+    expect: 'killed',
+  },
+  {
+    id: 'U601',
+    title: 'What is learned of an old integration takes the new one out of force',
+    property: 'What is only recorded changes nothing about what is in force',
+    foundation: ROUTE_REMOVED,
+    edits: [{
+      kind: 'function', fn: INTEGRATION_OF,
+      find: ' AND x.status = \'IN_FORCE\'',
+      replace: ' /* UNSAFE */',
+    }],
+    probes: [OWN_ANSWERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U602',
+    title: 'What is learned of the integration in force takes it out of force',
+    property: 'The integration in force stays so until it is replaced or retired',
+    edits: [{
+      kind: 'function', fn: RECORD_INTEGRATION,
+      find: '  IF NOT p_in_force AND v_now.status = \'IN_FORCE\' AND v_now.integration = p_integration THEN',
+      replace: '  IF false THEN -- UNSAFE: nobody is told',
+    }],
+    probes: [ONLY_TRUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U603',
+    title: 'A guarantee that does not exist is dropped without a word',
+    property: 'Whoever misspells a guarantee hears of it',
+    edits: [{
+      kind: 'function', fn: GUARANTEE_ANSWERS,
+      find: 'e.key <> ALL (vr.guarantee_names())',
+      replace: 'false /* UNSAFE */',
+    }],
+    probes: [ONLY_TRUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U604',
+    title: 'A change of what is known does not wait for what is on its way out',
+    property: 'What goes out after a change was decided by it',
+    edits: [{
+      kind: 'function', fn: LOCK_FUND_HOLDER,
+      find: ' FOR NO KEY UPDATE;',
+      replace: '; -- UNSAFE: nobody waits',
+    }],
+    probes: [CHANGE_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U605',
+    title: 'The tenants do not hear that their processor changed',
+    property: 'Every tenant with an account at the processor hears of the change',
+    edits: [{
+      kind: 'function', fn: APPEND_VERSION,
+      find: '  FOR v_tenant IN SELECT r FROM vr.role_tenants(v.fund_holder_party_id, \'FUND_HOLDER\', '
+          + 'v.asset_id) AS r ORDER BY r LOOP',
+      replace: '  FOR v_tenant IN SELECT NULL::uuid WHERE false LOOP -- UNSAFE: nobody is told',
+    }],
+    probes: [TENANTS_HEAR],
+    expect: 'killed',
+  },
+  {
+    id: 'U606',
+    title: 'The tenants read what the processor answered to us',
+    property: 'A tenant hears the answers and not the evidence for them',
+    foundation: PROVIDER_INTERNALS,
+    edits: [{
+      kind: 'function', fn: INTEGRATION_FACTS,
+      find: '\'resend_seconds\', v.resend_seconds)',
+      replace: '\'resend_seconds\', v.resend_seconds, \'evidence_ref\', v.evidence_ref /* UNSAFE */)',
+    }],
+    probes: [TENANTS_HEAR],
+    expect: 'killed',
+  },
+  {
+    id: 'U607',
+    title: 'What is known in one currency counts in another',
+    property: 'A processor is asked about every currency, and each answer holds for its own',
+    foundation: HARD_DENIAL,
+    edits: [
+      { kind: 'function', fn: INTEGRATION_OF, find: ' AND v.asset_id = p_asset', replace: ' /* UNSAFE: any currency */' },
+      { kind: 'function', fn: INTEGRATION_OF, find: ' AND x.asset_id = p_asset', replace: ' /* UNSAFE: any currency */' },
+    ],
+    probes: [ONE_CURRENCY],
+    expect: 'killed',
+  },
+  {
+    id: 'U608',
+    title: 'Every tenant reads the sends of every other',
+    property: 'Each tenant sees only the sends of its own payments',
+    edits: [{ kind: 'policy', table: 'vr.send_exchange', policy: 'tenant_scope', using: 'true' }],
+    probes: [SENDS_APART],
+    expect: 'killed',
+  },
+  // What has moved money is not sent.
+  {
+    id: 'U609',
+    title: 'A payment that was debited before its dispatch goes out once its freeze is lifted',
+    property: 'A payment whose money has moved is not dispatched',
+    foundation: LATER_SUCCESS,
+    edits: [{
+      kind: 'function', fn: COMMIT_DISPATCH,
+      find: '  PERFORM vr.require_not_moved(v_ins);',
+      replace: '  -- UNSAFE: the freeze was reason enough',
+    }],
+    probes: [HAS_MOVED, SAID_TO_MOVE],
+    expect: 'killed',
+  },
+  {
+    id: 'U610',
+    title: 'A payment that was debited with another amount, or whose execution was taken back, is sent again',
+    property: 'The request of a payment whose money has moved is not handed out, whatever is known of the processor',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: '  PERFORM vr.require_not_moved(v_ins);',
+      replace: '  -- UNSAFE: the guarantee covers it',
+    }],
+    probes: [HAS_MOVED, SAID_TO_MOVE],
+    expect: 'killed',
+  },
+  {
+    id: 'U611',
+    title: 'A payment goes out although its debit was reported, because nobody has recorded it',
+    property: 'A report that nobody decided stops the payment that it names',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVED,
+      find: 'x.moved OR x.claimed',
+      replace: 'x.moved /* UNSAFE: only what is recorded */',
+    }],
+    probes: [SAID_TO_MOVE],
+    expect: 'killed',
+  },
+  {
+    id: 'U612',
+    title: 'A statement that names a payment does not stop it unless the kernel heard of the debit itself',
+    property: 'A statement is evidence of the payments that its lines name',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVED,
+      find: 'AND l.related_ref = i.provider_execution_id::text))',
+      replace: 'AND false)) -- UNSAFE: a statement comes too late anyway',
+    }],
+    probes: [SAID_TO_MOVE],
+    expect: 'killed',
+  },
+  {
+    id: 'U613',
+    title: 'A payment goes out after its money came back',
+    property: 'A payment that was debited has been sent, also when all of it came back: it is paid again under a new identity',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVED,
+      find: 'x.moved OR x.claimed',
+      replace: 'x.open OR x.claimed /* UNSAFE: nothing of it is out */',
+    }],
+    probes: [HAS_MOVED],
+    expect: 'killed',
+  },
+  {
+    id: 'U614',
+    title: 'A payment that will never go out because its money had moved says that it waits to be sent',
+    property: 'A payment that will never go out is to be cancelled, and says so',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ANSWER,
+      find: 'vr.payment_moved(i)',
+      replace: 'false /* UNSAFE: the dispatch will tell */',
+    }],
+    probes: [HAS_MOVED],
     expect: 'killed',
   },
 ];

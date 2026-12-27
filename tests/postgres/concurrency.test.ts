@@ -47,7 +47,7 @@ describe('concurrency', () => {
     assert.equal(r.ok.filter((x) => !x.replayed).length, 1);
     assert.equal((await journals(w.book, 'J06')).length, 1);
     const sends = await settle(Array.from({ length: 10 }, () =>
-      w.gateway.call<{ replayed: boolean }>('authorize_send', [p.instruction_id])));
+      w.gateway.call<{ replayed: boolean }>('authorize_send', [p.instruction_id, 'one-send-of-one-gateway'])));
     assert.equal(sends.ok.filter((x) => !x.replayed).length, 1);
     await assertBookIntegrity(w.book);
   });

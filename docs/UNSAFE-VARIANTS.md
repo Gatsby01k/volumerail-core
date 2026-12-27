@@ -14002,8 +14002,7 @@ AssertionError [ERR_ASSERTION]: these commands read more than a thousand rows of
     'approve_unfreeze statement_comparison',
 +   'compare_statement statement',
     'propose_unfreeze statement',
-    'propose_unfreeze statement_comparison',
-+   'record_statement statement'
+    'propose_unfreeze statement_comparison'
   ]
 ```
 

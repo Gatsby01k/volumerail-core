@@ -176,14 +176,14 @@ export function shareOf<T>(items: readonly T[], { nth, of }: Share, large: (item
 
 interface Copy { stateFile: string; root: string }
 
-async function runProbe({ stateFile, root }: Copy, probe: Probe): Promise<ProbeResult> {
+async function runProbe({ stateFile, root }: Copy, probe: Probe, by: string): Promise<ProbeResult> {
   const { status, output } = await runNode([
     '--test', '--test-concurrency=1', '--test-timeout=180000', '--test-reporter=spec',
     `--test-name-pattern=${escapeRegExp(probe.test)}`, probe.file,
   ], { ...process.env, VR_PG_STATE: stateFile }, root);
   const count = (label: string) => Number(new RegExp(`^ℹ ${label} (\\d+)`, 'm').exec(output)?.[1] ?? 0);
   if (count('pass') + count('fail') < 1) {
-    throw new Error(`probe ran no test: ${probe.file} › ${probe.test}\n${output.slice(-2000)}`);
+    throw new Error(`${by}: probe ran no test: ${probe.file} › ${probe.test}\n${output.slice(-2000)}`);
   }
   return status === 0 ? { ...probe, passed: true } : { ...probe, passed: false, counterexample: failure(output, probe.test) };
 }
@@ -321,7 +321,7 @@ export async function runUnsafeVariants(state: DbState, log: (line: string) => v
   const probes = uniqueProbes(chosen);
   log(`control: ${probes.length} probe tests, each against its own unmodified copy; ${limit} at a time`);
   const control = await pooled(probes, limit, (p, i) =>
-    withCopy(state, `vr_unsafe_control_${i + 1}`, [], (copy) => runProbe(copy, p)), (p) => p.large === true);
+    withCopy(state, `vr_unsafe_control_${i + 1}`, [], (copy) => runProbe(copy, p, 'control')), (p) => p.large === true);
   const broken = control.filter((p) => !p.passed);
   if (broken.length) {
     for (const p of broken) log(`  control FAILED: ${p.file} › ${p.test}\n${p.counterexample ?? ''}`);
@@ -333,7 +333,7 @@ export async function runUnsafeVariants(state: DbState, log: (line: string) => v
   const variants = await pooled(chosen, limit, async (v, i) => {
     const results = await withCopy(state, `vr_unsafe_${v.id.toLowerCase()}`, v.edits, async (copy) => {
       const each: ProbeResult[] = [];
-      for (const p of v.probes) each.push(await runProbe(copy, p));
+      for (const p of v.probes) each.push(await runProbe(copy, p, v.id));
       return each;
     });
     const outcome = results.some((p) => !p.passed) ? 'killed' : 'held';

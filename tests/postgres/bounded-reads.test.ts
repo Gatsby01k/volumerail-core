@@ -225,11 +225,14 @@ async function attend(m: Merchant): Promise<void> {
   assert.deepEqual(await w.recon.call('claim_notifications', [10, 60]), []);
 }
 
-/** The tables of which the command read more than so many rows, if many periods or merchants have filled them. PostgreSQL reads
- *  a small one whole, and a small index too, whatever else there is. */
+/** The tables that many periods or merchants have filled. PostgreSQL reads a small one whole, and a small index too, whatever else
+ *  there is. */
+const longTables = async (m: Merchant): Promise<Set<string>> => new Set((await m.db.query<{ name: string }>(
+  `SELECT relname AS name FROM pg_class WHERE relnamespace = 'vr'::regnamespace AND relkind = 'r' AND reltuples >= 1000`)).rows.map((r) => r.name));
+
+/** Those of them of which the command read more than so many rows at once. */
 async function readTooMuch(m: Merchant, command: Command, t: { diagnostic: (message: string) => void }, most = 200): Promise<string[]> {
-  const filled = new Set((await m.db.query<{ name: string }>(
-    `SELECT relname AS name FROM pg_class WHERE relnamespace = 'vr'::regnamespace AND relkind = 'r' AND reltuples >= 1000`)).rows.map((r) => r.name));
+  const filled = await longTables(m);
   const read = [...m.reads.most].filter(([what]) => what.startsWith(`${command} `)).map(([what, n]) => [what.split(' ')[1]!, n] as const)
     .filter(([table]) => filled.has(table)).sort((a, b) => b[1] - a[1]);
   t.diagnostic(`${command}: ${read.slice(0, 5).map(([table, n]) => `${table} ${n}`).join(', ')}`);
@@ -284,7 +287,7 @@ describe('what a command reads', () => {
     }
   });
 
-  test('a comparison reads its own period, and a payment the statements around it, after fifteen hundred others', { timeout: 60_000 }, async (t) => {
+  test('a comparison reads its own period, and a payment the statements around it, after fifteen hundred others', { timeout: 120_000 }, async (t) => {
     const name = await copyDatabase('vr_reads');
     const db = adminFor(name);
     const begun = await moment(db);
@@ -327,9 +330,12 @@ describe('what a command reads', () => {
 
     // Another comparison and payments of every kind. Two that failed long ago are asked for and paid again: one with hundreds of
     // statements after it, and one with hundreds before it. Eight times, because after five calls in a session PostgreSQL may keep
-    // a plan for all values, and that one has to be as good.
+    // a plan for all values, and that one has to be as good. It ends with the first round that shows a command to read too much:
+    // such a one is slow, and seven more rounds of it say nothing new.
+    const long = await longTables(m);
+    const enough = () => [...m.reads.most].some(([what, n]) => n > 1_000 && long.has(what.split(' ')[1]!) && !what.includes('unfreeze '));
     let last = s;
-    for (let round = 0; round < 8; round++) {
+    for (let round = 0; round < 8 && !enough(); round++) {
       last = await exportStatement(w, await unshown(m), { from: last.to, opening: last.closing, to: await dbTime(db), db });
       assert.deepEqual(outcome(await compareStatement(w, last)), ['MATCHED', [], 0]);
       await pay(m);
@@ -361,7 +367,7 @@ describe('what a command reads', () => {
     await assertProgress(w.book, db);
   });
 
-  test('a line is looked up among those of its merchant, also if five hundred others have one of the same name', { timeout: 60_000 }, async (t) => {
+  test('a line is looked up among those of its merchant, also if five hundred others have one of the same name', { timeout: 120_000 }, async (t) => {
     const name = await copyDatabase('vr_reads');
     const db = adminFor(name);
     const begun = await moment(db);

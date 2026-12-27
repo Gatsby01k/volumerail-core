@@ -113,6 +113,19 @@ describe('durability', () => {
     assert.equal(w.api.pool.totalCount, 1, 'a refusal does not cost the session');
   });
 
+  test('a value that cannot be written is a mistake of the program: the command does not run, and the next one does', async () => {
+    const w = await merchantWorld();
+    await prefund(w, '2000');
+    const ben = await beneficiary(w);
+    const k = kernelFor(await apiLogin(w), {}, 1);
+    const wrong: unknown[] = [...acceptArgs(w, ben, `idem-${uid()}`, `ref-${uid()}`)];
+    wrong[3] = { amount: 1700n };
+    await assert.rejects(k.call('accept_payout', wrong), TypeError);
+    assert.equal((await journals(w.book, 'J05')).length, 0);
+    await k.call('accept_payout', acceptArgs(w, ben, `idem-${uid()}`, `ref-${uid()}`));
+    assert.equal((await journals(w.book, 'J05')).length, 1);
+  });
+
   test('a command runs READ COMMITTED, whatever level is set for its login', async () => {
     const w = await merchantWorld();
     await prefund(w, '2000');

@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 706 killed, 50 held, 756 in total.**
+**Result: every variant behaved as expected — 708 killed, 50 held, 758 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -771,6 +771,8 @@ These variants show that these particular defects are detected. They do not show
 | U754 | A broken pipe counts as an answer of the server | What nobody knows is not reported as a refusal | KILLED | **KILLED** |
 | U755 | The evidence worker takes a command that failed for a refusal | Only the kernel refuses evidence; what failed is asked for again | KILLED | **KILLED** |
 | U756 | A statement is compared although a command for one of its lines failed | A break is what the statement and the books say, not what went wrong on the way | KILLED | **KILLED** |
+| U757 | The last words of a server that breaks down count as a refusal | What nobody knows is not reported as a refusal | KILLED | **KILLED** |
+| U758 | A value that cannot be written leaves the outcome unknown | What is known is not reported as unknown, or a program repeats its own mistake | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -14988,4 +14990,40 @@ Probe `tests/unit/evidence-worker.test.ts` › a statement is not compared while
 
 ```text
 AssertionError [ERR_ASSERTION]: Missing expected rejection.
+```
+
+## U757 — The last words of a server that breaks down count as a refusal
+
+Mirrors the foundation's control: Financial specification §3 (posting procedure): "Retry serialization/deadlock failures with bounded jitter using the same command identity; perform no network calls inside the transaction or a database retry closure".
+
+Edits:
+
+- `modules/finance/kernel.ts: !refusal /* UNSAFE */`
+
+Probe `tests/unit/kernel-client.test.ts` › a server that breaks down may have committed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: The error is expected to be an instance of "OutcomeUnknownError". Received "KernelError"
+
+Error message:
+
+payment_status: 58030 no
+```
+
+## U758 — A value that cannot be written leaves the outcome unknown
+
+Mirrors the foundation's control: Financial specification §3 (posting procedure): "Retry serialization/deadlock failures with bounded jitter using the same command identity; perform no network calls inside the transaction or a database retry closure".
+
+Edits:
+
+- `modules/finance/kernel.ts: if (err instanceof TypeError && open) { // UNSAFE`
+
+Probe `tests/postgres/durability.test.ts` › a value that cannot be written is a mistake of the program: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: The error is expected to be an instance of "TypeError". Received "OutcomeUnknownError"
+
+Error message:
+
+accept_payout: connection lost after the command was sent; outcome unknown, repeat the same command
 ```

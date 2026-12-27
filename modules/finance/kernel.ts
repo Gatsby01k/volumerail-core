@@ -8,8 +8,8 @@
 // * Retries on serialization failure (40001) and deadlock (40P01) repeat the SAME command with
 //   the SAME identity (idempotency key, instruction id, observation id), so a retry can only
 //   replay, never duplicate.
-// * If the connection is lost after the command was sent, the outcome is unknown: OutcomeUnknownError is
-//   thrown and the caller must repeat the same command to learn the result. It never guesses.
+// * If the connection is lost after the command was sent, or the server breaks down, the outcome is unknown: OutcomeUnknownError
+//   is thrown and the caller must repeat the same command to learn the result. It never guesses.
 
 import pg from 'pg';
 import type { Pool, PoolClient, PoolConfig } from 'pg';
@@ -71,7 +71,7 @@ export class KernelError extends Error {
   }
 }
 
-/** The command was sent but its answer never arrived. Repeat the same command to learn the outcome. */
+/** The command was sent, and nobody can say whether it was committed. Repeat the same command to learn the outcome. */
 export class OutcomeUnknownError extends Error {
   override name = 'OutcomeUnknownError';
   readonly command: string;
@@ -164,10 +164,15 @@ export class Kernel {
       await client.query('COMMIT');
       return r.rows[0]!.result;
     } catch (err) {
+      if (err instanceof TypeError) {
+        // A value that cannot be written: a mistake of the program, and the command has not run.
+        broken = err;
+        throw err;
+      }
       // What the server says has a class of its own. Errors of the network have codes too, and EPIPE looks like an SQLSTATE.
       const refusal = err instanceof pg.DatabaseError ? err : undefined;
-      if (phase === 'sent' && !refusal) {
-        // No answer came back: the command may or may not have committed.
+      if (phase === 'sent' && (!refusal || refusal.severity === 'PANIC')) {
+        // No answer came back, or the server broke down, perhaps while it wrote the commit: it may or may not have committed.
         broken = err as Error;
         throw new OutcomeUnknownError(command, { cause: err });
       }

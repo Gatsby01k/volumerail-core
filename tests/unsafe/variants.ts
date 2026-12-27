@@ -10238,7 +10238,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: POSTING,
     edits: [{
       kind: 'source', file: CLIENT,
-      find: "if (phase === 'sent' && !refusal) {",
+      find: "if (phase === 'sent' && (!refusal || refusal.severity === 'PANIC')) {",
       replace: "if (phase === 'sent' && !refusal && open) { // UNSAFE",
     }],
     probes: [{ file: T.durability, test: 'a command whose answer was lost after the commit' }],
@@ -10281,6 +10281,32 @@ const LISTED: UnsafeVariant[] = [
       replace: 'if (failed && taken.length === 0) throw new Error( // UNSAFE\n      ',
     }],
     probes: [{ file: T.worker, test: 'a statement is not compared while a command for one of its lines fails' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U757',
+    title: 'The last words of a server that breaks down count as a refusal',
+    property: 'What nobody knows is not reported as a refusal',
+    foundation: POSTING,
+    edits: [{
+      kind: 'source', file: CLIENT,
+      find: "(!refusal || refusal.severity === 'PANIC')",
+      replace: '!refusal /* UNSAFE */',
+    }],
+    probes: [{ file: T.client, test: 'a server that breaks down may have committed' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U758',
+    title: 'A value that cannot be written leaves the outcome unknown',
+    property: 'What is known is not reported as unknown, or a program repeats its own mistake',
+    foundation: POSTING,
+    edits: [{
+      kind: 'source', file: CLIENT,
+      find: 'if (err instanceof TypeError) {',
+      replace: 'if (err instanceof TypeError && open) { // UNSAFE',
+    }],
+    probes: [{ file: T.durability, test: 'a value that cannot be written is a mistake of the program' }],
     expect: 'killed',
   },
 ];

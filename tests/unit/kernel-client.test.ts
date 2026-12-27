@@ -45,6 +45,13 @@ describe('kernel client', () => {
     assert.deepEqual([asked, back], [STATUS, [err]]);
   });
 
+  test('a server that breaks down may have committed: its last words are no answer', async () => {
+    const err = said('58030', 'PANIC');
+    const { k, asked, back } = ending(err);
+    await assert.rejects(k.call('payment_status', ['x']), OutcomeUnknownError);
+    assert.deepEqual([asked, back], [STATUS, [err]]);
+  });
+
   test('a command that found no session was not sent, so it was not committed', async () => {
     for (const [err, code] of [[Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }), 'CONN'], [said('53300', 'FATAL'), '53300']] as const) {
       const k = new Kernel({ user: 'nobody' });

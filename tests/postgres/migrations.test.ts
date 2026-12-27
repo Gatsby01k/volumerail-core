@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0051).
+// rows written before them (0030 to 0052).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -36,6 +36,10 @@ const ordersBefore0047 = async (db = admin) => (await db.query<{ o: Record<strin
 const instructionsBefore0048 = async (db = admin) => (await db.query<{ i: Record<string, unknown> }>(
   `SELECT to_jsonb(i) - '{integration,integration_version_id}'::text[] AS i FROM vr.execution_instruction i
     ORDER BY instruction_id`)).rows.map((r) => r.i);
+
+/** The rows of a table without the columns that 0052 adds to the statements, what they are compared with, and the comparisons. */
+const rowsBefore0052 = async (table: string, db = admin) => (await db.query<{ x: Record<string, unknown> }>(
+  `SELECT to_jsonb(x) - '{db_seq,seen_until,open_from}'::text[] AS x FROM vr.${table} x ORDER BY 1`)).rows;
 
 function copyMigrations(edit?: (dir: string) => void): string {
   const dir = mkdtempSync(join(tmpdir(), 'vr-migrations-'));
@@ -510,7 +514,7 @@ describe('migrations', () => {
       orders: await ordersBefore0047(db),
       instructions: await instructionsBefore0048(db),
       reservations: (await db.query('SELECT * FROM vr.reservation ORDER BY created_at')).rows,
-      movements: (await db.query('SELECT * FROM vr.external_movement ORDER BY recorded_at')).rows,
+      movements: await rowsBefore0052('external_movement', db),
       balances: await nonZero(w.book, db),
     });
     const before = await facts();
@@ -518,7 +522,7 @@ describe('migrations', () => {
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0042_debit_corrections');
     await integrateHolders(database);
     assert.deepEqual(await facts(), before);
-    assert.deepEqual((await db.query('SELECT * FROM vr.movement_in_force ORDER BY recorded_at')).rows, before.movements);
+    assert.deepEqual(await rowsBefore0052('movement_in_force', db), before.movements);
     const approve = (command: Command, p: Proposed) => f.checkerB.call(command, [p.proposal_id, p.payload_digest]);
     await approve('approve_prefund_correction', open);
     await approve('approve_fee_correction', taken);
@@ -884,7 +888,7 @@ describe('migrations', () => {
     await rejected.f.checkerB.call('reject_reversal_evidence', [rejected.r.reversal_id, 'the network knows no such return']);
     const facts = async () => Object.fromEntries(await Promise.all(
       ['payment_reversal', 'statement_comparison', 'statement_break', 'financial_incident', 'book'].map(async (t) =>
-        [t, (await db.query(`SELECT to_jsonb(x) AS x FROM vr.${t} x ORDER BY to_jsonb(x)::text`)).rows])));
+        [t, await rowsBefore0052(t, db)])));
     const before = await facts();
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0050_waiting_returns');
@@ -948,6 +952,51 @@ describe('migrations', () => {
       assert.deepEqual([now.used_amount, now.used_count], ['1500', 2]);
       assert.equal((await payout(w, { amount: '7500', beneficiary: ben })).review, null);
       assert.notEqual((await payout(w, { amount: '7501', beneficiary: ben })).review, null);
+      await assertBookIntegrity(w.book, db);
+    }
+  });
+
+  test('0052 applies over statements that were compared: each comparison stays as it was and says nothing of how far it saw, so '
+     + 'the next one looks at everything, and the one after it goes on from there', async () => {
+    const database = await databaseAt('vr_upgrade', '0051');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const funded = async (amount: string): Promise<StatementLine> => {
+      const movement_ref = `prefund-${uid()}`;
+      await w.recon.call('recognize_prefund', [await observe(w, { assertion: 'PREFUND_RECEIPT', amount, movementRef: movement_ref })]);
+      return { movement_ref, event_type: 'PREFUND_RECEIPT', direction: 'CREDIT', amount };
+    };
+    const missing = async (comparison: string) => (await db.query<{ movement_ref: string }>(
+      `SELECT movement_ref FROM vr.statement_break WHERE comparison_id = $1 AND kind = 'MISSING' ORDER BY movement_ref`, [comparison]))
+      .rows.map((r) => r.movement_ref);
+    const written = async (comparison: string) => (await db.query<{ seen_until: string | null; open_from: string | null }>(
+      'SELECT seen_until, open_from FROM vr.statement_comparison WHERE comparison_id = $1', [comparison])).rows[0]!;
+    const [shown, lost] = [await funded('1000'), await funded('20')];
+    const first = await exportStatement(w, [shown], { db });
+    const between = await funded('30');
+    const before = await compareStatement(w, first);
+    assert.deepEqual(await missing(before.comparison_id), [lost.movement_ref]);
+    const facts = async () => Object.fromEntries(await Promise.all(['external_movement', 'discharge', 'statement', 'statement_line',
+      'statement_comparison', 'statement_break'].map(async (t) => [t, await rowsBefore0052(t, db)])));
+    const had = await facts();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0052_continued_comparison');
+    assert.deepEqual(await facts(), had);
+    assert.deepEqual(await written(before.comparison_id), { seen_until: null, open_from: null });
+    const numbers = (await db.query<{ n: string }>(`SELECT db_seq AS n FROM vr.external_movement UNION ALL SELECT db_seq FROM vr.discharge
+                                                     UNION ALL SELECT db_seq FROM vr.statement`)).rows.map((r) => r.n);
+    assert.equal(new Set(numbers).size, 4);
+    // It finds what it found, so nothing is written.
+    const again = await compareStatement(w, first);
+    assert.deepEqual([again.comparison_id, again.replayed], [before.comparison_id, true]);
+    const names = [lost, between].map((l) => l.movement_ref).sort();
+    let last = first;
+    for (let i = 0; i < 2; i++) {
+      last = await exportStatement(w, [await funded('5')], { from: last.to, opening: last.closing, db });
+      const r = await compareStatement(w, last);
+      assert.deepEqual(await missing(r.comparison_id), names);
+      const { seen_until, open_from } = await written(r.comparison_id);
+      assert.equal(BigInt(open_from!), BigInt(seen_until!) + 1n);
       await assertBookIntegrity(w.book, db);
     }
   });

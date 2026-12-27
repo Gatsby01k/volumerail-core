@@ -9,10 +9,10 @@
 // The edits find their text in pg_get_functiondef output, which keeps the function body exactly
 // as written in db/migrations. A variant whose text no longer occurs exactly once stops the run:
 // the guard has changed and the variant must be reviewed with it. A grant edit gives a runtime
-// group back SELECT on a whole table, as a careless later grant would. An index edit drops an index, and a
-// statistics edit lets plans expect a merchant of average size in a table again: nothing becomes wrong, only
-// slower with every day of work. A source edit changes a file of the sender, the evidence worker or the adapter
-// in a copy of the sources.
+// group back SELECT on a whole table, as a careless later grant would. An index edit drops an index, or puts
+// another one in its place, and a statistics edit lets plans expect a merchant of average size in a table again:
+// nothing becomes wrong, only slower with every day of work. A source edit changes a file of the sender, the
+// evidence worker or the adapter in a copy of the sources.
 
 export interface FunctionEdit {
   kind: 'function';
@@ -42,6 +42,8 @@ export interface IndexEdit {
   kind: 'index';
   /** an index of the kernel, e.g. vr.execution_instruction_open, that is gone */
   index: string;
+  /** the index that is there in its place */
+  instead?: string;
 }
 
 export interface StatisticsEdit {
@@ -132,6 +134,7 @@ const T = {
   processor: 'tests/postgres/processor.test.ts',
   adapter: 'tests/contract/adapter.test.ts',
   boundedReads: 'tests/postgres/bounded-reads.test.ts',
+  continued: 'tests/postgres/continued-comparison.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -382,7 +385,9 @@ const COMPARE_WITH_BOOKS = 'vr.compare_with_books(vr.statement)';
 const RECORD_STATEMENT = 'vr_api.record_statement(uuid,text,text,text,text,timestamp with time zone,timestamp with time zone,'
                        + 'text,text,integer,integer,text[],timestamp with time zone,text,jsonb)';
 const STATEMENT_GAPS_FN = 'vr.statement_gaps(vr.statement)';
-const STATEMENT_BREAKS_FN = 'vr.statement_breaks(vr.statement)';
+const STATEMENT_BREAKS_FN = 'vr.statement_breaks(vr.statement,text[],text[])';
+const NOT_SHOWN = 'vr.not_shown(vr.statement)';
+const COMPARISON_THAT_HOLDS = 'vr.comparison_that_holds(vr.statement)';
 const WHOLE_STATEMENT = 'Financial specification: "Validate opening + credits - debits = closing in provider-native units; '
                       + 'detect missing intervals, changed pages and duplicate IDs"';
 const CHECKSUM = 'Financial specification: "File checksum alone does not establish completeness"';
@@ -665,6 +670,16 @@ const LONGEST_DUE = { file: T.notifications, test: 'a claim takes what has been 
 const NOT_IN_TIME = 'Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; '
                   + 'evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load"';
 const BOUNDED: Probe = { file: T.boundedReads, test: 'does not grow with what the merchant has done before', large: true };
+const ONE_PERIOD: Probe = { file: T.boundedReads, test: 'a comparison reads its own period, after fifteen hundred others', large: true };
+const SAME_NAMES: Probe = { file: T.boundedReads, test: 'a line is looked up among those of its merchant', large: true };
+const DB_SEQUENCE = 'Data model: "Auditable time includes `occurred_at`, `observed_at`, `recorded_at`, DB sequence and source '
+                  + 'watermark; client wall clocks never order financial truth"';
+const STAYS_MISSING = { file: T.continued, test: 'what no statement shows is missing in each one after it, until one shows it' };
+const HEARD_LATER = { file: T.continued, test: 'what the kernel hears of after a period, and before its comparison' };
+const COMES_AGAIN = { file: T.continued, test: 'a statement that comes in again counts for every period after it' };
+const BANK_HAS_IT = { file: T.continued, test: 'what the bank received and the processor never sent is missing until a statement shows it' };
+const NOT_SEEN_YET = { file: T.continued, test: 'a comparison that could not see a movement yet leaves it to the next one' };
+const IN_ORDER = { file: T.continued, test: 'whoever writes a movement, a statement or an allocation waits for the book' };
 const LEASE = { file: T.notifications, test: 'a worker that dies loses its lease' };
 const CONTAINMENT = { file: T.notifications, test: 'a stolen payout key can neither add, disable' };
 const ENDPOINT = { file: T.notifications, test: 'a channel\'s endpoint is a public https address' };
@@ -5325,9 +5340,9 @@ const LISTED: UnsafeVariant[] = [
     property: 'What the books recorded, the processor shows, or it is missing',
     foundation: MISSING_EVIDENCE,
     edits: [{
-      kind: 'function', fn: STATEMENT_BREAKS_FN,
-      find: '     AND NOT EXISTS (SELECT 1 FROM shown l WHERE l.movement_ref = r.movement_ref)',
-      replace: '     AND false /* UNSAFE: nothing is missing */',
+      kind: 'function', fn: NOT_SHOWN,
+      find: 'FILTER (WHERE o.received_at < s.period_to AND NOT EXISTS (',
+      replace: 'FILTER (WHERE false /* UNSAFE: nothing is missing */ AND NOT EXISTS (',
     }],
     probes: [STATEMENT_MISSING],
     expect: 'killed',
@@ -5337,9 +5352,9 @@ const LISTED: UnsafeVariant[] = [
     title: 'A movement of the next period is missing in this one',
     property: 'A statement answers only for what the kernel heard of before the period ended',
     edits: [{
-      kind: 'function', fn: STATEMENT_BREAKS_FN,
-      find: 'r.perimeter_id = s.perimeter_id AND r.received_at < s.period_to',
-      replace: 'r.perimeter_id = s.perimeter_id /* UNSAFE: whenever it was heard of */',
+      kind: 'function', fn: NOT_SHOWN,
+      find: 'FILTER (WHERE o.received_at < s.period_to AND NOT EXISTS (',
+      replace: 'FILTER (WHERE NOT EXISTS ( /* UNSAFE: whenever it was heard of */',
     }],
     probes: [STATEMENT_MISSING],
     expect: 'killed',
@@ -5350,8 +5365,9 @@ const LISTED: UnsafeVariant[] = [
     property: 'The books are what is in force, after every correction',
     edits: [{
       kind: 'function', fn: STATEMENT_BREAKS_FN,
-      find: '    LEFT JOIN vr.recorded_movement r ON r.perimeter_id',
-      replace: '    LEFT JOIN (SELECT v.perimeter_id, v.movement_ref, v.event_type, v.direction, v.related_ref, m.amount\n                 FROM vr.recorded_movement v JOIN vr.external_movement m USING (perimeter_id, movement_ref)) r -- UNSAFE: as first recorded\n      ON r.perimeter_id',
+      find: 'LEFT JOIN LATERAL (SELECT * FROM vr.recorded_movement x\n',
+      replace: 'LEFT JOIN LATERAL (SELECT x.movement_ref, x.event_type, x.direction, x.related_ref, m.amount -- UNSAFE: as first recorded\n'
+             + '                         FROM vr.recorded_movement x JOIN vr.external_movement m USING (perimeter_id, movement_ref)\n',
     }],
     probes: [STATEMENT_CORRECTED],
     expect: 'killed',
@@ -5375,9 +5391,9 @@ const LISTED: UnsafeVariant[] = [
     property: 'What arrived has left the account by a line of its statement',
     foundation: MISSING_EVIDENCE,
     edits: [{
-      kind: 'function', fn: STATEMENT_BREAKS_FN,
-      find: 'FROM owed o WHERE o.arrived > coalesce(o.sent, 0)',
-      replace: 'FROM owed o WHERE false /* UNSAFE: what arrived is not compared */',
+      kind: 'function', fn: NOT_SHOWN,
+      find: 'FILTER (WHERE u.arrived > coalesce(u.sent, 0))',
+      replace: 'FILTER (WHERE false /* UNSAFE: what arrived is not compared */)',
     }],
     probes: [STATEMENT_SETTLED],
     expect: 'killed',
@@ -9175,6 +9191,157 @@ const LISTED: UnsafeVariant[] = [
     foundation: NOT_IN_TIME,
     edits: [{ kind: 'index', index: 'vr.notification_delivery_due' }],
     probes: [BOUNDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U678',
+    title: 'What was missing before is not looked for again',
+    property: 'What no statement shows is missing in each one after it, until one shows it',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: NOT_SHOWN,
+      find: "WHERE b.comparison_id = k.comparison_id AND b.kind = 'MISSING'\n           UNION\n          SELECT x.movement_ref",
+      replace: "WHERE false -- UNSAFE: the last comparison has said so already\n           UNION\n          SELECT x.movement_ref",
+    }],
+    probes: [STAYS_MISSING],
+    expect: 'killed',
+  },
+  {
+    id: 'U679',
+    title: 'What the kernel heard of after the period is forgotten',
+    property: 'A comparison leaves to the next one what it had heard of too late to ask for',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: NOT_SHOWN,
+      find: '  open_from := least(v_movement, v_discharge, seen_until + 1);',
+      replace: '  open_from := seen_until + 1; -- UNSAFE: as if everything had been compared',
+    }],
+    probes: [HEARD_LATER],
+    expect: 'killed',
+  },
+  {
+    id: 'U680',
+    title: 'A comparison holds although an earlier statement has come in again',
+    property: 'What another version of a statement no longer shows is missing in every period after it',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: COMPARISON_THAT_HOLDS,
+      find: '    IF v_since IS NULL THEN',
+      replace: '    IF true THEN -- UNSAFE: whatever has come since',
+    }],
+    probes: [COMES_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U681',
+    title: 'A comparison holds although its own statement has come in again',
+    property: 'What another version of a statement no longer shows is missing, whether that version was compared or not',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: COMPARISON_THAT_HOLDS,
+      find: 'AND y.period_from <= z.period_from;',
+      replace: 'AND y.period_from < z.period_from; -- UNSAFE: only an earlier period counts',
+    }],
+    probes: [COMES_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U682',
+    title: 'A settlement that was missing is not looked for again',
+    property: 'What the bank received and the processor never sent is missing until a statement shows it',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: NOT_SHOWN,
+      find: "AND b.kind = 'MISSING' AND b.recorded_event_type = 'SETTLEMENT'",
+      replace: "AND b.kind = 'MISSING' AND false -- UNSAFE: settlements are not looked for again\n",
+    }],
+    probes: [BANK_HAS_IT],
+    expect: 'killed',
+  },
+  {
+    id: 'U683',
+    title: 'What the bank received after the period is forgotten',
+    property: 'A comparison leaves to the next one what the bank had received too late to ask for',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: 'vr.settlement_until(vr.statement,text)',
+      find: 'min(x.db_seq) FILTER (WHERE r.received_at >= s.period_to) AS open_from',
+      replace: 'min(x.db_seq) FILTER (WHERE false /* UNSAFE: nothing is left open */) AS open_from',
+    }],
+    probes: [BANK_HAS_IT],
+    expect: 'killed',
+  },
+  {
+    id: 'U684',
+    title: 'A comparison says that it saw what it could not see',
+    property: 'Whatever a comparison did not see comes after what it says that it saw',
+    foundation: DB_SEQUENCE,
+    edits: [{
+      kind: 'function', fn: NOT_SHOWN,
+      find: '  seen_until := greatest(\n',
+      replace: '  seen_until := greatest((SELECT q.last_value FROM vr.db_sequence q), -- UNSAFE: the last number that anybody took\n',
+    }],
+    probes: [NOT_SEEN_YET],
+    expect: 'killed',
+  },
+  {
+    id: 'U685',
+    title: 'A movement takes its number before it has the book',
+    property: 'No number appears below one that a comparison has seen',
+    foundation: DB_SEQUENCE,
+    edits: [{
+      kind: 'function', fn: 'vr.number_in_book()',
+      find: '    PERFORM 1 FROM vr.book b WHERE b.perimeter_id = NEW.perimeter_id FOR UPDATE;',
+      replace: '    NULL; -- UNSAFE: the writer will have it, sooner or later',
+    }],
+    probes: [IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U686',
+    title: 'An allocation or a statement takes its number before it has the book',
+    property: 'No number appears below one that a comparison has seen',
+    foundation: DB_SEQUENCE,
+    edits: [{
+      kind: 'function', fn: 'vr.number_in_book()',
+      find: '    PERFORM 1 FROM vr.book b WHERE b.book_id = NEW.book_id FOR UPDATE;',
+      replace: '    NULL; -- UNSAFE: the writer will have it, sooner or later',
+    }],
+    probes: [IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U687',
+    title: 'Every comparison begins at the beginning',
+    property: 'A comparison reads its own period, and not everything that the account has seen',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: NOT_SHOWN,
+      find: '  v_from bigint := coalesce(k.open_from, 0);',
+      replace: '  v_from bigint := -9223372036854775808; -- UNSAFE: the beginning, wherever the last one ended\n',
+    }],
+    probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U688',
+    title: 'What came since the last comparison is looked for among all statements',
+    property: 'A comparison reads its own period, and not everything that the account has seen',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.statement_in_order' }],
+    probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U689',
+    title: 'A line is looked up among the lines of all merchants',
+    property: 'What another account calls its lines costs this one nothing',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'index', index: 'vr.statement_line_movement',
+      instead: 'CREATE INDEX statement_line_movement ON vr.statement_line (movement_ref, statement_id)',
+    }],
+    probes: [SAME_NAMES],
     expect: 'killed',
   },
 ];

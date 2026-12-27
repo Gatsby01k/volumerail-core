@@ -1188,6 +1188,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin): Pr
               WHEN 'NOT_EXECUTED' THEN 'NO_EXECUTION_PROVEN' ELSE o.state END`, [book]);
   assert.equal(apart.rowCount, 0, `instructions that are not as far as their payments: ${JSON.stringify(apart.rows)}`);
   await assertVelocity(book, db);
+  await assertComparisons(book, db);
 }
 
 /** What a payout still may take of the book's window (0017), against the payouts themselves: the totals of 0051, and the window
@@ -1220,6 +1221,99 @@ export async function assertVelocity(book: string, db: pg.Pool = admin, payouts 
             LATERAL (SELECT coalesce(sum(c.amount), 0) AS amount, count(*)::integer AS payouts FROM counted c WHERE c.created_at > s.at) f
       WHERE (u.used_amount, u.used_count) <> (f.amount, f.payouts) ORDER BY s.at`, [book, payouts]);
   assert.deepEqual(windows.rows, [], 'what the window has taken differs from the payouts in it');
+}
+
+/** What the comparison of a statement `s` finds, as 0050 defined it: from every line, movement and settlement of its account. */
+const WHOLE_ACCOUNT = `
+  WITH shown AS MATERIALIZED (
+    SELECT l.* FROM vr.statement_line l JOIN vr.statement_in_force x ON x.statement_id = l.statement_id
+     WHERE x.perimeter_id = s.perimeter_id AND x.period_from <= s.period_from),
+  owed AS MATERIALIZED (
+    SELECT o.obligation_id::text AS obligation, o.amount,
+           (SELECT sum(l.amount) FROM shown l
+             WHERE l.event_type = 'SETTLEMENT' AND l.direction = 'DEBIT' AND l.related_ref = o.obligation_id::text) AS sent,
+           (SELECT sum(d.amount) FROM vr.discharge d JOIN vr.bank_receipt b ON b.receipt_id = d.receipt_id
+              JOIN vr.observation r ON r.observation_id = b.observation_id
+             WHERE d.obligation_id = o.obligation_id AND r.received_at < s.period_to) AS arrived
+      FROM vr.obligation o WHERE o.book_id = s.book_id)
+  SELECT CASE WHEN r.movement_ref IS NOT NULL THEN 'DIFFERENT'
+              WHEN vr.return_waits(s.perimeter_id, l) THEN 'WAITING' ELSE 'UNRECORDED' END AS kind,
+         l.line_no, l.movement_ref, l.event_type, l.direction, l.amount, l.related_ref, r.event_type AS recorded_event_type,
+         r.direction AS recorded_direction, r.amount AS recorded_amount, r.related_ref AS recorded_related_ref
+    FROM vr.statement_line l
+    LEFT JOIN vr.recorded_movement r ON r.perimeter_id = s.perimeter_id AND r.movement_ref = l.movement_ref
+   WHERE l.statement_id = s.statement_id AND (l.event_type <> 'SETTLEMENT' OR r.movement_ref IS NOT NULL)
+     AND (r.movement_ref IS NULL OR (l.event_type, l.direction, l.amount) <> (r.event_type, r.direction, r.amount)
+          OR l.related_ref <> r.related_ref)
+  UNION ALL
+  SELECT CASE WHEN o.obligation IS NULL THEN 'UNRECORDED' ELSE 'DIFFERENT' END, l.line_no, l.movement_ref, l.event_type,
+         l.direction, l.amount, l.related_ref, CASE WHEN o.obligation IS NOT NULL THEN 'SETTLEMENT' END,
+         CASE WHEN o.obligation IS NOT NULL THEN 'DEBIT' END, o.amount, o.obligation
+    FROM vr.statement_line l
+    LEFT JOIN owed o ON o.obligation = l.related_ref AND l.direction = 'DEBIT'
+   WHERE l.statement_id = s.statement_id AND l.event_type = 'SETTLEMENT'
+     AND NOT EXISTS (SELECT 1 FROM vr.external_movement m WHERE m.perimeter_id = s.perimeter_id AND m.movement_ref = l.movement_ref)
+     AND (o.obligation IS NULL OR o.sent > o.amount)
+  UNION ALL
+  SELECT 'MISSING', NULL, r.movement_ref, NULL, NULL, NULL, NULL, r.event_type, r.direction, r.amount, r.related_ref
+    FROM vr.recorded_movement r
+   WHERE r.perimeter_id = s.perimeter_id AND r.received_at < s.period_to
+     AND NOT EXISTS (SELECT 1 FROM shown l WHERE l.movement_ref = r.movement_ref)
+  UNION ALL
+  SELECT 'MISSING', NULL, o.obligation, NULL, NULL, o.sent, NULL, 'SETTLEMENT', 'DEBIT', o.arrived, o.obligation
+    FROM owed o WHERE o.arrived > coalesce(o.sent, 0)`;
+/** Why it is not its whole period, as 0043 defined it: from all the statements of the account and their lines. */
+const WHOLE_ACCOUNT_GAPS = `
+  SELECT coalesce(array_agg(g.gap ORDER BY g.gap), '{}') FROM (VALUES
+    ('UNVERIFIED', s.authenticity <> 'VERIFIED'), ('PAGES', cardinality(s.page_hashes) <> s.page_count),
+    ('LINES', s.lines_received <> s.line_count), ('BALANCE', s.opening_balance + s.credits - s.debits <> s.closing_balance),
+    ('PERIOD_OPEN', s.collected_at < s.period_to),
+    ('LINE_PERIOD', EXISTS (SELECT 1 FROM vr.statement_line l WHERE l.statement_id = s.statement_id
+                               AND NOT (l.occurred_at >= s.period_from AND l.occurred_at < s.period_to))),
+    ('DUPLICATE', EXISTS (SELECT 1 FROM vr.statement_line l JOIN vr.statement_line d ON d.movement_ref = l.movement_ref
+                            JOIN vr.statement_in_force x ON x.statement_id = d.statement_id AND x.perimeter_id = s.perimeter_id
+                           WHERE l.statement_id = s.statement_id AND (d.statement_id, d.line_no) <> (l.statement_id, l.line_no))),
+    ('PRIOR_PERIOD', coalesce((SELECT x.period_to < s.period_from FROM vr.statement_in_force x WHERE x.perimeter_id = s.perimeter_id
+                                  AND x.period_from < s.period_from ORDER BY x.period_from DESC LIMIT 1), s.opening_balance <> 0)),
+    ('OVERLAP', EXISTS (SELECT 1 FROM vr.statement_in_force x WHERE x.perimeter_id = s.perimeter_id AND x.period_from <> s.period_from
+                           AND x.period_from < s.period_to AND x.period_to > s.period_from)),
+    ('CONTINUITY', EXISTS (SELECT 1 FROM vr.statement_in_force x WHERE x.perimeter_id = s.perimeter_id
+                              AND ((x.period_to = s.period_from AND x.closing_balance <> s.opening_balance)
+                                   OR (x.period_from = s.period_to AND x.opening_balance <> s.closing_balance))))
+  ) AS g (gap, found) WHERE g.found`;
+/** The comparison whose breaks are known when it is compared: the last one of the period before it that was compared (0043). */
+const COMPARED_BEFORE = `
+  SELECT x.comparison_id FROM vr.statement_comparison x JOIN vr.statement y ON y.statement_id = x.statement_id
+   WHERE y.perimeter_id = s.perimeter_id AND y.period_from < s.period_from ORDER BY y.period_from DESC, x.run_no DESC LIMIT 1`;
+
+/** What a comparison finds when it goes on from the last one (0052), against what the whole account shows (0043, 0050): for
+ *  every statement in force, or the last `n`, and for the one that comes next, if it had no line and never ended. */
+export async function assertComparisons(book: string, db: pg.Pool = admin, n = 1_000): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regprocedure('vr.not_shown(vr.statement)') IS NOT NULL`, [], db)) return; // before 0052
+  const FOUND = 'SELECT b.* FROM vr.not_shown(q.s) n, vr.statement_breaks(q.s, n.movements, n.settlements) b';
+  // By what a test chooses first: the names are chosen at random, and a counterexample should read the same in every run.
+  const IN_ORDER = 'b.kind, b.recorded_amount, b.amount, b.line_no, b.movement_ref';
+  const rows = (await db.query<{ statement: string; found: unknown; whole: unknown; gaps: string[]; whole_gaps: string[];
+                                 before: string | null; whole_before: string | null }>(`
+    WITH known AS (SELECT x AS s FROM vr.statement x
+                    WHERE x.book_id = $1 AND NOT EXISTS (SELECT 1 FROM vr.statement y WHERE y.perimeter_id = x.perimeter_id
+                                                            AND y.period_from = x.period_from AND y.version > x.version)
+                    ORDER BY x.period_from DESC LIMIT $2),
+         next AS (SELECT jsonb_populate_record(k.s, jsonb_build_object('statement_id', gen_random_uuid(),
+                           'period_from', (k.s).period_to, 'period_to', 'infinity')) AS s
+                    FROM known k ORDER BY (k.s).period_to DESC, (k.s).period_from DESC LIMIT 1)
+    SELECT (q.s).period_from::text || CASE WHEN q.next THEN ' and later' ELSE ' version ' || (q.s).version END AS statement,
+           (SELECT coalesce(jsonb_agg(to_jsonb(b) ORDER BY ${IN_ORDER}), '[]') FROM (${FOUND}) b) AS found,
+           (SELECT coalesce(jsonb_agg(to_jsonb(b) ORDER BY ${IN_ORDER}), '[]') FROM (${WHOLE_ACCOUNT}) b) AS whole,
+           vr.statement_gaps(q.s) AS gaps, (${WHOLE_ACCOUNT_GAPS}) AS whole_gaps,
+           (vr.comparison_before((q.s).perimeter_id, (q.s).period_from)).comparison_id AS before, (${COMPARED_BEFORE}) AS whole_before
+      FROM (SELECT false AS next, k.s FROM known k UNION ALL SELECT true, x.s FROM next x) q, LATERAL (SELECT (q.s).*) s
+     ORDER BY (q.s).period_from, q.next`, [book, n])).rows;
+  for (const r of rows) {
+    assert.deepEqual(r.found, r.whole, `the comparison of the statement from ${r.statement} differs from the whole account`);
+    assert.deepEqual(r.gaps, r.whole_gaps, `the gaps of the statement from ${r.statement} differ from the whole account`);
+    assert.equal(r.before, r.whole_before, `the statement from ${r.statement} follows another comparison`);
+  }
 }
 
 /** Run promises concurrently and split outcomes. */

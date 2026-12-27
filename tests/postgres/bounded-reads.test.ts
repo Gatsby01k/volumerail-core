@@ -1,4 +1,4 @@
-// What a command reads does not grow with what merchants have done before (0051).
+// What a command reads does not grow with what merchants have done before (0051, 0052).
 //
 // There is no clock here: a time would say how fast this computer is. In the transaction of each command the test asks
 // PostgreSQL how many rows every table has given, to scans and through its indexes, and compares that with a limit.
@@ -8,19 +8,23 @@
 // numbers would say how small they are.
 // What the big one did in an hour is written again and again, as if it had done it before (history.ts). Then the big and the
 // small one do all of it once more.
+//
+// Two more are about the comparison of a statement: in one an account has fifteen hundred periods behind it, and in the other
+// the processor gives the lines of five hundred accounts the same names.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type pg from 'pg';
-import { COMMANDS, type Command, type Kernel, type KernelOptions } from '../../modules/finance/kernel.ts';
+import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import { moment, repeat, type Span } from './history.ts';
+import { Reads } from './reads.ts';
 import {
-  admin, adminFor, approveBatch, approveResume, approveUnfreeze, beneficiary, bound, collect, collectionFee, commitBatch,
-  compareStatement, copyDatabase, dispatch, executed, executedPayout, exportStatement, fee, lowerLimits, merchantWorld,
+  admin, adminFor, approveBatch, approveResume, approveUnfreeze, assertComparisons, beneficiary, bound, collect, collectionFee,
+  commitBatch, compareStatement, copyDatabase, dbTime, dispatch, executed, executedPayout, exportStatement, fee, lowerLimits, merchantWorld,
   notExecuted, notificationChannel, observe, payout, PAYOUT_LIMITS, person, prefund, proposeBatch, proposeCollectionCorrection,
   proposeCorrection, proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal,
-  proposeResume, proposeUnfreeze, reportReturn, scalar, sleep, uid, type Accepted, type MerchantWorld, type Proposed,
-  type StatementLine,
+  proposeResume, proposeReturn, proposeUnfreeze, reportReturn, scalar, sleep, uid, type Accepted, type Compared, type MerchantWorld,
+  type Proposed, type StatementLine,
 } from './harness.ts';
 
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
@@ -28,10 +32,8 @@ const LIMIT = 1_000;
 const FILLED = ['beneficiary_version', 'entry', 'execution_instruction', 'external_movement', 'idempotency', 'journal',
   'notification_delivery', 'observation', 'outbox', 'payment_order', 'reservation', 'send_authorization', 'statement_line'];
 
-/** What still grows with the merchant's own history. A statement is compared several times with all that its account has seen,
- *  so that even the small merchant's reads more. A check counts all that is open and all that has not arrived, and whoever
+/** What still grows with the merchant's own history. A check counts all that is open and all that has not arrived, and whoever
  *  disables a channel is told what it leaves undelivered: next to a big merchant a small one's reads no more than other commands. */
-const GROWS: readonly Command[] = ['compare_statement'];
 const GROWS_WITH_ITS_OWN: readonly Command[] = ['check_overdue_work', 'disable_notification_channel'];
 
 /** What these two do not do: the work of setting up, the platform's own book, and what follows a recovery. */
@@ -42,37 +44,6 @@ const NOT_MEASURED: readonly Command[] = [
   'reconstruct_dispatch', 'propose_order_reconstruction', 'approve_order_reconstruction',
   'reconstruct_settlement', 'propose_batch_reconstruction', 'approve_batch_reconstruction',
 ];
-
-const ROWS = `
-  SELECT c.relname AS name,
-         (pg_stat_get_xact_tuples_returned(c.oid)
-          + coalesce((SELECT sum(pg_stat_get_xact_tuples_returned(i.indexrelid)) FROM pg_index i WHERE i.indrelid = c.oid), 0))::float8 AS rows
-    FROM pg_class c WHERE c.relnamespace = 'vr'::regnamespace AND c.relkind = 'r'`;
-
-/** The most rows of each table that each command of a merchant has read at once. */
-class Reads {
-  counting = false;
-  readonly commands = new Set<Command>();
-  readonly most = new Map<string, number>();
-  private readonly before = new WeakMap<pg.PoolClient, Map<string, number>>();
-  /** For every login of the merchant. */
-  readonly options: KernelOptions = {
-    beforeCommand: async (c) => { if (this.counting) this.before.set(c, await this.rows(c)); },
-    beforeCommit: async (c, command) => {
-      if (!this.counting) return;
-      await c.query('SET CONSTRAINTS ALL IMMEDIATE'); // what is checked at the end counts too
-      this.commands.add(command);
-      const before = this.before.get(c)!;
-      for (const [table, n] of await this.rows(c)) {
-        const read = n - before.get(table)!;
-        if (read > (this.most.get(`${command} ${table}`) ?? 0)) this.most.set(`${command} ${table}`, read);
-      }
-    },
-  };
-  private async rows(c: pg.PoolClient): Promise<Map<string, number>> {
-    return new Map((await c.query<{ name: string; rows: number }>(ROWS)).rows.map((r) => [r.name, r.rows]));
-  }
-}
 
 interface Merchant {
   db: pg.Pool; reads: Reads; w: MerchantWorld;
@@ -174,10 +145,9 @@ async function settle(m: Merchant): Promise<void> {
   await w.recon.call('allocate_receipt', [r.receipt_id, b.lines[0]!.obligation_id, '200', `al-${uid()}`]);
 }
 
-/** The processor shows everything since the last statement: first with a line that is not in the books, then without it. */
-async function show(m: Merchant): Promise<void> {
-  const { w, db } = m;
-  const lines = (await db.query<StatementLine & { related_ref: string | null }>(
+/** What the books have and no statement has shown yet, as the processor shows it. */
+async function unshown({ w, db }: Merchant): Promise<StatementLine[]> {
+  return (await db.query<StatementLine & { related_ref: string | null }>(
     `SELECT r.movement_ref, r.event_type, r.direction, r.amount::text, r.related_ref FROM vr.recorded_movement r
       WHERE r.perimeter_id = $1 AND NOT EXISTS (SELECT 1 FROM vr.statement_line l WHERE l.movement_ref = r.movement_ref)
       UNION ALL
@@ -185,6 +155,12 @@ async function show(m: Merchant): Promise<void> {
       WHERE o.book_id = $2 AND NOT EXISTS (SELECT 1 FROM vr.statement_line l
                                             WHERE l.event_type = 'SETTLEMENT' AND l.related_ref = o.obligation_id::text)`,
     [w.perimeter, w.book])).rows.map(({ related_ref, ...l }) => (related_ref === null ? l : { ...l, related_ref }));
+}
+
+/** The processor shows everything since the last statement: first with a line that is not in the books, then without it. */
+async function show(m: Merchant): Promise<void> {
+  const { w, db } = m;
+  const lines = await unshown(m);
   const period = { from: m.shown, opening: m.balance, db };
   const stray: StatementLine = { movement_ref: `stray-${uid()}`, event_type: 'EXECUTED', direction: 'DEBIT', amount: '1' };
   const wrong = await exportStatement(w, [...lines, stray], period);
@@ -249,6 +225,17 @@ async function attend(m: Merchant): Promise<void> {
   assert.deepEqual(await w.recon.call('claim_notifications', [10, 60]), []);
 }
 
+/** The tables of which the command read more than two hundred rows, if many periods or merchants have filled them.
+ *  PostgreSQL reads a small one whole, whatever else there is. */
+async function readTooMuch(m: Merchant, command: Command, t: { diagnostic: (message: string) => void }): Promise<string[]> {
+  const filled = new Set((await m.db.query<{ name: string }>(
+    `SELECT relname AS name FROM pg_class WHERE relnamespace = 'vr'::regnamespace AND relkind = 'r' AND reltuples >= 1000`)).rows.map((r) => r.name));
+  const read = [...m.reads.most].filter(([what]) => what.startsWith(`${command} `)).map(([what, n]) => [what.split(' ')[1]!, n] as const)
+    .filter(([table]) => filled.has(table)).sort((a, b) => b[1] - a[1]);
+  t.diagnostic(`${command}: ${read.slice(0, 5).map(([table, n]) => `${table} ${n}`).join(', ')}`);
+  return read.filter(([, n]) => n > 200).map(([table]) => table).sort();
+}
+
 describe('what a command reads', () => {
   test('does not grow with what the merchant has done before, nor with what others have: at most a thousand rows of a table, '
      + 'next to one merchant with many thousands', { timeout: 120_000 }, async (t) => {
@@ -286,7 +273,7 @@ describe('what a command reads', () => {
     for (const m of [big, small]) {
       const measured = new Set([...m.reads.commands, ...NOT_MEASURED]);
       assert.deepEqual(COMMANDS.filter((c) => !measured.has(c)), [], 'commands that nobody measures');
-      const grows = m === big ? [...GROWS, ...GROWS_WITH_ITS_OWN] : GROWS;
+      const grows = m === big ? GROWS_WITH_ITS_OWN : [];
       const most = [...m.reads.most].filter(([what]) => !grows.some((c) => what.startsWith(`${c} `))).sort((a, b) => b[1] - a[1]);
       const over = most.filter(([, n]) => n > LIMIT);
       t.diagnostic(`${m === big ? 'big' : 'small'} merchant: ${
@@ -294,6 +281,87 @@ describe('what a command reads', () => {
       // Which commands these are follows from the plans that PostgreSQL happens to choose. The tables are the same in every run.
       assert.deepEqual([...new Set(over.map(([what]) => what.split(' ')[1]))].sort(), [],
         `the ${m === big ? 'big' : 'small'} merchant's commands read more than ${LIMIT} rows of these tables`);
+    }
+  });
+
+  test('a comparison reads its own period, after fifteen hundred others', { timeout: 60_000 }, async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    const { w } = m;
+    // An hour in which everything goes out again that came in, so that the hours before it can be just like it.
+    const since = await moment(db);
+    await prefund(w, '103');
+    const p = await payout(w, { amount: '100', feeCap: '3' });
+    await dispatch(w, p.instruction_id);
+    await executed(w, p.provider_execution_id, '100');
+    await fee(w, p.provider_execution_id, '3');
+    const to = await dbTime(db);
+    const from = await scalar<string>(
+      `SELECT to_char($1::timestamptz AT TIME ZONE 'UTC' - interval '1 hour', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, [to], db);
+    const hour = await exportStatement(w, await unshown(m), { from, to, db });
+    const outcome = (r: Compared) => [r.state, r.gaps, r.breaks];
+    assert.deepEqual(outcome(await compareStatement(w, hour)), ['MATCHED', [], 0]);
+    await repeat(db, [[since, await moment(db)]], 1_500, { hours: 1 });
+    await db.query('VACUUM ANALYZE');
+
+    m.reads.counting = true;
+    await prefund(w, '7');
+    const next = { from: hour.to, opening: hour.closing, to: await dbTime(db), db };
+    const lines = await unshown(m);
+    const without = await exportStatement(w, [], next);
+    assert.deepEqual(outcome(await compareStatement(w, without)), ['BREAKS', [], 1]);
+    const s = await exportStatement(w, lines, next);
+    for (const replayed of [false, true]) {
+      const r = await compareStatement(w, s);
+      assert.deepEqual([...outcome(r), r.replayed], ['MATCHED', [], 0, replayed]);
+    }
+    m.reads.counting = false;
+    assert.deepEqual(await readTooMuch(m, 'compare_statement', t), [], 'the comparison reads more than 200 rows of these tables');
+    await assertComparisons(w.book, db, 3);
+  });
+
+  test('a line is looked up among those of its merchant, also if five hundred others have one of the same name', { timeout: 60_000 }, async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const begun = await moment(db);
+    const m = await open(name);
+    const { w } = m;
+    // A payment with a fee, of which a part comes back. The line that brings it back names the debit.
+    await prefund(w, '1000');
+    const p = await payout(w, { amount: '100', feeCap: '10' });
+    await dispatch(w, p.instruction_id);
+    const debit = `exec-${uid()}`;
+    await executed(w, p.provider_execution_id, '100', { movementRef: debit });
+    await fee(w, p.provider_execution_id, '3');
+    await approve(m, 'approve_payment_reversal', await proposeReturn(w, m.maker, { ...p, debit, amount: '40' }));
+    // The processor shows the debit wrongly first, so that a break names it as well.
+    const right = await unshown(m);
+    const wrong = right.map((l) => (l.movement_ref === debit ? { ...l, amount: '101' } : l));
+    const outcome = async (lines: StatementLine[], to?: string) => {
+      const s = await exportStatement(w, lines, { from: m.shown, to, db });
+      const r = await compareStatement(w, s);
+      return { to: s.to, found: [r.state, r.breaks, r.new_breaks] };
+    };
+    const { to, found } = await outcome(wrong);
+    assert.deepEqual(found, ['BREAKS', 1, 1]);
+    assert.deepEqual((await outcome(right, to)).found, ['MATCHED', 0, 0]);
+    // Five hundred others have the same names. Another five hundred have names of their own, so that a name seems to be rare.
+    const world: Span = [begun, await moment(db)];
+    await repeat(db, [world], 500, { sameNames: true });
+    await repeat(db, [world], 500);
+    await db.query('VACUUM ANALYZE');
+    const shared = await scalar<number>(`
+      SELECT min(n)::int FROM (SELECT count(DISTINCT l.tenant_id) AS n FROM vr.statement_line l GROUP BY l.movement_ref
+                               HAVING bool_or(l.tenant_id = $1)) x`, [w.tenant], db);
+    assert.ok(shared > 500, `${shared} merchants have a line of the same name`);
+
+    m.reads.counting = true;
+    assert.deepEqual((await outcome(wrong, to)).found, ['BREAKS', 1, 1]);
+    await w.api.call('payment_status', [p.order_id]);
+    m.reads.counting = false;
+    for (const command of ['compare_statement', 'payment_status'] as const) {
+      assert.deepEqual(await readTooMuch(m, command, t), [], `${command} reads more than 200 rows of these tables`);
     }
   });
 

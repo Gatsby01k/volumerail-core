@@ -22,26 +22,32 @@ export const ADD_UP_PAYOUTS = `
      AND NOT EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.order_id = o.order_id)
    GROUP BY 1, 2, 3, 4`;
 
+/** What counts up over the tables of a book, all from one sequence (0052). */
+const IN_ORDER = /^(db_seq|seen_until|open_from)$/;
 const NAMES = /(_ref|_key|_id|^name|^login_name|^reference)$/;
 const FIXED = /^(account_ref|asset_id|contract_ref|ownership_evidence_ref|claim_evidence_ref|bank_destination_ref|payer_ref)$/;
 
 /**
  * Writes every row of these stretches `copies` times again, each time `hours` earlier than the time before, under
  * identifiers of its own. What a row refers to is the copy, if there is one, and otherwise the same as before.
- * `keep`: tables whose rows are not copied, so the copies refer to the rows that are there. Returns its own stretch.
+ * `keep`: tables whose rows are not copied, so the copies refer to the rows that are there. `sameNames`: what the processor
+ * names has the same names in the copies, as in another account of it. Returns its own stretch.
  */
-export async function repeat(db: pg.Pool, spans: Span[], copies: number, o: { hours?: number; keep?: string[] } = {}): Promise<Span> {
+export async function repeat(db: pg.Pool, spans: Span[], copies: number,
+                             o: { hours?: number; keep?: string[]; sameNames?: boolean } = {}): Promise<Span> {
   const c = await db.connect();
   const keep = new Set(o.keep ?? []);
   const salt = randomBytes(3).toString('hex');
   try {
     await c.query('BEGIN');
     await c.query('SET LOCAL session_replication_role = replica');
+    // Without the totals of the payouts: they are added up again below, for every book.
     const columns = (await c.query<{ t: string; col: string; type: string; own: boolean; identity: boolean }>(`
       SELECT c.relname AS t, a.attname AS col, format_type(a.atttypid, NULL) AS type, a.attidentity <> '' AS identity,
              EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisunique AND a.attnum = ANY (i.indkey::int2[])) AS own
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid
-       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
+       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND c.relname <> 'payout_total'
+         AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
        ORDER BY c.relname, a.attnum`)).rows;
     const tables = Map.groupBy(columns, (x) => x.t);
     const written = `(${spans.map(([first, last]) => `x.xmin::text::bigint BETWEEN ${first} AND ${last}`).join(' OR ')})`;
@@ -56,6 +62,10 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number, o: { ho
     }
     await c.query('ANALYZE kept');
     const id = (v: string) => `CASE WHEN EXISTS (SELECT 1 FROM kept WHERE id = (${v})::uuid) THEN ${v} ELSE md5(${v} || '${salt}' || k)::uuid::text END`;
+    // What came after what stays as it was within a copy, and each copy comes before all that there are.
+    const { w: before } = (await c.query<{ w: string | null }>(
+      `SELECT (max(x.n) FILTER (WHERE ${written}) - min(x.n) + 1)::text AS w
+         FROM (${['external_movement', 'discharge', 'statement'].map((t) => `SELECT xmin, db_seq AS n FROM vr.${t}`).join(' UNION ALL ')}) x`)).rows[0]!;
     const UUID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`;
     for (const [t, cs] of tables) {
       if (keep.has(t)) continue;
@@ -66,13 +76,16 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number, o: { ho
       const values = cs.map(({ col, type, own, identity }) => {
         const x = `x."${col}"`;
         if (type === 'uuid') return `(${id(`${x}::text`)})::uuid`;
-        if ((type === 'text' || type === 'name') && NAMES.test(col) && !FIXED.test(col)) {
+        if ((type === 'text' || type === 'name') && NAMES.test(col) && !FIXED.test(col)
+            && !(o.sameNames && /(movement|related)_ref$/.test(col))) {
           return `(CASE WHEN ${x} ~ '^${UUID}$' THEN ${id(`${x}::text`)}
                         WHEN ${x} ~ ':${UUID}$' THEN regexp_replace(${x}, '${UUID}$', '') || ${id(`right(${x}, 36)`)}
                         ELSE ${x} || '-${salt}' || k END)::${type}`;
         }
         if (type === 'timestamp with time zone') return `${x} - k * interval '${o.hours ?? 0} hours'`;
         if (identity) return `${x} - k * ${width ?? 0}::bigint`;
+        if (IN_ORDER.test(col)) return `${x} - k * ${before ?? 0}::bigint`;
+        if (col === 'run_no') return `${x} + k * 100000`;
         if (own && t === 'statement_line' && keep.has('statement') && col === 'line_no') return `${x} + k * 100000`;
         return x;
       });

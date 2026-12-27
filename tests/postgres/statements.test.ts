@@ -487,7 +487,7 @@ describe('the statement of a period', () => {
       + 'payload_hash';
     await rejectsWith(copy('statement', 'statement_id', `export_ref, version, ${header}|'export-forged', 2, ${header}`),
       'VR500', /the lines of statement/);
-    const run = 'tenant_id, book_id, statement_id, gaps, break_count, froze, result_hash';
+    const run = 'tenant_id, book_id, statement_id, gaps, break_count, froze, result_hash, seen_until, open_from';
     await rejectsWith(copy('statement_comparison', 'comparison_id', `run_no, ${run}|2, ${run}`), 'VR500', /the breaks of comparison/);
     // Nobody writes that it matched: the state follows from what was found.
     await rejectsWith(copy('statement_comparison', 'comparison_id', `run_no, state, ${run}|2, 'MATCHED', ${run}`), '428C9');

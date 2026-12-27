@@ -16,7 +16,8 @@ import { deliverOnce } from '../../modules/notifications/worker.ts';
 import { FakeProcessor, type Course, type Delivery } from '../contract/fake-processor.ts';
 import {
   adminFor, assertBookIntegrity, beneficiary, bound, compareStatement, copyDatabase, dbTime, dispatch, executed, exportStatement, fee,
-  merchantWorld, nonZero, notificationChannel, payout, prefund, scalar, sleep, uid, type Accepted, type MerchantWorld, type StatementLine,
+  merchantWorld, nonZero, notificationChannel, payout, prefund, scalar, sleep, uid,
+  type Accepted, type BookOfWork, type MerchantWorld, type StatementLine,
 } from '../postgres/harness.ts';
 import { ADD_UP_BALANCES, moment, repeat } from '../postgres/history.ts';
 
@@ -115,7 +116,7 @@ async function open(w: MerchantWorld, shown: string, database: string, measured:
   processor.usual = () => course(n++);
   await notificationChannel(w.tenant, 'load', ['order.reserved', 'order.executed', 'order.not_executed'], { database });
   const notifier = await bound('reconciliation', w.tenant, null, {}, 2, database);
-  for (const k of [w.api, w.gateway, w.evidence, w.recon, notifier]) measured(k);
+  for (const k of [w.api, w.gateway, w.evidence, w.recon, w.ops, notifier]) measured(k);
   const b: Book = {
     w, processor, adapter: new FakeProcessorV1(processor, { account, asset: 'FIAT:GHS', keys: new Map(processor.keys) }),
     worker: new EvidenceWorker(w.evidence, w.recon, { perimeter_id: w.perimeter, account_ref: account }), notes: new Notes(), notifier,
@@ -219,6 +220,9 @@ export async function load(e: Environment): Promise<Outcome> {
     loop(1_000, async () => { // the timers of operations, far more often than they would run
       await b.w.recon.call('check_statement_coverage', []);
       await b.w.recon.call('check_overdue_work', []);
+      // Whoever looks after the books sees them as they are at one moment, while everything moves.
+      const { books: [x] } = await b.w.ops.call<{ books: BookOfWork[] }>('work_queue', []);
+      assert.deepEqual([x!.explained, x!.adds_up], [x!.not_available, true], 'the queue does not add up to the books');
     }),
     loop(100, async () => { // the merchant looks at a payment, and at what it may still pay
       const o = await b.w.api.pool.query<{ order_id: string }>('SELECT order_id FROM vr.payment_order ORDER BY created_at DESC LIMIT 1');
@@ -291,6 +295,8 @@ export async function load(e: Environment): Promise<Outcome> {
     assert.equal(b.processor.payouts.size, b.asked);
     const left = await nonZero(b.w.book, db);
     assert.deepEqual([left.P100, Object.keys(left).sort()], [b.processor.balance, ['M200', 'P100']]);
+    const { books: [x] } = await b.w.ops.call<{ books: BookOfWork[] }>('work_queue', []);
+    assert.deepEqual(x!.items, [], 'something still waits');
     await assertBookIntegrity(b.w.book, db, 3);
   }));
 

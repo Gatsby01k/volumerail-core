@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 681 killed, 49 held, 730 in total.**
+**Result: every variant behaved as expected — 700 killed, 50 held, 750 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -745,6 +745,26 @@ These variants show that these particular defects are detected. They do not show
 | U728 | A plan of a new database expects its tables to stay empty | What a command reads does not grow in a new database either, before PostgreSQL has looked at it | KILLED | **KILLED** |
 | U729 | A plan of a new database expects a merchant to have one row in two hundred | What a command reads does not grow in a new database either, before PostgreSQL has looked at it | KILLED | **KILLED** |
 | U730 | A plan of a new database knows of the merchants and of nothing else | What a command reads does not grow in a new database either, before PostgreSQL has looked at it | KILLED | **KILLED** |
+| U731 | What is held for a fee is in no queue | Everything that waits is in the queue, and it adds up to the books | KILLED | **KILLED** |
+| U732 | A settlement that arrived in part still shows its whole amount | Everything that waits is in the queue, and it adds up to the books | KILLED | **KILLED** |
+| U733 | A payment without a result may be cancelled once it has waited long enough | An unknown result is asked about, and never becomes a payment that did not happen | KILLED | **KILLED** |
+| U734 | A payment whose hold is over still waits for its dispatch | The next step in the queue is one that can be taken | KILLED | **KILLED** |
+| U735 | What nobody verified is shown as the last evidence | An item names its last verified evidence | KILLED | **KILLED** |
+| U736 | A proposal whose time is over still waits for its second person | The next step in the queue is one that can be taken | KILLED | **KILLED** |
+| U737 | A second attempt is sent although the first may have been paid | The next step of a payment is the one that its status gives | KILLED | **KILLED** |
+| U738 | The status of a payment is not asked although there is evidence of it | The next step of a payment is the one that its status gives | KILLED | **KILLED** |
+| U739 | The amounts do not order the queue | What more money hangs on comes first | KILLED | **KILLED** |
+| U740 | What waits for something else stands before what somebody can do | What somebody can do now comes first | KILLED | **KILLED** |
+| U741 | A short answer does not say that it leaves something out | A limit hides nothing silently | KILLED | **KILLED** |
+| U742 | What two people have decided about waits again | What is decided leaves the queue | KILLED | **KILLED** |
+| U743 | A stop that nobody can lift is to be proposed | The next step in the queue is one that can be taken | KILLED | **KILLED** |
+| U744 | A statement whose gap was filled is asked for again | The next step in the queue is one that can be taken | KILLED | **KILLED** |
+| U745 | A payment of before a restore can be cancelled while its receipt may still come | The next step in the queue is one that can be taken | KILLED | **KILLED** |
+| U746 | The queue asks for the books of everybody | A merchant sees no other one | HELD | **HELD** |
+| U747 | A return that was proposed is to be proposed again | The next step in the queue is one that can be taken | KILLED | **KILLED** |
+| U748 | A payment waits in every book of its merchant | Every book has a list of its own | KILLED | **KILLED** |
+| U749 | What nobody can put back is to be proposed | The next step in the queue is one that can be taken | KILLED | **KILLED** |
+| U750 | A receipt that contradicts the ledger is in no queue | Everything that waits is in the queue, and it adds up to the books | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -5814,13 +5834,13 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
     [],
 +   [
 +     KernelError: approve_payment_reversal: VR402 insufficient balance in X901 for this X02 journal
-+         at Kernel.once (file://[repo]/modules/finance/kernel.ts:164:37)
-+         at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
-+         at async Kernel.call (file://[repo]/modules/finance/kernel.ts:121:16)
-+         ... 5 lines matching cause stack trace ...
-+         at async Suite.run (node:internal/test_runner/test:1905:7)
-+         at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
 +       [cause]: error: insufficient balance in X901 for this X02 journal
++         code: 'VR402',
++         column: undefined,
++         constraint: undefined,
++         dataType: undefined,
++         detail: undefined,
++         file: 'pl_exec.c',
 ```
 
 ## U299 — Nothing compares the returns of a disputed debit with the debit
@@ -13909,24 +13929,10 @@ Probe `tests/postgres/complete-statements.test.ts` › seeded weeks: **failed**
 
 ```text
 AssertionError [ERR_ASSERTION]: the last complete statement of the account is another one
-  + actual - expected
-  
-  + '<time> to <time>'
-  - '<time> to <time>'
-  
-      at assertProgress (file://[repo]/tests/postgres/harness.ts:1332:10)
-      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
-      at async week (file://[repo]/tests/postgres/complete-statements.test.ts:124:5)
-      at async TestContext.<anonymous> (file://[repo]/tests/postgres/complete-statements.test.ts:145:23)
-      at async Test.run (node:internal/test_runner/test:1409:7)
-      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
-    generatedMessage: false,
-    code: 'ERR_ASSERTION',
-    actual: '<time> to <time>',
-    expected: '<time> to <time>',
-    operator: 'strictEqual',
-    diff: 'simple'
-  }
++ actual - expected
+
++ '<time> to <time>'
+- '<time> to <time>'
 ```
 
 Probe `tests/postgres/payment-status.test.ts` › a statement behind a hole proves nothing: **failed**
@@ -14389,8 +14395,10 @@ AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of these table
 + actual - expected
 
 + [
++   'discharge',
 +   'execution_instruction',
 +   'external_movement',
++   'financial_incident',
 +   'journal',
 +   'observation',
 +   'payment_order',
@@ -14419,4 +14427,479 @@ AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of these table
 +   'statement_line'
 + ]
 - []
+```
+
+## U731 — What is held for a fee is in no queue
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_payments: AND r.principal_state = 'HELD' AND r.fee_cap > 0) -- UNSAFE: nobody looks for them`
+
+Probe `tests/postgres/work-queue.test.ts` › shows everything that waits, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    'frozen: FROZEN_FUNDS 80 operations INVESTIGATE',
+    'approved: SETTLEMENT 60 operations COMMIT',
+    'waiting: PROPOSAL 50 finance APPROVE',
+    'receipt: RECEIPT 5 reconciliation ALLOCATE',
+...
+    'committed: SETTLEMENT 60 reconciliation AWAIT_RECEIPT',
++   'prepared: FEE 0+5 reconciliation AWAIT_FEE'
+-   'refused: FEE 0+8 reconciliation AWAIT_FEE',
+-   'paid: FEE 0+7 reconciliation AWAIT_FEE'
+```
+
+## U732 — A settlement that arrived in part still shows its whole amount
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_money: x.batch_id, x.total /* UNSAFE: what arrived is missing too */, 0,`
+
+Probe `tests/postgres/work-queue.test.ts` › shows everything that waits, once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    'frozen: FROZEN_FUNDS 80 operations INVESTIGATE',
+    'approved: SETTLEMENT 60 operations COMMIT',
+    'waiting: PROPOSAL 50 finance APPROVE',
+    'receipt: RECEIPT 5 reconciliation ALLOCATE',
+...
+    'prepared: NOT_SENT 100+5 gateway AWAIT_DISPATCH',
++   'committed: SETTLEMENT 100 reconciliation AWAIT_RECEIPT',
+-   'committed: SETTLEMENT 60 reconciliation AWAIT_RECEIPT',
+    'refused: FEE 0+8 reconciliation AWAIT_FEE',
+```
+
+## U733 — A payment without a result may be cancelled once it has waited long enough
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_payments: 'merchant',       'CANCEL', /* UNSAFE */`
+
+Probe `tests/postgres/work-queue.test.ts` › the next step changes with time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'pending: operations INVESTIGATE !',
+    'expired: gateway RELEASE_HOLD !',
++   'sent: merchant CANCEL !',
+-   'sent: operations QUERY_RESULT !',
+    'late: operations INVESTIGATE !',
+    'missed: finance CANCEL !',
+    'paid: operations INVESTIGATE !'
+  ]
+```
+
+## U734 — A payment whose hold is over still waits for its dispatch
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_payments: (2, 'NOT_SENT',       false, /* UNSAFE */`
+
+Probe `tests/postgres/work-queue.test.ts` › the next step changes with time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'expired: merchant CANCEL !',
+-   'expired: gateway RELEASE_HOLD !',
+    'late: operations INVESTIGATE !',
+    'missed: finance CANCEL !',
+    'pending: reconciliation AWAIT_RELEASE',
+    'sent: reconciliation AWAIT_RESULT',
+    'paid: reconciliation AWAIT_FEE'
+```
+
+## U735 — What nobody verified is shown as the last evidence
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_payments: WHERE y.provider_execution_id = w.provider_execution_id -- UNSAFE: whoever says so`
+
+Probe `tests/postgres/work-queue.test.ts` › the next step changes with time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the name to ask by
++ actual - expected
+
+  [
+    '<uuid>',
++   'CALLBACK',
++   '<time>'
+-   null,
+-   null
+  ]
+```
+
+## U736 — A proposal whose time is over still waits for its second person
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.open_proposals: p.tenant_id = p_tenant AND /* UNSAFE */`
+
+Probe `tests/postgres/work-queue.test.ts` › the next step changes with time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'expired: gateway RELEASE_HOLD !',
+    'late: operations INVESTIGATE !',
+    'missed: finance CANCEL !',
++   'another: finance APPROVE !',
+    'pending: reconciliation AWAIT_RELEASE',
+    'sent: reconciliation AWAIT_RESULT',
+    'paid: reconciliation AWAIT_FEE'
+  ]
+```
+
+## U737 — A second attempt is sent although the first may have been paid
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.next_step: RETURN CASE o.state WHEN 'RESERVED' THEN 'AWAIT_DISPATCH' ELSE 'AWAIT_RESULT' END; -- UNSAFE: whatever its status says`
+
+Probe `tests/postgres/work-queue.test.ts` › the next step of a payment is the one that its status gives: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'sent: UNKNOWN_RESULT 200 reconciliation AWAIT_RESULT',
++   'second: NOT_SENT 100 gateway AWAIT_DISPATCH'
+-   'sent: UNKNOWN_RESULT 200 operations INVESTIGATE',
+-   'second: NOT_SENT 100 merchant CANCEL'
+  ]
+```
+
+## U738 — The status of a payment is not asked although there is evidence of it
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.next_step: -- UNSAFE: only the attempts at its debt count`
+
+Probe `tests/postgres/work-queue.test.ts` › the next step of a payment is the one that its status gives: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'sent: UNKNOWN_RESULT 200 operations INVESTIGATE',
+    'second: NOT_SENT 100 merchant CANCEL',
++   'sent: UNKNOWN_RESULT 200 reconciliation AWAIT_RESULT'
+  ]
+```
+
+## U739 — The amounts do not order the queue
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.work_of_book: w.next_action LIKE 'AWAIT%', -- UNSAFE: whatever hangs on it`
+
+Probe `tests/postgres/work-queue.test.ts` › what somebody can do now comes first: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'sooner: NOT_SENT 1500 merchant APPROVE',
++   'small: NOT_SENT 1000 merchant APPROVE',
+    'later: NOT_SENT 1400+100 merchant APPROVE',
+-   'small: NOT_SENT 1000 merchant APPROVE',
+-   'player: COLLECTION 5000 reconciliation AWAIT_RELEASE',
+    'large: UNKNOWN_RESULT 999 reconciliation AWAIT_RESULT',
+    'cents: NOT_SENT 1 gateway AWAIT_DISPATCH',
++   'player: COLLECTION 5000 reconciliation AWAIT_RELEASE'
+  ]
+```
+
+## U740 — What waits for something else stands before what somebody can do
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.work_of_book: ORDER BY /* UNSAFE */ coalesce(w.amount, 0) + w.fee DESC,`
+
+Probe `tests/postgres/work-queue.test.ts` › what somebody can do now comes first: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'player: COLLECTION 5000 reconciliation AWAIT_RELEASE',
+    'sooner: NOT_SENT 1500 merchant APPROVE',
+    'later: NOT_SENT 1400+100 merchant APPROVE',
+    'small: NOT_SENT 1000 merchant APPROVE',
+-   'player: COLLECTION 5000 reconciliation AWAIT_RELEASE',
+    'large: UNKNOWN_RESULT 999 reconciliation AWAIT_RESULT',
+    'cents: NOT_SENT 1 gateway AWAIT_DISPATCH'
+  ]
+```
+
+## U741 — A short answer does not say that it leaves something out
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.work_of_book: 'more', 0) -- UNSAFE: nobody asks for the rest`
+
+Probe `tests/postgres/work-queue.test.ts` › what somebody can do now comes first: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'sooner: NOT_SENT 1500 merchant APPROVE',
+      'later: NOT_SENT 1400+100 merchant APPROVE'
+    ],
++   0
+-   4
+  ]
+```
+
+## U742 — What two people have decided about waits again
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_cases: @> jsonb_build_array(jsonb_build_object('incident_id', f.incident_id)) AND false /* UNSAFE */, false)`
+
+Probe `tests/postgres/work-queue.test.ts` › a stop says whether two people could lift it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'CONFLICT 1100 operations INVESTIGATE',
+    'STOPPED 1000 operations INVESTIGATE',
++   'CONFLICT 100 operations INVESTIGATE'
+  ]
+```
+
+## U743 — A stop that nobody can lift is to be proposed
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.unfreeze_blocked_by: -- UNSAFE: whatever is in the way`
+
+Probe `tests/postgres/work-queue.test.ts` › a stop says whether two people could lift it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'CONFLICT 1100 operations INVESTIGATE',
++   'STOPPED 1000 operations PROPOSE'
+-   'STOPPED 1000 operations INVESTIGATE'
+  ]
+```
+
+## U744 — A statement whose gap was filled is asked for again
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_cases: AND n.state IS NULL /* UNSAFE */`
+
+Probe `tests/postgres/work-queue.test.ts` › the statements wait where they do not go on: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nothing is missing before March now
++ actual - expected
+
+  [
++   'evidence',
++   'REQUEST_STATEMENT',
+-   'reconciliation',
+-   'COMPARE_STATEMENT',
+    'STOPPED',
+    '<time>',
+    '<time>'
+  ]
+```
+
+## U745 — A payment of before a restore can be cancelled while its receipt may still come
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_payments: false /* UNSAFE */ AS inventory`
+
+Probe `tests/postgres/work-queue.test.ts` › nobody decides a payment of before until: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'merchant: STOPPED 800 provisioning COMPLETE_RECOVERY',
+    'book: STOPPED 800 operations INVESTIGATE',
++   'held: NOT_SENT 100 merchant CANCEL',
+    'lost: RECOVERY 50 finance PROPOSE',
+    'sent: UNKNOWN_RESULT 200 reconciliation AWAIT_RESULT',
+-   'held: NOT_SENT 100 provisioning AWAIT_RECOVERY'
+  ]
+```
+
+## U746 — The queue asks for the books of everybody
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr_api.work_queue: WHERE x.book_class = 'SERVICING' /* UNSAFE */`
+
+Held: row security shows a command only the rows of its caller's tenant.
+
+Probe `tests/postgres/work-queue.test.ts` › is for operations, of its own merchant: **passed**
+
+## U747 — A return that was proposed is to be proposed again
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_money: (1, false /* UNSAFE */ AND EXISTS (`
+
+Probe `tests/postgres/work-queue.test.ts` › what came back waits for the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'proposal: PROPOSAL 500 finance APPROVE',
++   'back: RETURN 500 finance PROPOSE',
+    'receipt: RECEIPT 45 operations INVESTIGATE',
+-   'back: RETURN 500 finance AWAIT_APPROVAL'
+  ]
+```
+
+## U748 — A payment waits in every book of its merchant
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_payments: WHERE o.tenant_id = (b).tenant_id /* UNSAFE */ AND o.state IN`
+
+Probe `tests/postgres/work-queue.test.ts` › every account of a merchant has a list of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has set the limits of the new account, so its first payout to a payee needs a second person
++ actual - expected
+
+  [
+    [
+      'FIAT:GHS',
++     false,
++     'there: NOT_SENT 200 merchant APPROVE',
+-     true,
+      'here: NOT_SENT 300 gateway AWAIT_DISPATCH'
+    ],
+    [
+      'FIAT:PEN',
++     false,
+```
+
+## U749 — What nobody can put back is to be proposed
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_cases: (1, false /* UNSAFE */,`
+
+Probe `tests/postgres/batch-reconstruction.test.ts` › the perimeter is unfrozen only when the ledger holds exactly: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [],
+    [
+      [
+        'RECOVERY',
++       'finance',
++       'PROPOSE',
+-       'operations',
+-       'INVESTIGATE',
+        "the ledger already holds a batch under this receipt's identities"
+      ]
+```
+
+## U750 — A receipt that contradicts the ledger is in no queue
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_cases: ELSE vr.receipt_order_held(x) END) IS NULL /* UNSAFE */`
+
+Probe `tests/postgres/batch-reconstruction.test.ts` › the perimeter is unfrozen only when the ledger holds exactly: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [],
++   [],
+    [
+      [
+        'RECOVERY',
+        'operations',
+        'INVESTIGATE',
+-       "the ledger already holds a batch under this receipt's identities"
+-     ]
+-   ],
 ```

@@ -33,9 +33,19 @@ const LIMIT = 1_000;
 const FILLED = ['beneficiary_version', 'entry', 'execution_instruction', 'external_movement', 'idempotency', 'journal',
   'notification_delivery', 'observation', 'outbox', 'payment_order', 'reservation', 'send_authorization', 'statement_line'];
 
-/** What still grows with the merchant's own history. A check counts all that is open and all that has not arrived, and whoever
- *  disables a channel is told what it leaves undelivered: next to a big merchant a small one's reads no more than other commands. */
-const GROWS_WITH_ITS_OWN: readonly Command[] = ['check_overdue_work', 'disable_notification_channel'];
+/** What still grows with the merchant's own history, and in which tables. The queue lists all that is open, a check counts it and all
+ *  that has not arrived, and whoever disables a channel is told what it leaves undelivered: next to a big merchant a small one's reads
+ *  no more than other commands. */
+const GROWS_WITH_ITS_OWN: Partial<Record<Command, readonly string[]>> = {
+  check_overdue_work: ['notification_delivery', 'outbox'],
+  disable_notification_channel: ['notification_delivery', 'outbox'],
+  // Row security asks who the caller is, once for each question about each payment that is open.
+  work_queue: ['notification_delivery', 'outbox', 'login_binding'],
+};
+const grows = (what: string): boolean => {
+  const [command, table] = what.split(' ') as [Command, string];
+  return GROWS_WITH_ITS_OWN[command]?.includes(table) ?? false;
+};
 
 /** What these two do not do: the work of setting up, the platform's own book, and what follows a recovery. */
 const NOT_MEASURED: readonly Command[] = [
@@ -183,6 +193,7 @@ async function show(m: Merchant): Promise<void> {
   assert.deepEqual(await compareStatement(w, wrong).then(({ state, breaks }) => [state, breaks]), ['BREAKS', 1]);
   const right = await exportStatement(w, lines, { ...period, to: wrong.to });
   assert.deepEqual(await compareStatement(w, right).then(({ state, breaks }) => [state, breaks]), ['MATCHED', 0]);
+  await w.ops.call('work_queue', []); // the book is stopped: the queue also says whether two people could go on
   await approveUnfreeze(m.checker, await proposeUnfreeze(w));
   m.shown = right.to;
   m.balance = right.closing;
@@ -208,6 +219,7 @@ async function attend(m: Merchant): Promise<void> {
   const because = 'not this time';
   await w.recon.call('check_statement_coverage', []);
   await w.recon.call('check_overdue_work', []);
+  await w.ops.call('work_queue', []);
   const due = await w.recon.call<{ delivery_id: string; lease_token: string }[]>('claim_notifications', [10, 60]);
   assert.equal(due.length, 10);
   for (const d of due) await w.recon.call('report_notification', [d.delivery_id, d.lease_token, true, 200, null]);
@@ -292,8 +304,7 @@ describe('what a command reads', () => {
     for (const m of [big, small]) {
       const measured = new Set([...m.reads.commands, ...NOT_MEASURED]);
       assert.deepEqual(COMMANDS.filter((c) => !measured.has(c)), [], 'commands that nobody measures');
-      const grows = m === big ? GROWS_WITH_ITS_OWN : [];
-      const most = [...m.reads.most].filter(([what]) => !grows.some((c) => what.startsWith(`${c} `))).sort((a, b) => b[1] - a[1]);
+      const most = [...m.reads.most].filter(([what]) => m !== big || !grows(what)).sort((a, b) => b[1] - a[1]);
       const over = most.filter(([, n]) => n > LIMIT);
       t.diagnostic(`${m === big ? 'big' : 'small'} merchant: ${
         most.slice(0, Math.max(4, over.length)).map(([what, n]) => `${what} ${n}`).join(', ')}`);
@@ -379,6 +390,7 @@ describe('what a command reads', () => {
         await x.w.recon.call('check_statement_coverage', []);
       }));
       await small.w.recon.call('check_overdue_work', []);
+      await Promise.all(both.map((x) => x.w.ops.call('work_queue', [])));
       for (const hours of [1_400, 100]) {
         const { rows: [old] } = await db.query<{ order_id: string; beneficiary: string }>(
           `SELECT o.order_id, o.beneficiary_version_id AS beneficiary FROM vr.payment_order o
@@ -401,7 +413,7 @@ describe('what a command reads', () => {
       return found.sort();
     };
     // Whoever lifts a stop is shown every statement that is not complete, and that is looked for among all of them.
-    assert.deepEqual(await over(m), [
+    assert.deepEqual((await over(m)).filter((what) => !grows(what)), [
       'approve_unfreeze statement', 'approve_unfreeze statement_comparison', 'propose_unfreeze statement', 'propose_unfreeze statement_comparison',
     ], 'these commands of the big merchant read more than a thousand rows of these tables');
     assert.deepEqual(await over(small), [], 'these commands of the small merchant read more than a thousand rows of these tables');
@@ -476,9 +488,14 @@ describe('what a command reads', () => {
     await work(m, 1);
     await attend(m);
     m.reads.counting = false;
-    const most = [...m.reads.most].filter(([what]) => !GROWS_WITH_ITS_OWN.some((c) => what.startsWith(`${c} `))).sort((x, y) => y[1] - x[1]);
-    const over = most.filter(([, n]) => n > LIMIT);
-    t.diagnostic(most.slice(0, Math.max(4, over.length)).map(([what, n]) => `${what} ${n}`).join(', '));
+    // Nobody has heard of most payments here, and nobody listens to the channel. Whoever lists or counts that may read a few rows for
+    // each, and not all of them for each.
+    const waiting = await scalar<number>(`
+      SELECT ((SELECT count(*) FROM vr.payment_order o WHERE o.tenant_id = $1 AND o.state NOT IN ('EXECUTED', 'NOT_EXECUTED', 'CANCELLED'))
+              + (SELECT count(*) FROM vr.notification_delivery d WHERE d.tenant_id = $1 AND d.state = 'PENDING'))::int`, [m.w.tenant], db);
+    const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
+    const over = most.filter(([what, n]) => n > LIMIT + (what.split(' ')[0]! in GROWS_WITH_ITS_OWN ? 10 * waiting : 0));
+    t.diagnostic(`${waiting} wait: ${most.slice(0, Math.max(4, over.length)).map(([what, n]) => `${what} ${n}`).join(', ')}`);
     assert.deepEqual([...new Set(over.map(([what]) => what.split(' ')[1]))].sort(), [],
       `commands read more than ${LIMIT} rows of these tables until PostgreSQL has looked at them`);
     // So every table that was empty counts as one that nobody has looked at, and what a plan has to expect there is said.

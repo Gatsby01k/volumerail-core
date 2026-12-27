@@ -1,0 +1,700 @@
+// The kernel against a processor with books of its own (tests/contract/fake-processor.ts), with the sender, the
+// adapter and the evidence worker in between, as they would run. Nothing here is told to the kernel by hand: it hears
+// only what the processor says, on the ways that lose, delay, repeat and forge. The books of the processor are the
+// measure: what it paid, how often, and what is left on the account.
+//
+//   VR_PROCESSOR_SEED=<n>  reproduce a run      VR_PROCESSOR_RUNS=<n> / VR_PROCESSOR_STEPS=<n>  scale it
+
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { describe, test } from 'node:test';
+import type pg from 'pg';
+import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
+import type { Observation } from '../../modules/execution/adapter.ts';
+import { EvidenceWorker, type Taken } from '../../modules/execution/evidence.ts';
+import { send, type DispatchStore, type Receipt, type Sent, type Step } from '../../modules/execution/sender.ts';
+import { KernelError } from '../../modules/finance/kernel.ts';
+import { answers, certify, fakeSandbox } from '../contract/certification.ts';
+import { FakeProcessor, type Course, type Guarantee } from '../contract/fake-processor.ts';
+import {
+  admin, adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, beneficiary, copyDatabase, dropDatabase,
+  financeFor, GUARANTEES, integrate, merchantWorld, nonZero, orderFacts, orderState, orderStates, proposeReconstruction, proposeResume,
+  proposeUnfreeze, provisioner, rejectsWith, scalar, STATEMENTS_BEGIN, uid, worldIn, type Accepted, type MerchantWorld, type Proposed,
+} from './harness.ts';
+
+const ALL = GUARANTEES as Guarantee[];
+
+/** The sender's notes, on storage of their own: they outlive the sender. */
+class Notes implements DispatchStore {
+  readonly receipts = new Map<string, Receipt>();
+  readonly keys = new Map<string, { key: string; used: boolean }[]>();
+  async keep(r: Receipt): Promise<void> {
+    const kept = this.receipts.get(r.instruction_id);
+    if (kept) assert.deepEqual(r, kept, 'a receipt never changes');
+    this.receipts.set(r.instruction_id, r);
+  }
+  async lastKey(i: string): Promise<{ key: string; used: boolean } | null> { return this.keys.get(i)?.at(-1) ?? null; }
+  async writeKey(i: string, key: string, last: string | null): Promise<boolean> {
+    const keys = this.keys.get(i) ?? [];
+    if ((keys.at(-1)?.key ?? null) !== last) return false;
+    this.keys.set(i, [...keys, { key, used: false }]);
+    return true;
+  }
+  async useKey(i: string, key: string): Promise<boolean> {
+    const k = this.keys.get(i)!.find((x) => x.key === key)!;
+    if (k.used) return false;
+    return k.used = true;
+  }
+}
+
+interface Link {
+  w: MerchantWorld; db: pg.Pool; processor: FakeProcessor; adapter: FakeProcessorV1; worker: EvidenceWorker; notes: Notes;
+  /** What was missing from the notes when a request left. */
+  early: string[];
+}
+
+/** A merchant's account at a processor that breaks these guarantees, with these answers recorded about it. */
+async function link(o: { breaks?: Guarantee[]; answers?: Record<string, string>; database?: string } = {}): Promise<Link> {
+  const w = await merchantWorld({ integrated: false, database: o.database });
+  await integrate(await provisioner(o.database), w.processorParty, w.asset, { answers: o.answers });
+  const db = o.database === undefined ? admin : adminFor(o.database);
+  const account = await scalar<string>('SELECT processor_account_ref FROM vr.funding_perimeter WHERE perimeter_id = $1', [w.perimeter], db);
+  const processor = new FakeProcessor(account, { breaks: o.breaks });
+  const notes = new Notes();
+  const early: string[] = [];
+  const left = new Map<string, number>();
+  const adapter = new FakeProcessorV1({
+    request: (r) => {
+      if (r.method === 'POST') {
+        const { payoutId } = JSON.parse(r.body!) as { payoutId: string };
+        const receipt = [...notes.receipts.values()].find((x) => x.provider_execution_id === payoutId);
+        left.set(payoutId, (left.get(payoutId) ?? 0) + 1);
+        if (!receipt) early.push('its receipt was not kept');
+        else if (notes.keys.get(receipt.instruction_id)!.filter((k) => k.used).length < left.get(payoutId)!) {
+          early.push('no key was marked as used for it');
+        }
+      }
+      return processor.request(r);
+    },
+  }, { account, asset: 'FIAT:GHS', keys: new Map(processor.keys) });
+  return { w, db, processor, adapter, notes, early, worker: workerOf(w, account) };
+}
+const workerOf = (w: MerchantWorld, account: string): EvidenceWorker =>
+  new EvidenceWorker(w.evidence, w.recon, { perimeter_id: w.perimeter, account_ref: account });
+
+const said = (c: Link): Observation[] => c.processor.callbacks().flatMap((d) => c.adapter.received(d.headers, d.body));
+/** Every callback that is due arrives. */
+const hear = (c: Link): Promise<Taken[]> => c.worker.take(said(c));
+/** The worker asks about every payment that has not ended or whose fee is not known. */
+const ask = async (c: Link): Promise<Taken[]> => (await c.worker.ask(c.adapter)).taken;
+const now = (): string => new Date().toISOString();
+const statement = async (c: Link) => c.worker.statement(await c.adapter.statement(STATEMENTS_BEGIN, now()));
+const outcomes = (t: Taken[]): string[] => t.map((x) => `${x.assertion} ${x.outcome}`);
+const dispatched = async (c: Link, p: Accepted, after?: (s: Step | 'last key read') => void | Promise<void>): Promise<Sent> => {
+  const notes: DispatchStore = {
+    keep: (r) => c.notes.keep(r), writeKey: (i, key, last) => c.notes.writeKey(i, key, last), useKey: (i, key) => c.notes.useKey(i, key),
+    lastKey: async (i) => {
+      const last = await c.notes.lastKey(i);
+      await after?.('last key read');
+      return last;
+    },
+  };
+  try {
+    return await send(c.w.gateway, c.adapter, notes, p.instruction_id, { after });
+  } finally {
+    assert.deepEqual(c.early, [], 'a request left before the notes said that it may have');
+  }
+};
+/** The sender died where the test let it. Anything else that went wrong is told as it is. */
+const died = (err: Error): boolean => {
+  if (err.message !== 'died') throw err;
+  return true;
+};
+const pay = async (c: Link, amount: string, o: { cap?: string; again?: Accepted; ben?: string } = {}): Promise<Accepted> =>
+  c.w.api.call<Accepted>('accept_payout', [`idem-${uid()}`, `ref-${uid()}`, c.w.book, amount, o.cap ?? '0',
+    o.ben ?? await beneficiary(c.w), 900, o.again?.order_id ?? null]);
+const mayPayAgain = async (c: Link, p: Accepted): Promise<boolean> =>
+  (await c.w.api.call<{ may_pay_again: boolean }>('payment_status', [p.order_id])).may_pay_again;
+/** What the kernel would not do, or null if it did it. */
+const unless = async <T>(p: Promise<T>): Promise<T | null> => {
+  try {
+    return await p;
+  } catch (err) {
+    if (err instanceof KernelError && ['VR402', 'VR412', 'VR423'].includes(err.code)) return null;
+    throw err;
+  }
+};
+/** Every hold and every doubt is gone, and what the kernel has at the processor is what the processor has. */
+async function agrees(c: Link): Promise<void> {
+  const b = await nonZero(c.w.book, c.db);
+  assert.deepEqual(Object.keys(b).sort(), c.processor.balance === 0n ? [] : ['M200', 'P100']);
+  assert.equal(b.P100 ?? 0n, c.processor.balance);
+  await assertBookIntegrity(c.w.book, c.db);
+}
+
+describe('against a processor with its own books', { concurrency: 4 }, () => {
+  test('money comes in, a payment goes out with its fee and one comes back rejected, and both books agree with the statement', async () => {
+    const c = await link();
+    c.processor.deposit(100_000n);
+    c.processor.collect(50_000n, 250n);
+    assert.deepEqual(outcomes(await hear(c)),
+      ['PREFUND_RECEIPT ACTED', 'COLLECTION_CREDIT ACTED', 'COLLECTION_FEE ACTED', 'COLLECTION_RELEASE ACTED', 'COLLECTION_FEE ACTED']);
+    c.processor.courses.push({ fee: 30n }, { payment: 'rejected' });
+    const [a, b] = [await pay(c, '30000', { cap: '50' }), await pay(c, '20000', { cap: '50' })];
+    assert.deepEqual([(await dispatched(c, a)).state, (await dispatched(c, b)).state], ['ACKNOWLEDGED', 'ACKNOWLEDGED']);
+    assert.deepEqual(outcomes(await hear(c)), ['EXECUTED ACTED', 'FEE ACTED', 'NO_EXECUTION ACTED', 'FEE ACTED']);
+    assert.deepEqual([await orderState(a.order_id), await orderState(b.order_id)], ['EXECUTED', 'NOT_EXECUTED']);
+    const s = await statement(c);
+    assert.deepEqual([s.compared.state, s.compared.gaps, s.compared.breaks], ['MATCHED', [], 0]);
+    assert.equal(c.processor.balance, 119_720n);
+    await agrees(c);
+  });
+
+  test('an answer that is lost, a request that is late and an error on the way: the same payment goes out again and is executed once', async () => {
+    const c = await link();
+    c.processor.deposit(10_000n);
+    await hear(c);
+    for (const first of [{ answer: 'lost' }, { request: 'late' }, { request: 'lost' }, { stopped: 400 }, { stopped: 503 }] as Course[]) {
+      const p = await pay(c, '1000');
+      c.processor.courses.push(first);
+      const what = JSON.stringify(first);
+      assert.deepEqual({ ...await dispatched(c, p), instruction_id: '' }, { instruction_id: '', state: 'UNKNOWN', sent: true }, what);
+      assert.equal(await mayPayAgain(c, p), false, what);
+      assert.equal((await dispatched(c, p)).state, 'ACKNOWLEDGED', what);
+      c.processor.later();
+      await hear(c);
+      assert.equal(await orderState(p.order_id), 'EXECUTED', what);
+      assert.equal(c.processor.debits(p.provider_execution_id).length, 1, what);
+      assert.deepEqual([...new Set(c.notes.keys.get(p.instruction_id)!.map((k) => k.used))], [true], 'each send has a key of its own');
+    }
+    assert.equal((await statement(c)).compared.state, 'MATCHED');
+  });
+
+  for (const once of [true, false]) {
+    test(`a sender that dies after any step goes on without a second payment (${once ? 'the same request is taken once'
+      : 'the processor executes whatever arrives'})`, async () => {
+      const c = await link(once ? {} : { breaks: ['SAME_REQUEST_ONCE'], answers: { SAME_REQUEST_ONCE: 'NO' } });
+      c.processor.deposit(10_000n);
+      await hear(c);
+      // First the steps after which the request has left.
+      for (const step of ['submitted', 'reported', 'key used', 'committed', 'key written', 'authorized', 'receipt kept'] as const) {
+        const p = await pay(c, '1000');
+        await assert.rejects(dispatched(c, p, (s) => { if (s === step) throw new Error('died'); }), died);
+        const left = step === 'submitted' || step === 'reported' ? 1 : 0;
+        const again = await dispatched(c, p);
+        const executed = () => c.processor.debits(p.provider_execution_id).length;
+        const seen = { state: again.state, sent: again.sent, refused: again.refused?.code ?? null,
+                       arrived: c.processor.arrivals.filter((x) => x === p.provider_execution_id).length, executed: executed() };
+        const goes = { state: 'ACKNOWLEDGED', sent: true, refused: null, arrived: 1, executed: 1 };
+        // Where it may have left it is not sent again. If it had not, the payment waits for evidence.
+        const waits = { state: 'UNKNOWN', sent: false, refused: 'VR412', arrived: left, executed: left };
+        assert.deepEqual(seen, step === 'reported' ? { ...goes, sent: false } : once ? { ...goes, arrived: left + 1 }
+          : step === 'submitted' || step === 'key used' ? waits : goes, `it died after: ${step}`);
+        await hear(c);
+        const paid = once || step !== 'key used';
+        assert.deepEqual([await orderState(p.order_id), executed()], paid ? ['EXECUTED', 1] : ['UNKNOWN', 0], step);
+      }
+    });
+  }
+
+  for (const once of [true, false]) {
+    test(`two senders of one payment at the same time send it once, wherever they meet (${once ? 'the same request is taken once'
+      : 'the processor executes whatever arrives'})`, async () => {
+      const c = await link(once ? {} : { breaks: ['SAME_REQUEST_ONCE'], answers: { SAME_REQUEST_ONCE: 'NO' } });
+      c.processor.deposit(10_000n);
+      await hear(c);
+      for (const step of ['last key read', 'committed', 'key written', 'authorized', 'receipt kept', 'key used', 'submitted', 'reported']) {
+        const p = await pay(c, '1000');
+        let other: Sent | undefined;
+        // The second sender does all of its work while the first one stands after this step.
+        const meets = async (at: string): Promise<void> => { if (at === step && !other) other = await dispatched(c, p); };
+        const first = await dispatched(c, p, meets);
+        assert.ok(other, step);
+        assert.equal(first.sent || other.sent, true, step);
+        // Once the key is marked nobody can know whether the request has left; only the processor's promise allows another one.
+        const twice = once && (step === 'key used' || step === 'submitted');
+        assert.deepEqual([c.processor.arrivals.filter((x) => x === p.provider_execution_id).length, (await dispatched(c, p)).state],
+          [twice ? 2 : 1, 'ACKNOWLEDGED'], step);
+        await hear(c);
+        assert.deepEqual([await orderState(p.order_id), c.processor.debits(p.provider_execution_id).length], ['EXECUTED', 1], step);
+      }
+    });
+  }
+
+  test('a payment that was written for another integration does not go out through this adapter', async () => {
+    const c = await link();
+    c.processor.deposit(10_000n);
+    await hear(c);
+    await integrate(await provisioner(), c.w.processorParty, c.w.asset, { integration: 'fake-processor/v2/test-pack' });
+    const p = await pay(c, '1000');
+    await assert.rejects(dispatched(c, p), /goes out through another integration/);
+    assert.deepEqual([(await orderStates(c.db, p.order_id)).instruction, c.notes.keys.size, c.processor.arrivals.length], ['PREPARED', 0, 0]);
+  });
+
+  test('callbacks come twice and in another order; what comes too early waits and is acted on later', async () => {
+    const c = await link();
+    c.processor.collect(5_000n, 100n, 2);
+    c.processor.deposit(5_000n, 3);
+    const backwards = said(c).reverse();
+    const taken = outcomes(await c.worker.take(backwards));
+    assert.deepEqual(taken.slice(0, 5), ['PREFUND_RECEIPT ACTED', 'PREFUND_RECEIPT ACTED', 'PREFUND_RECEIPT ACTED',
+                                         'COLLECTION_FEE WAITS', 'COLLECTION_FEE WAITS']);
+    assert.deepEqual(taken.slice(5), ['COLLECTION_RELEASE WAITS', 'COLLECTION_FEE WAITS', 'COLLECTION_RELEASE WAITS', 'COLLECTION_FEE WAITS',
+                                      'COLLECTION_CREDIT ACTED', 'COLLECTION_CREDIT ACTED']);
+    await c.worker.retry(); // the release may still come after the fee
+    await c.worker.retry();
+    assert.equal(c.worker.waiting.size, 0);
+    await agrees(c);
+  });
+
+  // D46: until 0049 the kernel took a fee only from released money, recorded a deficit that was none, and stopped for good.
+  test('a fee that the processor takes before it releases the money is covered by that money, and a release brings its fee along',
+    async () => {
+      const c = await link();
+      c.processor.collect(5_000n, 100n);
+      const facts = said(c);
+      assert.deepEqual(facts.map((o) => o.assertion), ['COLLECTION_CREDIT', 'COLLECTION_FEE', 'COLLECTION_RELEASE', 'COLLECTION_FEE']);
+      const [credit, told, release, fee] = facts;
+      const taken = await c.worker.take([credit!, fee!]);
+      assert.deepEqual([outcomes(taken), taken[1]!.result!.outcome], [['COLLECTION_CREDIT ACTED', 'COLLECTION_FEE ACTED'], 'FEE_RECORDED']);
+      assert.deepEqual(await nonZero(c.w.book), { P110: 4_900n, M210: 4_900n });
+      assert.deepEqual((await c.worker.take([told!, release!])).map((t) => t.result!.outcome), ['ALREADY_RECORDED', undefined]);
+      assert.equal((await statement(c)).compared.state, 'MATCHED');
+      await agrees(c);
+
+      // The message about the fee is lost, and the money is spent as soon as it can be: the release had said it.
+      const d = await link();
+      d.processor.collect(5_000n, 100n);
+      await d.worker.take(said(d).slice(0, 3));
+      assert.equal(await unless(pay(d, '5000')), null);
+      await dispatched(d, await pay(d, '4900'));
+      await hear(d);
+      assert.equal((await statement(d)).compared.state, 'MATCHED');
+      await agrees(d);
+    });
+
+  test('a callback that nobody signed moves no money and does not take the place of the real one', async () => {
+    const c = await link();
+    c.processor.deposit(5_000n);
+    const [real] = c.processor.callbacks();
+    const body = real!.body.replace('"amount":"50.00"', '"amount":"99.00"');
+    assert.notEqual(body, real!.body);
+    const forged = [
+      c.processor.sign(body, [['k-1', randomBytes(32)]]),                      // another key under the same id
+      c.processor.sign(body, [['k-9', randomBytes(32)]]),                      // a key that nobody knows
+      { headers: {}, body },                                                   // none
+      { ...c.processor.sign(real!.body), body },                               // a signature of another message
+      c.processor.sign(real!.body, c.processor.keys, Math.floor(Date.now() / 1000) - 3600), // an old one, played again
+    ];
+    for (const f of forged) {
+      assert.deepEqual(outcomes(await c.worker.take(c.adapter.received(f.headers, f.body))), ['PREFUND_RECEIPT KEPT']);
+    }
+    assert.deepEqual(await nonZero(c.w.book), {});
+    assert.deepEqual(outcomes(await c.worker.take(c.adapter.received(real!.headers, real!.body))), ['PREFUND_RECEIPT ACTED']);
+    await agrees(c);
+  });
+
+  test('the callback key is changed while both are known, and the old one then proves nothing', async () => {
+    const c = await link();
+    const [old] = c.processor.keys;
+    const fresh = ['k-2', randomBytes(32)] as const;
+    const account = c.processor.account;
+    const both = new FakeProcessorV1(c.processor, { account, asset: 'FIAT:GHS', keys: new Map([old!, fresh]) });
+    const last = new FakeProcessorV1(c.processor, { account, asset: 'FIAT:GHS', keys: new Map([fresh]) });
+    const how = (a: FakeProcessorV1, keys: typeof c.processor.keys): string => {
+      const { headers, body } = c.processor.sign(JSON.stringify({ eventId: `ev-${uid()}`, account, currency: 'GHS', type: 'deposit',
+                                                                  movementId: `m-${uid()}`, amount: '1.00' }), keys);
+      return a.received(headers, body)[0]!.authenticity;
+    };
+    assert.deepEqual([how(c.adapter, [old!]), how(c.adapter, [old!, fresh]), how(both, [old!]), how(both, [old!, fresh]), how(both, [fresh]),
+                      how(last, [old!, fresh]), how(last, [old!])],
+      ['VERIFIED', 'VERIFIED', 'VERIFIED', 'VERIFIED', 'VERIFIED', 'VERIFIED', 'UNVERIFIED']);
+  });
+
+  test('a payment that is only being processed, is not found or was refused on the way proves nothing', async () => {
+    const c = await link();
+    c.processor.deposit(10_000n);
+    await hear(c);
+    const [pending, lost, refused] = [await pay(c, '1000'), await pay(c, '1000'), await pay(c, '1000')];
+    c.processor.courses.push({ payment: 'pending' }, { request: 'lost' }, { stopped: 422 });
+    for (const p of [pending, lost, refused]) await dispatched(c, p);
+    assert.deepEqual([await c.adapter.query(pending.provider_execution_id), await c.adapter.query(lost.provider_execution_id),
+                      await c.adapter.query(refused.provider_execution_id)].map((a) => [a.found, a.observations.length]),
+      [[true, 0], [false, 0], [false, 0]]);
+    assert.equal((await statement(c)).compared.state, 'MATCHED');
+    for (const p of [pending, lost, refused]) {
+      assert.equal(await mayPayAgain(c, p), false);
+      assert.equal((await nonZero(c.w.book)).P130, 3000n, 'the money of all three stays in flight');
+    }
+  });
+
+  test('what no callback said is asked for: how a payment ended, and that it cost nothing. One that gets no answer does not hold '
+     + 'up the others', async () => {
+    const c = await link();
+    c.processor.deposit(10_000n);
+    await hear(c);
+    c.processor.usual = () => ({ callbacks: 0 });
+    const paid = [await pay(c, '100', { cap: '50' }), await pay(c, '200', { cap: '50' }), await pay(c, '300', { cap: '50' })];
+    for (const p of paid) await dispatched(c, p);
+    // The statement shows that they were executed, and has no line that says that they cost nothing.
+    assert.equal((await statement(c)).compared.state, 'MATCHED');
+    assert.deepEqual(await nonZero(c.w.book), { P100: 9250n, M200: 9250n, P120: 150n, M220: 150n });
+    c.processor.silent.add(paid[0]!.provider_execution_id);
+    const { taken, unanswered } = await c.worker.ask(c.adapter);
+    assert.deepEqual(outcomes(taken), ['EXECUTED ACTED', 'FEE ACTED', 'EXECUTED ACTED', 'FEE ACTED']);
+    assert.deepEqual(unanswered, [{ provider_execution_id: paid[0]!.provider_execution_id, why: 'no answer' }]);
+    assert.equal((await nonZero(c.w.book)).P120, 50n);
+    c.processor.silent.clear();
+    assert.deepEqual(outcomes(await ask(c)), ['EXECUTED ACTED', 'FEE ACTED']);
+    assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], unanswered: [] });
+    await agrees(c);
+  });
+
+  test('a payment that comes back is posted by two people once the statement shows it, and the debt is paid again', async () => {
+    const c = await link();
+    const f = await financeFor(c.w.tenant);
+    c.processor.deposit(10_000n);
+    await hear(c);
+    const p = await pay(c, '1000');
+    await dispatched(c, p);
+    await hear(c);
+    c.processor.giveBack(p.provider_execution_id);
+    const [told] = await hear(c);
+    assert.deepEqual([told!.assertion, told!.result!.state, await mayPayAgain(c, p)], ['EXECUTION_REVERSAL', 'REPORTED', false]);
+    // D47, open: the kernel knows this line, and still stops the book over it until the return is posted.
+    const { compared } = await statement(c);
+    assert.deepEqual([compared.state, compared.breaks], ['BREAKS', 1]);
+    await rejectsWith(pay(c, '1'), 'VR423', /frozen/);
+    const back = await f.makerA.call<Proposed>('propose_payment_reversal', [told!.result!.reversal_id, 'the network gave it back', 600]);
+    await f.checkerB.call('approve_payment_reversal', [back.proposal_id, back.payload_digest]);
+    assert.equal((await statement(c)).compared.state, 'MATCHED');
+    await approveUnfreeze(f.checkerB, await proposeUnfreeze(c.w));
+    assert.equal(await mayPayAgain(c, p), true);
+    await dispatched(c, await pay(c, '1000', { again: p }));
+    await hear(c);
+    assert.equal(c.processor.balance, 9_000n);
+    assert.equal((await statement(c)).compared.state, 'MATCHED');
+    await agrees(c);
+  });
+
+  test('a debit of another amount stops the book, and evidence about another account is not taken', async () => {
+    const c = await link();
+    c.processor.deposit(10_000n);
+    await hear(c);
+    const p = await pay(c, '1000');
+    c.processor.courses.push({ debits: 1001n });
+    await dispatched(c, p);
+    const [t] = await hear(c);
+    assert.deepEqual([t!.result!.outcome, t!.result!.book_frozen], ['AMOUNT_MISMATCH', true]);
+
+    const other = await link();
+    other.processor.deposit(700n);
+    const [d] = other.processor.callbacks();
+    const elsewhere = new FakeProcessorV1(c.processor, { account: other.processor.account, asset: 'FIAT:GHS', keys: new Map(other.processor.keys) });
+    await assert.rejects(c.worker.take(elsewhere.received(d!.headers, d!.body)), /evidence about another account/);
+  });
+
+  // What the money comes to with a processor that breaks one guarantee, by what is recorded about it.
+  const HARM: Record<Guarantee, string[]> = {
+    SAME_REQUEST_ONCE: ['a debt was paid twice'],
+    REJECTION_IS_FINAL: ['a debt was paid twice', 'a payment stands as not executed and was paid'],
+    EXECUTION_IS_FINAL: ['a payment stands as executed and no money left'],
+    REFERENCE_IS_UNIQUE: ['money that was reported is not in the books'],
+    FEE_IS_BOUNDED: ['more was taken for a payment than its cap'],
+    STATEMENT_IS_COMPLETE: ['a statement that counts as complete lacks a payment'],
+    CANCELLATION_IS_FINAL: [],
+    LOOKUP_IS_CONSISTENT: [],
+  };
+
+  /** Deposits, a lost answer, a rejection that is paid again, a fee, and a payment that only the statement knows of. */
+  async function story(c: Link): Promise<string[]> {
+    const harm = new Set<string>();
+    const debts: Accepted[][] = [];
+    const caps = new Map<string, bigint>();
+    const go = async (amount: string, course: Course, again?: Accepted[]): Promise<Accepted | null> => {
+      const p = await unless(pay(c, amount, { cap: '50', again: again?.at(-1) }));
+      if (!p) return null;
+      if (again) again.push(p);
+      else debts.push([p]);
+      caps.set(p.provider_execution_id, 50n);
+      c.processor.courses.splice(0, c.processor.courses.length, course);
+      await dispatched(c, p);
+      return p;
+    };
+    /** Every deposit that was reported and acted on is a movement of its own. */
+    const reported = async (): Promise<void> => {
+      for (const t of await hear(c)) if (t.outcome === 'ACTED' && t.assertion === 'PREFUND_RECEIPT') told.add(t.observation_id);
+      const known = await scalar<number>(
+        `SELECT count(*)::int FROM vr.external_movement WHERE perimeter_id = $1 AND classification = 'PREFUND'`, [c.w.perimeter]);
+      if (known < told.size) harm.add('money that was reported is not in the books');
+    };
+    const told = new Set<string>();
+
+    c.processor.deposit(5_000n);
+    await reported();
+    const a = await go('1000', { answer: 'lost' });
+    if (a) await dispatched(c, a); // asked for again, with the usual course
+    await reported();
+    const b = await go('500', { payment: 'rejected' });
+    await reported();
+    if (b && await mayPayAgain(c, b)) await go('500', {}, debts.at(-1));
+    await go('700', { fee: 50n });
+    c.processor.deposit(5_000n);
+    c.processor.deposit(5_000n);
+    c.processor.deposit(5_000n);
+    await reported();
+    await go('300', { callbacks: 0 });
+    const s = await c.adapter.statement(STATEMENTS_BEGIN, now());
+    await c.worker.statement(s);
+    const complete = await scalar<string | null>(
+      `SELECT (vr.statement_coverage(b, clock_timestamp())).complete_until::text FROM vr.book b WHERE b.book_id = $1`, [c.w.book]);
+    if (complete !== null && c.processor.movements.some((m) => m.type === 'PAYOUT' && !s.lines.some((l) => l.movement_ref === m.id))) {
+      harm.add('a statement that counts as complete lacks a payment');
+    }
+    c.processor.later();
+    await reported();
+    await ask(c);
+
+    for (const debt of debts) {
+      if (debt.reduce((n, p) => n + c.processor.debits(p.provider_execution_id).length, 0) > 1) harm.add('a debt was paid twice');
+      for (const p of debt) {
+        const [said, paid] = [await orderState(p.order_id), c.processor.debits(p.provider_execution_id).length];
+        if (said === 'EXECUTED' && paid === 0) harm.add('a payment stands as executed and no money left');
+        if (said === 'NOT_EXECUTED' && paid > 0) harm.add('a payment stands as not executed and was paid');
+        const fees = c.processor.movements.filter((m) => m.type === 'PAYOUT_FEE' && m.payoutId === p.provider_execution_id);
+        if (-fees.reduce((n, m) => n + m.amount, 0n) > caps.get(p.provider_execution_id)!) harm.add('more was taken for a payment than its cap');
+      }
+    }
+    assert.ok(c.processor.balance >= 0n);
+    await assertBookIntegrity(c.w.book);
+    return [...harm].sort();
+  }
+
+  for (const broken of ALL) {
+    test(`a processor that breaks ${broken} does no harm once its certification is recorded`, async () => {
+      const recorded = answers(await certify(() => fakeSandbox([broken])), ALL);
+      assert.equal(recorded[broken], 'NO');
+      assert.deepEqual(await story(await link({ breaks: [broken], answers: recorded })), []);
+    });
+
+    test(`... and with a wrong YES to ${broken} ${HARM[broken].length ? 'the harm shows' : 'nothing changes: P0 never relies on it'}`, async () => {
+      assert.deepEqual(await story(await link({ breaks: [broken] })), HARM[broken]);
+    });
+  }
+
+  test('the same story with a processor that keeps its word ends with both books equal', async () => {
+    const c = await link();
+    assert.deepEqual(await story(c), []);
+    await agrees(c);
+  });
+
+  const BASE_SEED = Number(process.env.VR_PROCESSOR_SEED ?? 20261227);
+  const RUNS = Number(process.env.VR_PROCESSOR_RUNS ?? 12);
+  const STEPS = Number(process.env.VR_PROCESSOR_STEPS ?? 40);
+  test(`${RUNS} seeded sequences of ${STEPS} steps: everything is lost, late, repeated or out of order, and the sender dies at any step`, async (t) => {
+    const seen = new Set<string>();
+    await Promise.all(Array.from({ length: RUNS }, (_, i) => t.test(`seed ${BASE_SEED + i}`, async () => {
+      const steps: string[] = [];
+      try {
+        await sequence(BASE_SEED + i, STEPS, steps, seen);
+      } catch (err) {
+        (err as Error).message += `\nseed ${BASE_SEED + i}, steps: ${steps.join(', ')}`;
+        throw err;
+      }
+    })));
+    if (RUNS >= 12 && STEPS >= 40) {
+      assert.deepEqual([...seen].sort(), ['asked', 'died', 'heard', 'money in', 'paid again', 'paid out', 'resent', 'statement', 'time passed',
+        'two senders']);
+    }
+  });
+});
+
+describe('a database that is restored from before a payment', () => {
+  test('the receipts that the sender kept say what may have left: nothing is paid twice, and both books agree again', async () => {
+    const primary = await copyDatabase('vr_primary');
+    const c = await link({ database: primary });
+    c.processor.deposit(10_000n);
+    await hear(c);
+    const [sent, never] = [await pay(c, '1000'), await pay(c, '700')];
+    const backup = await copyDatabase('vr_backup', primary);
+    // After the backup one of them is sent, and another payment is accepted and sent. Then the database is lost.
+    await dispatched(c, sent);
+    const later = await pay(c, '2000');
+    await dispatched(c, later);
+    const facts = await orderFacts(adminFor(primary), later.order_id); // the merchant's own record of it
+    await dropDatabase(primary);
+    assert.equal(c.processor.balance, 7_000n);
+
+    const w = await worldIn(c.w, backup);
+    const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    const f = await financeFor(w.tenant, backup);
+    const prov = await provisioner(backup);
+    const { recovery_id } = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['primary lost; restored from the last backup']);
+    // The restored database knows nothing of either request. The sender does not send again, and what the processor says waits.
+    assert.deepEqual([(await dispatched(r, sent)).refused?.code, (await dispatched(r, never)).refused?.code], ['VR423', 'VR423']);
+    const early = said(r);
+    assert.deepEqual(outcomes(await r.worker.take(early)).filter((x) => x.startsWith('EXECUTED')), ['EXECUTED WAITS', 'EXECUTED WAITS']);
+
+    const receipts = [...c.notes.receipts.values()];
+    const presented = [];
+    for (const x of receipts) {
+      presented.push(await w.recon.call<{ outcome: string; receipt_id: string }>('reconstruct_dispatch',
+        Object.fromEntries(Object.entries(x).map(([k, v]) => [`p_${k}`, v]))));
+    }
+    assert.deepEqual(presented.map((x) => x.outcome), ['RECONSTRUCTED', 'MISSING_IDENTITY']);
+    await prov.call('prov_complete_recovery_inventory', [recovery_id, receipts.length]);
+    await approveResume(f.checkerB, await proposeResume(w));
+    await approveReconstruction(f.checkerB, await proposeReconstruction(f.makerA, presented[1]!.receipt_id, facts));
+    assert.deepEqual(outcomes(await r.worker.retry()).filter((x) => x.startsWith('EXECUTED')), ['EXECUTED ACTED', 'EXECUTED ACTED']);
+    await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
+    assert.deepEqual([(await dispatched(r, sent)).sent, (await dispatched(r, never)).refused?.code], [false, 'VR423'],
+      'one is executed, and the other was written under the authority from before the loss');
+    await w.api.call('cancel_order', [never.order_id]);
+    assert.deepEqual((await orderStates(r.db, sent.order_id)).order, 'EXECUTED');
+    await ask(r);
+    assert.equal((await statement(r)).compared.state, 'MATCHED');
+    assert.deepEqual([sent, never, later].map((p) => c.processor.debits(p.provider_execution_id).length), [1, 0, 1]);
+    await agrees(r);
+  });
+});
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** One run. The processor keeps its word, and everything between it and the kernel goes wrong at random. */
+async function sequence(seed: number, length: number, steps: string[], seen: Set<string>): Promise<void> {
+  const rnd = mulberry32(seed);
+  const int = (lo: number, hi: number): number => lo + Math.floor(rnd() * (hi - lo + 1));
+  const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
+  const c = await link();
+  const ben = await beneficiary(c.w);
+  const course = (): Course => ({
+    request: pick(['arrives', 'arrives', 'arrives', 'late', 'lost']), answer: pick(['arrives', 'arrives', 'lost']),
+    ...(rnd() < 0.1 ? { stopped: pick([400, 409, 500, 503]) } : {}),
+    payment: pick(['executed', 'executed', 'rejected', 'pending']), fee: BigInt(int(0, 50)), callbacks: int(0, 3),
+  });
+  c.processor.usual = course;
+  const debts: Accepted[][] = [];
+  const undelivered: Observation[] = [];
+  let lowest = 0n;
+  const open = async (): Promise<Accepted[]> => {
+    const states = await Promise.all(debts.map(async (d) => ({ p: d.at(-1)!, state: await orderState(d.at(-1)!.order_id) })));
+    return states.filter((x) => x.state !== 'EXECUTED' && x.state !== 'NOT_EXECUTED').map((x) => x.p);
+  };
+  const deliver = async (n: number): Promise<void> => {
+    undelivered.push(...said(c));
+    for (let i = 0; i < n && undelivered.length; i++) {
+      const [o] = undelivered.splice(int(0, undelivered.length - 1), 1);
+      const [t] = await c.worker.take([o!]);
+      assert.ok(t!.outcome === 'ACTED' || t!.outcome === 'WAITS', JSON.stringify(t));
+    }
+    await c.worker.retry();
+  };
+  const sendOne = async (p: Accepted, dies: Step | null): Promise<void> => {
+    let meets = rnd() < 0.2 ? pick(['last key read', 'committed', 'key written', 'authorized', 'receipt kept', 'key used', 'submitted']) : null;
+    try {
+      const r = await dispatched(c, p, async (s) => {
+        if (s === meets) {
+          meets = null;
+          await dispatched(c, p);
+          seen.add('two senders');
+        }
+        if (s === dies) throw new Error('died');
+      });
+      if (r.sent) seen.add('resent');
+    } catch (err) {
+      if (died(err as Error)) seen.add('died');
+    }
+  };
+  const check = async (what: string): Promise<void> => {
+    if (c.processor.balance < lowest) lowest = c.processor.balance;
+    assert.ok(lowest >= 0n, `${what}: the account was overdrawn`);
+    for (const d of debts) {
+      const paid = d.reduce((n, p) => n + c.processor.debits(p.provider_execution_id).length, 0);
+      assert.ok(paid <= 1, `${what}: a debt was paid ${paid} times`);
+    }
+    const stopped = await scalar<string | null>(
+      `SELECT string_agg(i.kind || ' of ' || coalesce(o.assertion || ' ' || o.source || ' ' || coalesce(o.amount::text, ''), '?'), '; ')
+         FROM vr.financial_incident i LEFT JOIN vr.observation o USING (observation_id) WHERE i.book_id = $1`, [c.w.book]);
+    assert.equal(stopped, null, `${what}: the book was stopped (${steps.join(', ')})`);
+  };
+
+  for (let i = 0; i < length; i++) {
+    const what = pick(['money in', 'paid out', 'paid out', 'paid out', 'resend', 'resend', 'paid again', 'heard', 'heard', 'asked', 'time passed', 'statement']);
+    steps.push(what);
+    if (what === 'money in') {
+      if (rnd() < 0.5) c.processor.deposit(BigInt(int(1, 5000)), int(0, 2));
+      else c.processor.collect(BigInt(int(100, 5000)), BigInt(int(0, 20)), int(1, 2));
+      seen.add(what);
+    } else if (what === 'paid out') {
+      const p = await unless(pay(c, String(int(1, 1500)), { cap: '50', ben }));
+      if (p) {
+        if (p.review) { // An equal payment may have been paid already: this one waits for a person, who says no.
+          await c.w.api.call('cancel_order', [p.order_id]);
+          continue;
+        }
+        debts.push([p]);
+        await sendOne(p, rnd() < 0.3 ? pick(['committed', 'key written', 'authorized', 'receipt kept', 'key used', 'submitted', 'reported']) : null);
+        seen.add(what);
+      }
+    } else if (what === 'resend') {
+      const ps = await open();
+      if (ps.length) await sendOne(pick(ps), rnd() < 0.2 ? pick(['key used', 'submitted']) : null);
+    } else if (what === 'paid again') {
+      for (const d of debts) {
+        const last = d.at(-1)!;
+        if (await orderState(last.order_id) !== 'NOT_EXECUTED') continue;
+        const amount = await scalar<string>('SELECT amount::text FROM vr.payment_order WHERE order_id = $1', [last.order_id]);
+        const p = await unless(pay(c, amount, { cap: '50', ben, again: last }));
+        if (!p) continue;
+        d.push(p);
+        await sendOne(p, null);
+        seen.add(what);
+        break;
+      }
+    } else if (what === 'heard') {
+      await deliver(int(1, 5));
+      seen.add(what);
+    } else if (what === 'asked') {
+      await ask(c);
+      seen.add(what);
+    } else if (what === 'time passed') {
+      c.processor.later();
+      seen.add(what);
+    } else {
+      const s = await statement(c);
+      assert.deepEqual([s.compared.state, s.compared.gaps], ['MATCHED', []], JSON.stringify(s));
+      seen.add(what);
+    }
+    await check(what);
+  }
+
+  // Everything ends: what is in doubt is sent again, asked about and heard, until nothing is open.
+  c.processor.usual = () => ({ ...course(), request: 'arrives', answer: 'arrives' });
+  for (let i = 0; (await open()).length > 0; i++) {
+    assert.ok(i < 20, `these never end: ${JSON.stringify(await open())}`);
+    for (const p of await open()) await sendOne(p, null);
+    c.processor.later();
+    await ask(c);
+    await check('the end');
+  }
+  await deliver(undelivered.length + 1000);
+  await ask(c);
+  const s = await statement(c);
+  assert.deepEqual([s.compared.state, s.compared.gaps, c.worker.waiting.size], ['MATCHED', [], 0], JSON.stringify([...c.worker.waiting]));
+  for (const d of debts) {
+    for (const p of d) {
+      const paid = c.processor.debits(p.provider_execution_id).length;
+      assert.equal(await orderState(p.order_id), paid ? 'EXECUTED' : 'NOT_EXECUTED');
+    }
+  }
+  await agrees(c);
+}

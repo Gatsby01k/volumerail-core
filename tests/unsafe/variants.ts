@@ -9,7 +9,8 @@
 // The edits find their text in pg_get_functiondef output, which keeps the function body exactly
 // as written in db/migrations. A variant whose text no longer occurs exactly once stops the run:
 // the guard has changed and the variant must be reviewed with it. A grant edit gives a runtime
-// group back SELECT on a whole table, as a careless later grant would.
+// group back SELECT on a whole table, as a careless later grant would. A source edit changes a file of
+// the sender, the evidence worker or the adapter in a copy of the sources.
 
 export interface FunctionEdit {
   kind: 'function';
@@ -35,7 +36,15 @@ export interface GrantEdit {
   role: string;
 }
 
-export type Edit = FunctionEdit | PolicyEdit | GrantEdit;
+export interface SourceEdit {
+  kind: 'source';
+  /** a file of the runtime, from the root of the repository, e.g. modules/execution/sender.ts */
+  file: string;
+  find: string;
+  replace: string;
+}
+
+export type Edit = FunctionEdit | PolicyEdit | GrantEdit | SourceEdit;
 
 export interface Probe {
   file: string;
@@ -102,6 +111,9 @@ const T = {
   paymentStatus: 'tests/postgres/payment-status.test.ts',
   reissues: 'tests/postgres/reissues.test.ts',
   integrations: 'tests/postgres/integrations.test.ts',
+  pendingFees: 'tests/postgres/pending-fees.test.ts',
+  processor: 'tests/postgres/processor.test.ts',
+  adapter: 'tests/contract/adapter.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -520,6 +532,54 @@ const CHANGE_WAITS = { file: T.integrations, test: 'a change waits for what is o
 const RESTORED_RECEIPT = { file: T.integrations, test: 'the receipt names it, the digest proves it' };
 const HAS_MOVED = { file: T.integrations, test: 'what the books have stops the dispatch and every send' };
 const SAID_TO_MOVE = { file: T.integrations, test: 'a report is enough, verified or not' };
+// The fee of a collection that is still pending (0049).
+const ABOVE_ENTITLEMENT = 'Financial specification: "Unexpected fee, reversal or chargeback above usable entitlement: record '
+                        + 'actual fact to a designated deficit/exception account with provenance"';
+const PROCESSOR_DEBIT = 'Journals, J04: "Actual processor debit; this is not VolumeRail corporate processing expense"';
+const INDEPENDENT_RELEASE = 'Journals, J03: "Independent matching/accessibility evidence"';
+const NOT_DELETED = 'Financial specification: "Reversals are not deletes."';
+const STALE_FEE = 'Approval envelope: "Changing any sensitive target invalidates approval."';
+const PENDING_MONEY = 'vr.pending_money(vr.collection)';
+const FEE_KIND = 'vr.collection_fee_kind(vr.fee_correction,numeric)';
+const RELEASE = 'vr_api.release_collection(uuid)';
+const FEE_IN_FORCE = 'vr.fee_in_force(uuid,text,integer)';
+const ASSERT_PENDING_FEE = 'vr.assert_pending_fee()';
+const PENDING_FEE = { file: T.pendingFees, test: 'is taken from its pending money, stops nothing' };
+const OWN_PENDING = { file: T.pendingFees, test: 'takes the available money first' };
+const CORRECTED_WHERE_IT_STANDS = { file: T.pendingFees, test: 'is corrected where it stands' };
+const CORRECTED_AFTER_RELEASE = { file: T.pendingFees, test: 'is corrected after the release like every other fee' };
+const STALE_AFTER_RELEASE = { file: T.pendingFees, test: 'a correction that two people saw before the release' };
+const NOT_BELOW_ITS_FEES = { file: T.pendingFees, test: 'a collection is corrected with its fee on it, but not below it' };
+const PENDING_AT_COMMIT = { file: T.pendingFees, test: 'is checked at COMMIT, whoever writes it' };
+
+// The sender, the adapter of the fake processor and the evidence worker: sources, not functions of the database.
+const SENDER = 'modules/execution/sender.ts';
+const WORKER = 'modules/execution/evidence.ts';
+const ADAPTER = 'adapters/fake-processor/v1.ts';
+const STALE_PROCESS = 'Network boundary: "Database fencing prevents a stale process from committing a new dispatch; it cannot '
+                    + 'retract bytes already in flight or force a provider to honor an internal epoch."';
+const DISPATCH_RECEIPT = 'Recovery: "Before any live provider call, the gateway must obtain an independent durable dispatch '
+                       + 'receipt"';
+const SENT_PERHAPS = 'Recovery: "After restore, all post-backup receipts are treated as potentially sent."';
+const AUTHENTICATED = 'Execution protocol, T3: "authenticate callback before it can produce financial effects"';
+const OUT_OF_ORDER = 'Execution protocol, T3: "Out-of-order observations are evidence, not last-write-wins status updates."';
+const MISSING_PAGES = 'Reconciliation: "detect missing intervals, changed pages and duplicate IDs"';
+const INTEGER_MONEY = 'Financial specification: "Money uses positive bounded integer minor units"';
+const DIES_ONCE = { file: T.processor, test: 'goes on without a second payment (the processor executes whatever arrives)' };
+const TWO_SENDERS = { file: T.processor, test: 'send it once, wherever they meet (the processor executes whatever arrives)' };
+const LOST_ANSWER = { file: T.processor, test: 'an answer that is lost, a request that is late and an error on the way' };
+const OTHER_INTEGRATION = { file: T.processor, test: 'a payment that was written for another integration does not go out' };
+const FORGED = { file: T.processor, test: 'a callback that nobody signed moves no money' };
+const PROVES_NOTHING = { file: T.processor, test: 'a payment that is only being processed, is not found or was refused on the way' };
+const RELEASE_WITH_ITS_FEE = { file: T.processor, test: 'a fee that the processor takes before it releases the money' };
+const OUT_OF_ORDER_PROBE = { file: T.processor, test: 'callbacks come twice and in another order' };
+const RESTORED_SENDER = { file: T.processor, test: 'the receipts that the sender kept say what may have left' };
+const ASKED_FOR = { file: T.processor, test: 'what no callback said is asked for' };
+const ONLY_ENDS = { file: T.adapter, test: 'COMPLETED and FAILED are the only ends of a payment' };
+const ACKNOWLEDGES = { file: T.adapter, test: 'word about this payment acknowledges it' };
+const WHOLE_EXPORT = { file: T.adapter, test: 'a statement comes whole or not at all' };
+const EXACT_AMOUNTS = { file: T.adapter, test: 'amounts are exact both ways' };
+
 const PAYMENT_MOVED = 'vr.payment_moved(vr.execution_instruction)';
 const UNKNOWN_EXPOSURE = 'RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as '
   + 'unknown"';
@@ -8209,6 +8269,529 @@ const LISTED: UnsafeVariant[] = [
       replace: 'false /* UNSAFE: the dispatch will tell */',
     }],
     probes: [HAS_MOVED],
+    expect: 'killed',
+  },
+  {
+    id: 'U615',
+    title: 'A fee is taken from pending money that another fee has taken already',
+    property: 'The fees of a pending collection take no more than its own money',
+    foundation: ABOVE_ENTITLEMENT,
+    edits: [{
+      kind: 'function', fn: PENDING_MONEY,
+      find: '(SELECT coalesce(sum(f.amount), 0) FROM vr.pending_fees((c).collection_id) AS f)',
+      replace: '0 /* UNSAFE: the whole collection each time */',
+    }],
+    probes: [OWN_PENDING],
+    expect: 'killed',
+  },
+  {
+    id: 'U616',
+    title: 'Money that was released still counts as pending',
+    property: 'A fee is taken from pending money only while it is pending',
+    foundation: ABOVE_ENTITLEMENT,
+    edits: [{
+      kind: 'function', fn: PENDING_MONEY,
+      find: `CASE (c).state WHEN 'PROVISIONAL' THEN (c).amount ELSE 0 END`,
+      replace: '(c).amount /* UNSAFE: in whatever state */',
+    }],
+    probes: [PENDING_AT_COMMIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U617',
+    title: 'A fee is taken from the pending money although the available money covers it',
+    property: 'A fee is taken from the available money when that covers it',
+    foundation: PROCESSOR_DEBIT,
+    edits: [{
+      kind: 'function', fn: FEE_KIND,
+      find: 'IF p_amount <= vr.fee_funds(k) + (CASE WHEN v_pending THEN 0 ELSE v_fee END) THEN',
+      replace: 'IF false THEN -- UNSAFE: the pending money first',
+    }],
+    probes: [OWN_PENDING],
+    expect: 'killed',
+  },
+  {
+    id: 'U618',
+    title: 'A corrected fee does not find the money that it had taken itself',
+    property: 'A corrected fee is covered by what is left and by what it gives back',
+    foundation: PROCESSOR_DEBIT,
+    edits: [{
+      kind: 'function', fn: FEE_KIND,
+      find: 'vr.pending_money(x) + CASE WHEN v_pending THEN v_fee ELSE 0 END',
+      replace: 'vr.pending_money(x) /* UNSAFE: without the old fee */',
+    }],
+    probes: [CORRECTED_WHERE_IT_STANDS],
+    expect: 'killed',
+  },
+  {
+    id: 'U619',
+    title: 'A release leaves the fees where they were taken from',
+    property: 'Nothing of a released collection is left on the pending accounts',
+    foundation: INDEPENDENT_RELEASE,
+    edits: [{
+      kind: 'function', fn: RELEASE,
+      find: `  FOR i IN 1 .. coalesce(cardinality(v_fees), 0) LOOP
+    PERFORM vr.post_journal(c.tenant_id, v_book.book_id, 'R18',`,
+      replace: `  FOR i IN 1 .. 0 LOOP -- UNSAFE: the fees were booked already
+    PERFORM vr.post_journal(c.tenant_id, v_book.book_id, 'R18',`,
+    }],
+    probes: [PENDING_FEE],
+    expect: 'killed',
+  },
+  {
+    id: 'U620',
+    title: 'A release forgets the fees that it gave back',
+    property: 'What the merchant can spend after a release is the money less its fees',
+    foundation: PROCESSOR_DEBIT,
+    edits: [{
+      kind: 'function', fn: RELEASE,
+      find: `  FOR i IN 1 .. coalesce(cardinality(v_fees), 0) LOOP
+    PERFORM vr.post_journal(c.tenant_id, v_book.book_id, 'J04',`,
+      replace: `  FOR i IN 1 .. 0 LOOP -- UNSAFE: they were taken once
+    PERFORM vr.post_journal(c.tenant_id, v_book.book_id, 'J04',`,
+    }],
+    probes: [PENDING_FEE],
+    expect: 'killed',
+  },
+  {
+    id: 'U621',
+    title: 'After the release a fee is corrected where it no longer stands',
+    property: 'A correction takes back the journal that is in force',
+    foundation: NOT_DELETED,
+    edits: [{
+      kind: 'function', fn: FEE_IN_FORCE,
+      find: 'k.corrected_fee_journal_id := vr.fee_journal(m.tenant_id, m.journal_id);',
+      replace: 'k.corrected_fee_journal_id := m.journal_id; -- UNSAFE: as it was recorded',
+    }],
+    probes: [CORRECTED_AFTER_RELEASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U622',
+    title: 'After the release a fee that was corrected before it is corrected where it no longer stands',
+    property: 'A correction takes back the journal that is in force',
+    foundation: NOT_DELETED,
+    edits: [{
+      kind: 'function', fn: FEE_IN_FORCE,
+      find: 'k.corrected_fee_journal_id := vr.fee_journal(k.tenant_id, k.corrected_fee_journal_id);',
+      replace: 'NULL; -- UNSAFE: as the last correction left it',
+    }],
+    probes: [CORRECTED_AFTER_RELEASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U623',
+    title: 'The same evidence after the release is answered with a journal that was taken back',
+    property: 'A replay answers with the journal that is in force',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: MOVEMENT_REPLAY,
+      find: 'm.journal_id := vr.fee_journal(m.tenant_id, m.journal_id);',
+      replace: 'NULL; -- UNSAFE: as it was recorded',
+    }],
+    probes: [PENDING_FEE],
+    expect: 'killed',
+  },
+  {
+    id: 'U624',
+    title: 'What a corrected fee gives back goes to the available money, wherever it came from',
+    property: 'A corrected fee gives back what it took to where it was',
+    foundation: NOT_DELETED,
+    edits: [{
+      kind: 'function', fn: APPROVE_FEE,
+      find: 'SELECT j.journal_kind INTO v_was_kind FROM vr.journal j WHERE j.journal_id = k.original_fee_journal_id;',
+      replace: `v_was_kind := CASE WHEN k.order_id IS NULL THEN 'J04' ELSE 'J08' END; -- UNSAFE: every fee is one`,
+    }],
+    probes: [CORRECTED_WHERE_IT_STANDS],
+    expect: 'killed',
+  },
+  {
+    id: 'U625',
+    title: 'A correction is approved after the collection was released',
+    property: 'Two people approve the correction of the fee that they saw',
+    foundation: STALE_FEE,
+    edits: [{
+      kind: 'function', fn: APPROVE_FEE,
+      find: 'IF coalesce(b.corrected_fee_journal_id, b.corrected_exception_journal_id) <> p.target_journal_id THEN',
+      replace: 'IF false THEN -- UNSAFE: it is the same fee',
+    }],
+    probes: [STALE_AFTER_RELEASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U626',
+    title: 'A collection is corrected below the fees that were taken from it',
+    property: 'A collection is not corrected below the fees on its pending money',
+    foundation: ABOVE_ENTITLEMENT,
+    edits: [{
+      kind: 'function', fn: COLLECTION_EVIDENCE,
+      find: 'IF vr.pending_money(x) < 0 THEN',
+      replace: 'IF false THEN -- UNSAFE: the fees are looked at later',
+    }],
+    probes: [NOT_BELOW_ITS_FEES],
+    expect: 'killed',
+  },
+  {
+    id: 'U627',
+    title: 'The commit of a collection does not look at its fees',
+    property: 'At COMMIT a collection has at least the fees that were taken from it, whoever writes it',
+    foundation: ABOVE_ENTITLEMENT,
+    edits: [{
+      kind: 'function', fn: COLLECTION_JOURNALS,
+      find: 'OR vr.pending_money(c) < 0 THEN',
+      replace: 'THEN -- UNSAFE: only its own journals',
+    }],
+    probes: [PENDING_AT_COMMIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U628',
+    title: 'The commit of a fee does not look at the pending money',
+    property: 'At COMMIT a fee on pending money is covered by its collection, whoever writes it',
+    foundation: ABOVE_ENTITLEMENT,
+    edits: [{
+      kind: 'function', fn: ASSERT_PENDING_FEE,
+      find: 'IF NOT FOUND OR vr.pending_money(c) < 0 THEN',
+      replace: 'IF false THEN -- UNSAFE: whoever writes it has looked',
+    }],
+    probes: [PENDING_AT_COMMIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U629',
+    title: 'The sender asks again with the key of a request that may have left',
+    property: 'A request that may have left goes out again only if the kernel allows another send',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `if (held.state === 'DISPATCH_COMMITTED' && last?.used) {`,
+      replace: 'if (false) { // UNSAFE: it will not have left',
+    }, {
+      kind: 'source', file: SENDER,
+      find: 'if (!last || last.used) {',
+      replace: 'if (!last) { // UNSAFE: the key is there already',
+    }],
+    probes: [DIES_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U630',
+    title: 'The sender goes on when the kernel refuses',
+    property: 'A payment is sent only on an answer of authorize_send',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `'authorize_send', [instructionId, last.key], attempts);
+    await after('authorized');`,
+      replace: `'authorize_send', [instructionId, last.key], attempts)
+      .catch(async () => ({ payload: (await k.pool.query<{ payload: Instruction }>( // UNSAFE: it was committed, so it may go
+        'SELECT payload FROM vr.execution_instruction WHERE instruction_id = $1', [instructionId])).rows[0]!.payload }));
+    await after('authorized');`,
+    }],
+    probes: [DIES_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U631',
+    title: 'The sender writes its key down after it has asked',
+    property: 'An answer that was lost with the sender is asked for again under the same key',
+    foundation: RESEND_WINDOW,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `      if (!await store.writeKey(instructionId, key, last?.key ?? null)) return await state(false);
+`,
+      replace: `      // UNSAFE: the key is written down when there is an answer
+`,
+    }, {
+      kind: 'source', file: SENDER,
+      find: `    await after('authorized');
+`,
+      replace: `    await after('authorized');
+    if (!(await store.lastKey(instructionId))) await store.writeKey(instructionId, last.key, null);
+`,
+    }],
+    probes: [DIES_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U632',
+    title: 'The sender marks its key as used once the request has left',
+    property: 'Before a request leaves, the notes say that it may have',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `    if (!await store.useKey(instructionId, last.key)) return await state(false);
+    await after('key used');
+`,
+      replace: `    // UNSAFE: the key is marked when the request has left
+`,
+    }, {
+      kind: 'source', file: SENDER,
+      find: `    await after('submitted');
+`,
+      replace: `    await after('submitted');
+    await store.useKey(instructionId, last.key);
+`,
+    }],
+    probes: [DIES_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U633',
+    title: 'The sender keeps the receipt once the request has left',
+    property: 'Before a request leaves, its receipt is kept outside the database',
+    foundation: DISPATCH_RECEIPT,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `    await store.keep({ receipt_ref: \`receipt:\${instructionId}\`, ...identity, ...(integration === null ? {} : { integration }) });
+`,
+      replace: `    // UNSAFE: the receipt is kept when the request has left
+`,
+    }, {
+      kind: 'source', file: SENDER,
+      find: `    await after('submitted');
+`,
+      replace: `    await after('submitted');
+    await store.keep({ receipt_ref: \`receipt:\${instructionId}\`, ...identity, ...(integration === null ? {} : { integration }) });
+`,
+    }],
+    probes: [DIES_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U634',
+    title: 'The sender takes silence for a yes',
+    property: 'A request whose answer did not come is in doubt',
+    foundation: SILENCE,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `      arrival = 'UNKNOWN';
+`,
+      replace: `      arrival = 'ACKNOWLEDGED'; // UNSAFE: it will have arrived
+`,
+    }],
+    probes: [LOST_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U635',
+    title: 'The sender takes a payment that was written for another integration',
+    property: 'A payment goes out only through the integration it was written for',
+    foundation: ITS_TUPLE,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `    if (held.integration !== adapter.integration) throw new Error('this payment goes out through another integration');
+`,
+      replace: `    // UNSAFE: the kernel knows where it goes
+`,
+    }],
+    probes: [OTHER_INTEGRATION],
+    expect: 'killed',
+  },
+  {
+    id: 'U636',
+    title: 'The adapter believes a callback without its signature',
+    property: 'What nobody proved changes no money',
+    foundation: AUTHENTICATED,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `verdict.ok ? 'VERIFIED' : 'UNVERIFIED'`,
+      replace: `'VERIFIED' /* UNSAFE: it names our account */`,
+    }],
+    probes: [FORGED],
+    expect: 'killed',
+  },
+  {
+    id: 'U637',
+    title: 'What nobody proved takes the name that it claims',
+    property: 'A forged callback does not take the place of the real one',
+    foundation: AUTHENTICATED,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `const name = verdict.ok ? \`event:\${text(event.eventId)}\` : \`unproved:\${sha256(body)}\`;`,
+      replace: `const name = \`event:\${text(event.eventId)}\`; // UNSAFE: whoever sent it`,
+    }],
+    probes: [FORGED],
+    expect: 'killed',
+  },
+  {
+    id: 'U638',
+    title: 'A payment that the processor does not find counts as not executed',
+    property: 'Only the processor\'s word that a payment failed says that it was not executed',
+    foundation: GENERIC_REJECTION,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: 'if (said?.payoutId !== providerExecutionId) return { found: false, observations: [] };',
+      replace: `if (said?.payoutId !== providerExecutionId) { // UNSAFE: it never arrived
+      const failed = { type: 'payout', payoutId: providerExecutionId, status: 'FAILED', account: this.o.account, currency: this.currency };
+      return { found: false, observations: this.facts(failed, \`query:\${sha256(a.body)}\`, 'STATUS_QUERY', a.body, 'VERIFIED') };
+    }`,
+    }],
+    probes: [PROVES_NOTHING],
+    expect: 'killed',
+  },
+  {
+    id: 'U639',
+    title: 'Every status but COMPLETED counts as a failure',
+    property: 'A status that the adapter does not know is no result',
+    foundation: GENERIC_REJECTION,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `else if (m.status === 'FAILED') add(`,
+      replace: 'else if (true /* UNSAFE: it was not paid */) add(',
+    }],
+    probes: [PROVES_NOTHING, ONLY_ENDS],
+    expect: 'killed',
+  },
+  {
+    id: 'U640',
+    title: 'Any answer counts as an acknowledgement',
+    property: 'Only the processor\'s word that it has this request acknowledges it',
+    foundation: ANY_REPORT,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `return said?.payoutId === i.provider_execution_id && (said.status === 'ACCEPTED' || said.status === 'DUPLICATE_IGNORED')`,
+      replace: 'return a.status > 0 || said // UNSAFE: something answered',
+    }],
+    probes: [LOST_ANSWER, ACKNOWLEDGES],
+    expect: 'killed',
+  },
+  {
+    id: 'U641',
+    title: 'A release does not say what it cost first',
+    property: 'A fee that the processor has taken is known before the money can be spent',
+    foundation: ABOVE_ENTITLEMENT,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `        if (fee !== '0') add('COLLECTION_FEE', { ...about, amount: fee, movement_ref: text(m.feeMovementId) });
+`,
+      replace: `        if (false && fee) add('COLLECTION_FEE', about); // UNSAFE: the fee has a message of its own
+`,
+    }],
+    probes: [RELEASE_WITH_ITS_FEE],
+    expect: 'killed',
+  },
+  {
+    id: 'U642',
+    title: 'The adapter reads the pages of a statement that came',
+    property: 'A statement with a missing page is refused whole',
+    foundation: MISSING_PAGES,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `if (!page || page.format !== 'v1' || page.page !== n) throw new Error(\`page \${n} of the statement did not come\`);`,
+      replace: `if (!page || page.format !== 'v1' || page.page !== n) break; // UNSAFE: better than nothing`,
+    }],
+    probes: [WHOLE_EXPORT],
+    expect: 'killed',
+  },
+  {
+    id: 'U643',
+    title: 'The adapter counts the lines of a statement itself',
+    property: 'The kernel hears how many lines the processor exported, not how many arrived',
+    foundation: MISSING_PAGES,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: 'line_count: Number(head.rowCount)',
+      replace: 'line_count: lines.length /* UNSAFE: as many as came */',
+    }],
+    probes: [WHOLE_EXPORT],
+    expect: 'killed',
+  },
+  {
+    id: 'U644',
+    title: 'The adapter leaves out a line that it cannot name',
+    property: 'A statement with a line that the adapter does not know is refused whole',
+    foundation: MISSING_PAGES,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `if (!kind) throw new Error('the statement has a line of a kind that this adapter does not know');`,
+      replace: 'if (!kind) continue; // UNSAFE: the others are fine',
+    }],
+    probes: [WHOLE_EXPORT],
+    expect: 'killed',
+  },
+  {
+    id: 'U645',
+    title: 'Amounts go through floating point',
+    property: 'An amount is the same number in the processor\'s words and in the kernel\'s',
+    foundation: INTEGER_MONEY,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: 'return (BigInt(m[1]!) * 100n + BigInt(m[2]!)).toString();',
+      replace: 'return String(Math.round(Number(major) * 100)); // UNSAFE: exact enough',
+    }],
+    probes: [EXACT_AMOUNTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U646',
+    title: 'What the kernel cannot act on yet is forgotten',
+    property: 'Evidence that came too early is acted on later',
+    foundation: OUT_OF_ORDER,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: `      if (LATER.has(err.code)) {
+        this.waiting.set(observation_id, assertion);
+`,
+      replace: `      if (LATER.has(err.code)) { // UNSAFE: the kernel has it, and will find it
+`,
+    }],
+    probes: [OUT_OF_ORDER_PROBE],
+    expect: 'killed',
+  },
+  {
+    id: 'U647',
+    title: 'A debit whose payment is not back after a restore counts as done',
+    property: 'A debit that waits for its payment after a restore is presented again',
+    foundation: SENT_PERHAPS,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: `if (result.outcome === NOT_BACK) this.waiting.set(observation_id, assertion);
+      else this.waiting.delete(observation_id);`,
+      replace: 'this.waiting.delete(observation_id); // UNSAFE: the kernel answered',
+    }],
+    probes: [RESTORED_SENDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U648',
+    title: 'The worker does not ask what a payment cost',
+    property: 'The rest of a fee cap is free once the processor has said that it took nothing',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: `(i.terminal_at IS NULL OR r.fee_state = 'HELD')`,
+      replace: 'i.terminal_at IS NULL /* UNSAFE: the payment has ended */',
+    }],
+    probes: [ASKED_FOR],
+    expect: 'killed',
+  },
+  {
+    id: 'U649',
+    title: 'One payment that gets no answer stops the asking',
+    property: 'A payment that the processor does not answer about does not hold up the others',
+    foundation: SILENCE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: `        continue;
+`,
+      replace: `        break; // UNSAFE: it does not answer today
+`,
+    }],
+    probes: [ASKED_FOR],
+    expect: 'killed',
+  },
+  {
+    id: 'U650',
+    title: 'Two senders that share an answer both send',
+    property: 'Of two senders of one payment only the one that marks the key sends',
+    foundation: STALE_PROCESS,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: 'if (!await store.useKey(instructionId, last.key)) return await state(false);',
+      replace: 'await store.useKey(instructionId, last.key); // UNSAFE: the kernel gave it to us',
+    }],
+    probes: [TWO_SENDERS],
     expect: 'killed',
   },
 ];

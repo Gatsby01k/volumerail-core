@@ -150,7 +150,8 @@ let failed = false;
 failed ||= (await step('typecheck', resolve(ROOT, 'node_modules/.bin/tsc'), ['--noEmit', '-p', '.'])) !== 0;
 const unitJunit = resolve(EVIDENCE, 'unit.junit.xml');
 failed ||= (await step('unit tests', process.execPath, ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout',
-  '--test-reporter=junit', `--test-reporter-destination=${unitJunit}`, 'tests/unit/**/*.test.ts'])) !== 0;
+  '--test-reporter=junit', `--test-reporter-destination=${unitJunit}`, 'tests/unit/**/*.test.ts',
+  'tests/contract/**/*.test.ts'])) !== 0;
 redactFile(unitJunit);
 results.unit = junitCounts(unitJunit);
 

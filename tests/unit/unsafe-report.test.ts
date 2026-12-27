@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { changedVariants, jobs, normalise, pooled } from '../../scripts/unsafe-variants.ts';
+import { changedVariants, edited, jobs, normalise, pooled } from '../../scripts/unsafe-variants.ts';
 import { cutShort } from '../postgres/shown.ts';
 
 describe('the text of a counterexample', () => {
@@ -31,6 +31,15 @@ describe('the text of a counterexample', () => {
     const paid = '{"amount":"1200","state":"PAID","at":"2026-12-26T18:04:56.123Z","ref":"10:20:30"}';
     assert.equal(cutShort(paid), paid);
     assert.equal(cutShort('0123456789', 4), '0123');
+  });
+});
+
+describe('the edit of a variant', () => {
+  test('a guard is replaced as it is written, and one that is not there exactly once stops the run', () => {
+    const e = { find: 'IF a < 0 THEN', replace: "IF false THEN -- UNSAFE: $& $1 $'" };
+    assert.equal(edited('vr.f(uuid)', 'BEGIN IF a < 0 THEN RAISE', e), "BEGIN IF false THEN -- UNSAFE: $& $1 $' RAISE");
+    assert.throws(() => edited('vr.f(uuid)', 'BEGIN RAISE', e), /vr\.f\(uuid\): .* occurs 0 times, not once; .* against the migration/);
+    assert.throws(() => edited('modules/x.ts', `${e.find}${e.find}`, e), /modules\/x\.ts: .* occurs 2 times, not once; .* against the source/);
   });
 });
 

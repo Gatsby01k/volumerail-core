@@ -1,0 +1,112 @@
+// What the sender and the evidence worker ask of an adapter of a processor, after contracts/integration.json.
+//
+// An adapter owns the processor's words: its requests, references, signatures, statuses and amounts (system
+// architecture §8). It never says what is to happen. It says whether a request arrived, and brings evidence;
+// the kernel decides what follows from it.
+//
+// P0 has no transport. An adapter sends through the one it is given, and only the fake processor of the tests
+// is behind it.
+
+/** The payload that authorize_send hands out. */
+export interface Instruction {
+  instruction_id: string;
+  provider_execution_id: string;
+  perimeter_id: string;
+  /** Left out of a payment that was written before 0048. */
+  integration?: string;
+  direction: 'PAYOUT' | 'REFUND';
+  amount: string;
+  fee_cap: string;
+  asset_id: string;
+  beneficiary_digest: string;
+  method: string;
+  authorization_epoch: number;
+  original_movement_ref: string | null;
+  reissue_of_order_id?: string;
+}
+
+/**
+ * Whether the processor took a request: ACKNOWLEDGED only by its own word. An error, a refusal or silence is
+ * UNKNOWN. None of them proves that the payment was not executed: that is evidence, and comes separately.
+ */
+export type Arrival = 'ACKNOWLEDGED' | 'UNKNOWN';
+
+export type Assertion = 'PREFUND_RECEIPT' | 'COLLECTION_CREDIT' | 'COLLECTION_RELEASE' | 'COLLECTION_FEE' | 'EXECUTED'
+  | 'NO_EXECUTION' | 'FEE' | 'BANK_CREDIT' | 'EXECUTION_REVERSAL';
+
+/** One fact in the kernel's words, as record_observation takes it. */
+export interface Observation {
+  source: 'CALLBACK' | 'STATUS_QUERY' | 'STATEMENT' | 'BANK';
+  /**
+   * The adapter's own name for the message: the same for the same message, another one for another. What nobody
+   * has proved never takes the name that it claims, or a forgery would hold the place of the real message.
+   */
+  message_id: string;
+  assertion: Assertion;
+  /** The processor's account that the fact is about. */
+  account_ref: string;
+  asset_id: string;
+  amount: string | null;
+  movement_ref: string | null;
+  provider_execution_id: string | null;
+  related_movement_ref: string | null;
+  payer_ref: string | null;
+  /** The SHA-256 of the message as it came. */
+  raw_hash: string;
+  authenticity: 'VERIFIED' | 'UNVERIFIED';
+}
+
+export interface StatementLine {
+  movement_ref: string;
+  event_type: Assertion | 'SETTLEMENT';
+  direction: 'CREDIT' | 'DEBIT';
+  amount: string;
+  occurred_at: string;
+  related_ref?: string;
+}
+
+/** One export of one period of one account, as record_statement takes it, and its lines as evidence. */
+export interface StatementExport {
+  export_ref: string;
+  account_ref: string;
+  asset_id: string;
+  schema_version: string;
+  period_from: string;
+  period_to: string;
+  opening_balance: string;
+  closing_balance: string;
+  /** What the processor says it exported, not what arrived. */
+  line_count: number;
+  page_count: number;
+  page_hashes: string[];
+  collected_at: string;
+  authenticity: 'VERIFIED' | 'UNVERIFIED';
+  lines: StatementLine[];
+  observations: Observation[];
+}
+
+export interface Answer {
+  /** Whether the processor knows the payment. That it does not proves nothing: the request may still be on its way. */
+  found: boolean;
+  observations: Observation[];
+}
+
+export interface Adapter {
+  /** adapter/interface/pack, as provisioning records it. */
+  readonly integration: string;
+  /** Sends the request once. A repetition is another send, and needs another answer of authorize_send. */
+  submit(instruction: Instruction): Promise<Arrival>;
+  /** What a callback says. Nothing, if it says nothing that the kernel has a word for. */
+  received(headers: Readonly<Record<string, string>>, body: string): Observation[];
+  /** What the processor answers about a payment. No evidence while the payment has not ended, and none if it is not found. */
+  query(providerExecutionId: string): Promise<Answer>;
+  /** The export of a period, whole or not at all. */
+  statement(from: string, to: string): Promise<StatementExport>;
+}
+
+export interface HttpRequest { method: 'GET' | 'POST'; path: string; body?: string }
+export interface HttpAnswer { status: number; body: string }
+export interface Http {
+  /** One request. Rejects if no answer came: the request may have arrived. */
+  request(r: HttpRequest): Promise<HttpAnswer>;
+}

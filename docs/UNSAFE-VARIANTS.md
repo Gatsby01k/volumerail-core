@@ -13914,7 +13914,7 @@ AssertionError [ERR_ASSERTION]: the last complete statement of the account is an
   + '<time> to <time>'
   - '<time> to <time>'
   
-      at assertProgress (file://[repo]/tests/postgres/harness.ts:1331:10)
+      at assertProgress (file://[repo]/tests/postgres/harness.ts:1332:10)
       at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
       at async week (file://[repo]/tests/postgres/complete-statements.test.ts:124:5)
       at async TestContext.<anonymous> (file://[repo]/tests/postgres/complete-statements.test.ts:145:23)

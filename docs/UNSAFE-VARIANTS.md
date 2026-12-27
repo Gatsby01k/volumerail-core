@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 704 killed, 50 held, 754 in total.**
+**Result: every variant behaved as expected — 706 killed, 50 held, 756 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -769,6 +769,8 @@ These variants show that these particular defects are detected. They do not show
 | U752 | A session keeps the isolation level that is set for its login | A command runs at the level that the kernel is written for | KILLED | **KILLED** |
 | U753 | A command without an answer counts as one that was not committed | What nobody knows is not reported as a refusal | KILLED | **KILLED** |
 | U754 | A broken pipe counts as an answer of the server | What nobody knows is not reported as a refusal | KILLED | **KILLED** |
+| U755 | The evidence worker takes a command that failed for a refusal | Only the kernel refuses evidence; what failed is asked for again | KILLED | **KILLED** |
+| U756 | A statement is compared although a command for one of its lines failed | A break is what the statement and the books say, not what went wrong on the way | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -14945,4 +14947,45 @@ Probe `tests/unit/kernel-client.test.ts` › an error of the network is no answe
 
 ```text
 AssertionError [ERR_ASSERTION]: EPIPE
+```
+
+## U755 — The evidence worker takes a command that failed for a refusal
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `modules/execution/evidence.ts: const REFUSES = /^/; // UNSAFE: whatever the database says`
+
+Probe `tests/postgres/processor.test.ts` › a session that ends while it recognises a payment says nothing against it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'PREFUND_RECEIPT ACTED',
++     'EXECUTED REFUSED'
+-     'EXECUTED WAITS',
+-     'EXECUTED ACTED'
+    ],
++   'BREAKS',
++   1
+-   'MATCHED',
+-   0
+```
+
+## U756 — A statement is compared although a command for one of its lines failed
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `modules/execution/evidence.ts: if (failed && taken.length === 0) throw new Error( // UNSAFE`
+
+Probe `tests/unit/evidence-worker.test.ts` › a statement is not compared while a command for one of its lines fails: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Missing expected rejection.
 ```

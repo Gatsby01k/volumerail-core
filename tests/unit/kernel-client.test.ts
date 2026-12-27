@@ -45,6 +45,14 @@ describe('kernel client', () => {
     assert.deepEqual([asked, back], [STATUS, [err]]);
   });
 
+  test('a command that found no session was not sent, so it was not committed', async () => {
+    for (const [err, code] of [[Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }), 'CONN'], [said('53300', 'FATAL'), '53300']] as const) {
+      const k = new Kernel({ user: 'nobody' });
+      k.pool.connect = (async () => { throw err; }) as unknown as typeof k.pool.connect;
+      await assert.rejects(k.call('payment_status', ['x']), (e: unknown) => e instanceof KernelError && e.code === code && e.cause === err);
+    }
+  });
+
   test('a client opens few sessions, unless its configuration says otherwise', () => {
     const clients = [new Kernel({ user: 'nobody' }), new Kernel({ user: 'nobody', max: 7 })];
     assert.deepEqual(clients.map((k) => k.pool.options.max), [SESSIONS, 7]);

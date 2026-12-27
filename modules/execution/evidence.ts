@@ -4,10 +4,11 @@
 // Every report is recorded before anything follows from it, so a worker that dies in between loses nothing: the
 // same message again is the same observation. What the kernel cannot act on yet waits here and is asked for
 // again: a fee that came before its payment, a rejection through an integration that is not known to be final, or, after
-// a restore, a debit of a payment that the backup did not have.
+// a restore, a debit of a payment that the backup did not have. So does evidence whose command failed or got no answer: only
+// the kernel can refuse it.
 // A worker that starts anew has an empty list, and the processor's next answer or statement brings the facts again.
 
-import { KernelError, type Command, type Kernel } from '../finance/kernel.ts';
+import { KernelError, OutcomeUnknownError, type Command, type Kernel } from '../finance/kernel.ts';
 import type { Adapter, Answer, Assertion, Observation, StatementExport } from './adapter.ts';
 
 const RECOGNISES: Record<Assertion, Command> = {
@@ -21,6 +22,8 @@ const RECOGNISES: Record<Assertion, Command> = {
   BANK_CREDIT: 'register_bank_receipt',
   EXECUTION_REVERSAL: 'report_payment_reversal',
 };
+/** The kernel's own words. Any other error says that a command failed, or that nobody knows, and nothing about the evidence. */
+const REFUSES = /^VR\d{3}$/;
 /** The state does not allow it yet, or a stop holds: asked for again later. */
 const LATER = new Set(['VR412', 'VR423']);
 /** After a restore: the debit belongs to a payment that is not in the database again yet. */
@@ -33,6 +36,8 @@ export interface Taken {
   outcome: 'ACTED' | 'WAITS' | 'REFUSED' | 'KEPT';
   result?: Record<string, unknown>;
   refused?: { code: string; message: string };
+  /** It waits because the command failed, or because nobody knows what became of it. */
+  failed?: string;
 }
 
 export interface Asked {
@@ -112,7 +117,10 @@ export class EvidenceWorker {
     return taken;
   }
 
-  /** The lines as evidence first: a movement that nobody reported is recorded from the statement, and then they are compared. */
+  /**
+   * The lines as evidence first: a movement that nobody reported is recorded from the statement, and then they are compared.
+   * It fails while a command for something that waits fails. The same statement again goes on from there.
+   */
   async statement(s: StatementExport): Promise<{ taken: Taken[]; compared: Compared }> {
     if (s.account_ref !== this.accountRef) throw new Error('a statement of another account than the one this worker serves');
     const taken = await this.take(s.observations);
@@ -123,7 +131,11 @@ export class EvidenceWorker {
       p_page_count: s.page_count, p_page_hashes: s.page_hashes, p_collected_at: s.collected_at,
       p_authenticity: s.authenticity, p_lines: JSON.stringify(s.lines),
     });
-    taken.push(...await this.retry());
+    const again = await this.retry();
+    taken.push(...again);
+    // A line whose command failed would look like a break. The same statement again asks for it once more.
+    const failed = again.find((t) => t.failed);
+    if (failed) throw new Error(`the statement is not compared yet: ${failed.failed}`);
     const c = await this.recon.call<Omit<Compared, 'statement_id'>>('compare_statement', [statement_id]);
     return { taken, compared: { statement_id, state: c.state, gaps: c.gaps, breaks: c.breaks, waiting: c.waiting } };
   }
@@ -135,7 +147,11 @@ export class EvidenceWorker {
       else this.waiting.delete(observation_id);
       return { observation_id, assertion, outcome: result.outcome === NOT_BACK ? 'WAITS' : 'ACTED', result };
     } catch (err) {
-      if (!(err instanceof KernelError)) throw err;
+      if (!(err instanceof KernelError || err instanceof OutcomeUnknownError)) throw err;
+      if (!(err instanceof KernelError && REFUSES.test(err.code))) {
+        this.waiting.set(observation_id, assertion);
+        return { observation_id, assertion, outcome: 'WAITS', failed: err.message };
+      }
       const refused = { code: err.code, message: err.message };
       if (LATER.has(err.code)) {
         this.waiting.set(observation_id, assertion);

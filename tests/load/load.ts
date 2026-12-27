@@ -208,7 +208,7 @@ export async function load(e: Environment): Promise<Outcome> {
       b.heard.push(...b.processor.callbacks());
       const d = b.heard.shift();
       for (const o of d ? b.adapter.received(d.headers, d.body) : []) {
-        for (const t of await b.worker.take([o])) assert.ok(t.outcome === 'ACTED' || t.outcome === 'WAITS', JSON.stringify(t));
+        for (const t of await b.worker.take([o])) assert.ok((t.outcome === 'ACTED' || t.outcome === 'WAITS') && !t.failed, JSON.stringify(t));
         const due = b.due.get(o.provider_execution_id ?? '');
         if ((o.assertion === 'EXECUTED' || o.assertion === 'NO_EXECUTION') && due !== undefined) {
           took('a payout has its result', performance.now() - due);

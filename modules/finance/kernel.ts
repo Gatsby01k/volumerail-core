@@ -133,7 +133,10 @@ export class Kernel {
   }
 
   private async once<T>(command: Command, text: string, values: unknown[], attempt: number): Promise<T> {
-    const client = await this.pool.connect();
+    const client = await this.pool.connect().catch((err: Error) => {
+      // Nothing was sent, so nothing was committed.
+      throw new KernelError(command, err instanceof pg.DatabaseError ? err.code ?? 'XX000' : 'CONN', `not sent: ${err.message}`, { cause: err });
+    });
     // A lost connection reaches a checked-out client twice: as the running query's error (handled
     // below) and as an 'error' event, which would crash the process if nobody listened.
     let lost: Error | undefined;

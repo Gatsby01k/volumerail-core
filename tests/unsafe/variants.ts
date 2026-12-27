@@ -143,6 +143,7 @@ const T = {
   heldBooks: 'tests/postgres/held-books.test.ts',
   durability: 'tests/postgres/durability.test.ts',
   client: 'tests/unit/kernel-client.test.ts',
+  worker: 'tests/unit/evidence-worker.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -10254,6 +10255,32 @@ const LISTED: UnsafeVariant[] = [
       replace: "const refusal = /^[0-9A-Z]{5}$/.test((err as { code?: string }).code ?? '') ? err as pg.DatabaseError : undefined; // UNSAFE",
     }],
     probes: [{ file: T.client, test: 'an error of the network is no answer' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U755',
+    title: 'The evidence worker takes a command that failed for a refusal',
+    property: 'Only the kernel refuses evidence; what failed is asked for again',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'const REFUSES = /^VR\\d{3}$/;',
+      replace: 'const REFUSES = /^/; // UNSAFE: whatever the database says',
+    }],
+    probes: [{ file: T.processor, test: 'a session that ends while it recognises a payment says nothing against it' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U756',
+    title: 'A statement is compared although a command for one of its lines failed',
+    property: 'A break is what the statement and the books say, not what went wrong on the way',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'if (failed) throw new Error(',
+      replace: 'if (failed && taken.length === 0) throw new Error( // UNSAFE\n      ',
+    }],
+    probes: [{ file: T.worker, test: 'a statement is not compared while a command for one of its lines fails' }],
     expect: 'killed',
   },
 ];

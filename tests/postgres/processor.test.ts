@@ -19,7 +19,7 @@ import { FakeProcessor, type Course, type Guarantee } from '../contract/fake-pro
 import {
   admin, adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, beneficiary, copyDatabase, dropDatabase,
   financeFor, GUARANTEES, integrate, merchantWorld, nonZero, orderFacts, orderState, orderStates, proposeReconstruction, proposeResume,
-  proposeUnfreeze, provisioner, rejectsWith, scalar, STATEMENTS_BEGIN, uid, worldIn, type Accepted, type FinancePair,
+  proposeUnfreeze, provisioner, rejectsWith, scalar, STATEMENTS_BEGIN, uid, waitsForLock, worldIn, type Accepted, type FinancePair,
   type MerchantWorld, type Proposed,
 } from './harness.ts';
 
@@ -361,6 +361,38 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     c.processor.silent.clear();
     assert.deepEqual(outcomes(await ask(c)), ['EXECUTED ACTED', 'FEE ACTED']);
     assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], unanswered: [] });
+    await agrees(c);
+  });
+
+  test('a session that ends while it recognises a payment says nothing against it: the worker asks again before it compares the '
+     + 'statement, and finds no break', async () => {
+    const c = await link();
+    c.processor.deposit(10_000n);
+    await hear(c);
+    c.processor.usual = () => ({ callbacks: 0 });
+    const p = await pay(c, '1000');
+    await dispatched(c, p);
+    // The statement is the first to tell of the payment, and the server ends the session that waits to recognise it.
+    const holder = await admin.connect();
+    let asked: ReturnType<typeof statement>;
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM vr.book WHERE book_id = $1 FOR UPDATE', [c.w.book]);
+      asked = statement(c);
+      asked.catch(() => undefined);
+      await waitsForLock(c.w.recon);
+      await admin.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1 AND wait_event_type = 'Lock'`,
+        [c.w.recon.login]);
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+    const { taken, compared } = await asked;
+    assert.deepEqual([outcomes(taken), compared.state, compared.breaks],
+      [['PREFUND_RECEIPT ACTED', 'EXECUTED WAITS', 'EXECUTED ACTED'], 'MATCHED', 0]);
+    assert.match(taken[1]!.failed!, /57P01/);
+    assert.equal(await orderState(p.order_id), 'EXECUTED');
+    await ask(c);
     await agrees(c);
   });
 

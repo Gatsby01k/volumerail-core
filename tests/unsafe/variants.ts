@@ -141,7 +141,8 @@ const T = {
   heldBooks: 'tests/postgres/held-books.test.ts',
 } as const;
 
-const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
+const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
+const MODEL_OF_PLAYERS: Probe = { file: T.model, test: 'in which players pay' };
 const RESTORE: Probe = { file: T.recovery, test: 'receipts rebuild surviving orders under their original identities' };
 const RECONSTRUCT = 'vr_api.reconstruct_dispatch(text,uuid,uuid,uuid,uuid,text,text,bigint,text)';
 // Since 0035 the dispatch that a receipt shows is recorded by one function, for a surviving order and a reconstructed one.
@@ -511,6 +512,10 @@ const LOOKS_ALIKE = { file: T.reissues, test: 'an equal payout to the same desti
 const LATE_WORD = { file: T.reissues, test: 'a debit that is heard after the proof counts like a payment on its way' };
 const NOT_HIDDEN = { file: T.reissues, test: 'a payment that names an old failed one does not hide' };
 const UNKNOWN_REFUND = { file: T.reissues, test: 'an unknown refund is not sent again' };
+const REFUNDS_COUNTED = 'Proof of refunds: "The original payment aggregate counts every active refund allocation, including unknown and '
+  + 'executed refunds"';
+const REFUND_GIVEN_BACK = 'Proof of refunds: "It releases an allocation once after pre-dispatch cancellation or verified no-future-execution '
+  + 'closure"';
 const LOST_REISSUE = { file: T.reissues, test: 'a lost reissue comes back only with the first attempt' };
 const FIRST_LOST = { file: T.reissues, test: 'a first attempt that was never sent stays lost' };
 
@@ -9738,6 +9743,47 @@ const LISTED: UnsafeVariant[] = [
     foundation: NOT_IN_TIME,
     edits: [{ kind: 'statistics', table: 'vr.statement', column: 'perimeter_id' }],
     probes: [EXPECTED],
+    expect: 'killed',
+  },
+
+  // What refunds take from the payment that they give back (0003), judged by the model that knows the payments of players.
+  {
+    id: 'U718',
+    title: 'Nobody counts what was given back of a payment',
+    property: 'The refunds of a payment are together at most that payment',
+    foundation: REFUNDS_COUNTED,
+    edits: [{
+      kind: 'function', fn: ACCEPT_REFUND,
+      find: '  UPDATE vr.collection SET refund_allocated = refund_allocated + v_amount, updated_at = now()',
+      replace: '  UPDATE vr.collection SET updated_at = now() -- UNSAFE: nobody counts what was given back',
+    }],
+    probes: [MODEL_OF_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U719',
+    title: 'A cancelled refund keeps what it had taken from its payment',
+    property: 'What a refund did not give back can still be given back',
+    foundation: REFUND_GIVEN_BACK,
+    edits: [{
+      kind: 'function', fn: 'vr.release_precommit(uuid,uuid,uuid,text)',
+      find: "  IF v_order.direction = 'REFUND' THEN",
+      replace: '  IF false THEN -- UNSAFE: what it had taken stays taken',
+    }],
+    probes: [MODEL_OF_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U720',
+    title: 'A refund that came to nothing keeps what it had taken from its payment',
+    property: 'What a refund did not give back can still be given back',
+    foundation: REFUND_GIVEN_BACK,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_NO_EXECUTION,
+      find: "  IF v_order.direction = 'REFUND' THEN",
+      replace: '  IF false THEN -- UNSAFE: what it had taken stays taken',
+    }],
+    probes: [MODEL_OF_PLAYERS],
     expect: 'killed',
   },
 ];

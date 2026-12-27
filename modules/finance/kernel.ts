@@ -4,6 +4,7 @@
 //   command holds its locks, and a client that is slow, or has stopped, holds nobody up.
 // * Identity is the PostgreSQL login (session_user); a pool serves exactly one login, so a reused
 //   connection can never carry another tenant's context.
+// * A book has one writer. More sessions than a few only wait for it in the server, and each has plans and memory of its own.
 // * Retries on serialization failure (40001) and deadlock (40P01) repeat the SAME command with
 //   the SAME identity (idempotency key, instruction id, observation id), so a retry can only
 //   replay, never duplicate.
@@ -55,6 +56,9 @@ const PARAM = /^p_[a-z0-9_]{1,60}$/;
 
 export const RETRYABLE = new Set(['40001', '40P01']);
 
+/** Sessions that a client opens at most, unless its configuration says otherwise. The commands above that wait their turn. */
+export const SESSIONS = 2;
+
 /** The database refused or failed the command; nothing was committed. */
 export class KernelError extends Error {
   override name = 'KernelError';
@@ -102,7 +106,7 @@ export class Kernel {
     // The level is the client's for the whole session, whatever is set for the login, the database or the server.
     const level = `-c default_transaction_isolation=${(options.isolation ?? 'READ COMMITTED').replace(' ', '\\ ')}`;
     this.pool = new pg.Pool({
-      max: 10, idleTimeoutMillis: 5_000, ...config, options: config.options ? `${config.options} ${level}` : level,
+      max: SESSIONS, idleTimeoutMillis: 5_000, ...config, options: config.options ? `${config.options} ${level}` : level,
     });
     // An idle client that dies (server restart, terminated backend) must not crash the process.
     this.pool.on('error', () => undefined);

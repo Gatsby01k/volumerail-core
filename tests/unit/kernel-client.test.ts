@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import pg from 'pg';
-import { Kernel, KernelError, OutcomeUnknownError } from '../../modules/finance/kernel.ts';
+import { Kernel, KernelError, OutcomeUnknownError, SESSIONS } from '../../modules/finance/kernel.ts';
 
 /** A client whose only session ends every message like this, with what it was asked and how it was given back. */
 function ending(err: Error): { k: Kernel; asked: string[]; back: unknown[] } {
@@ -43,5 +43,11 @@ describe('kernel client', () => {
     const { k, asked, back } = ending(err);
     await assert.rejects(k.call('payment_status', ['x']), (e: unknown) => e instanceof KernelError && e.code === '57P01');
     assert.deepEqual([asked, back], [STATUS, [err]]);
+  });
+
+  test('a client opens few sessions, unless its configuration says otherwise', () => {
+    const clients = [new Kernel({ user: 'nobody' }), new Kernel({ user: 'nobody', max: 7 })];
+    assert.deepEqual(clients.map((k) => k.pool.options.max), [SESSIONS, 7]);
+    assert.ok(SESSIONS >= 2 && SESSIONS <= 3, 'one that writes and one beside it');
   });
 });

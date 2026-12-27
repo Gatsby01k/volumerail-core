@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { load } from '../load/load.ts';
 
 test('merchants pay while results, fees, statements, notifications and timers come in: nothing is lost, doubled or left open', async (t) => {
-  const o = await load({ rate: 20, burst: 2, seconds: 3, burstSeconds: 1, books: 2, hours: 3, neighbours: 3, statementEvery: 1, commit: 1 });
+  const o = await load({ rate: 20, burst: 2, seconds: 3, burstSeconds: 1, books: 2, hours: 3, neighbours: 3, statementEvery: 1, commit: 1, sessions: 2 });
   t.diagnostic(`${o.payouts} payouts, ${o.commands} commands, ${o.statements} statements in ${(o.took / 1000).toFixed(1)} s`);
   assert.equal(o.payouts, 80);
   assert.equal(o.history, 75);

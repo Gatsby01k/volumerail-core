@@ -12,11 +12,13 @@
 import assert from 'node:assert/strict';
 import { cpus, totalmem } from 'node:os';
 import { test } from 'node:test';
+import { SESSIONS } from '../../modules/finance/kernel.ts';
 import { scalar } from '../postgres/harness.ts';
 import { at, load, type Environment } from './load.ts';
 
 const DECLARED: Environment = {
   rate: 20, burst: 5, seconds: 60, burstSeconds: 10, books: 5, hours: 100, neighbours: 300, statementEvery: 10, commit: 5,
+  sessions: SESSIONS,
 };
 const TARGET = 500; // ms, p95 of an acknowledgement
 const TUNE = 50; // ms, p95 of the wait for a lock: "Profile locks, keep ordering and rerun concurrency properties"
@@ -36,7 +38,8 @@ test('the declared synthetic load', { timeout: 15 * 60_000 }, async () => {
   console.log([
     `${cpus()[0]!.model}, ${cpus().length} processors, ${Math.round(totalmem() / 2 ** 30)} GB; PostgreSQL ${await scalar<string>('SHOW server_version')} `
       + `and all programs on this computer, data in memory, ${e.commit} ms for a commit`,
-    `${e.books} books with ${o.history} payouts and ${e.hours} statements behind each, ${e.neighbours} other merchants, ${o.size} MB`,
+    `${e.books} books with ${o.history} payouts and ${e.hours} statements behind each, ${e.neighbours} other merchants, ${o.size} MB; `
+      + `${e.sessions} sessions at most for each login, ${o.sessions} in all`,
     `${o.payouts} payouts in ${e.seconds} s: ${e.rate} a second, and ${e.rate * e.burst} a second for ${e.burstSeconds} s; ${o.commands} commands, `
       + `${Math.round(o.commands / (o.took / 1000))} a second; ${o.statements} statements; all done ${(o.after / 1000).toFixed(1)} s after the last payout was accepted`,
     `${'milliseconds'.padEnd(36)} number    p50    p95    p99    max`,

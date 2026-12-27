@@ -32,12 +32,16 @@ export interface Environment {
   neighbours: number;
   /** Seconds between two statements of an account. */
   statementEvery: number;
+  /** Sessions that each program opens at most for each of its logins. */
+  sessions: number;
   /** What a commit waits for a disk, in milliseconds. The data of the test server is in memory. */
   commit: number;
 }
 
 export interface Outcome {
   payouts: number;
+  /** The most sessions that all programs had open at one time. */
+  sessions: number;
   /** What each book had before, and the size of the database, in megabytes. */
   history: number; size: number;
   /** Milliseconds in rising order, by what was measured: each command under its name, and a few that are not one command. */
@@ -142,7 +146,7 @@ export async function load(e: Environment): Promise<Outcome> {
   const db = adminFor(database);
   await db.query(`ALTER DATABASE ${database} SET commit_delay = ${e.commit * 1000}`);
   await db.query(`ALTER DATABASE ${database} SET commit_siblings = 0`);
-  const worlds = (n: number): Promise<MerchantWorld[]> => Promise.all(Array.from({ length: n }, () => merchantWorld({ database, poolMax: AT_A_TIME })));
+  const worlds = (n: number): Promise<MerchantWorld[]> => Promise.all(Array.from({ length: n }, () => merchantWorld({ database, poolMax: e.sessions })));
 
   // The merchants around, and the hours before.
   const begun = await moment(db);
@@ -241,6 +245,7 @@ export async function load(e: Environment): Promise<Outcome> {
   /** Looked at every few milliseconds: how long commands wait for a lock, and now and then the oldest work and the doubt. */
   const waits = new Map<string, number>();
   let doubt = 0;
+  let sessions = 0;
   const watch = async (): Promise<void> => {
     for (let n = 0; measuring; n++) {
       const { rows } = await db.query<{ wait: string; ms: number }>(
@@ -248,12 +253,14 @@ export async function load(e: Environment): Promise<Outcome> {
            FROM pg_locks WHERE NOT granted AND waitstart IS NOT NULL`);
       for (const r of rows) waits.set(r.wait, r.ms);
       if (n % 100 === 0) {
-        const { rows: [r] } = await db.query<{ oldest: number; doubt: string }>(`
+        const { rows: [r] } = await db.query<{ oldest: number; doubt: string; sessions: number }>(`
           SELECT greatest((extract(epoch FROM clock_timestamp() - (SELECT min(d.next_attempt_at) FROM vr.notification_delivery d
                                                                     WHERE d.state = 'PENDING')) * 1000)::float8, 0) AS oldest,
-                 (SELECT coalesce(sum(i.amount), 0) FROM vr.execution_instruction i WHERE i.state = 'UNKNOWN')::text AS doubt`);
+                 (SELECT coalesce(sum(i.amount), 0) FROM vr.execution_instruction i WHERE i.state = 'UNKNOWN')::text AS doubt,
+                 (SELECT count(*)::int FROM pg_stat_activity WHERE datname = current_database()) AS sessions`);
         took('the oldest notification that is due', r!.oldest ?? 0);
         doubt = Math.max(doubt, Number(r!.doubt));
+        sessions = Math.max(sessions, r!.sessions);
       }
       await sleep(2);
     }
@@ -303,7 +310,7 @@ export async function load(e: Environment): Promise<Outcome> {
   for (const t of times.values()) t.sort((a, b) => a - b);
   const commands = [...times].filter(([k]) => !k.includes(' ')).reduce((n, [, t]) => n + t.length, 0);
   return {
-    payouts: plan.length, history, size, times, commands, waits: waits.size, doubt, took: finished - from, after: finished - last,
+    payouts: plan.length, sessions, history, size, times, commands, waits: waits.size, doubt, took: finished - from, after: finished - last,
     locks: [...waits.values(), ...new Array<number>(Math.max(0, commands - waits.size)).fill(0)].sort((a, b) => a - b),
     statements: books.reduce((n, b) => n + b.statements, 0),
   };

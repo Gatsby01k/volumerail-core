@@ -288,8 +288,11 @@ describe('what a command reads', () => {
       assert.deepEqual(COMMANDS.filter((c) => !measured.has(c)), [], 'commands that nobody measures');
       const grows = m === big ? [...GROWS, ...GROWS_WITH_ITS_OWN] : GROWS;
       const most = [...m.reads.most].filter(([what]) => !grows.some((c) => what.startsWith(`${c} `))).sort((a, b) => b[1] - a[1]);
-      t.diagnostic(`${m === big ? 'big' : 'small'} merchant: ${most.slice(0, 4).map(([what, n]) => `${what} ${n}`).join(', ')}`);
-      assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [],
+      const over = most.filter(([, n]) => n > LIMIT);
+      t.diagnostic(`${m === big ? 'big' : 'small'} merchant: ${
+        most.slice(0, Math.max(4, over.length)).map(([what, n]) => `${what} ${n}`).join(', ')}`);
+      // Which commands these are follows from the plans that PostgreSQL happens to choose. The tables are the same in every run.
+      assert.deepEqual([...new Set(over.map(([what]) => what.split(' ')[1]))].sort(), [],
         `the ${m === big ? 'big' : 'small'} merchant's commands read more than ${LIMIT} rows of these tables`);
     }
   });

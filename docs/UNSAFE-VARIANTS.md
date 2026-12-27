@@ -13155,8 +13155,7 @@ AssertionError [ERR_ASSERTION]: the big merchant's commands read more than 1000 
 + actual - expected
 
 + [
-+   'accept_payout payment_order',
-+   'payout_headroom payment_order'
++   'payment_order'
 + ]
 - []
 ```
@@ -13176,9 +13175,7 @@ AssertionError [ERR_ASSERTION]: the big merchant's commands read more than 1000 
 + actual - expected
 
 + [
-+   'approve_debit_correction journal',
-+   'recognize_execution journal',
-+   'recognize_fee journal'
++   'journal'
 + ]
 - []
 ```
@@ -13198,11 +13195,7 @@ AssertionError [ERR_ASSERTION]: the big merchant's commands read more than 1000 
 + actual - expected
 
 + [
-+   'approve_resume reservation',
-+   'approve_unfreeze reservation',
-+   'pause_tenant reservation',
-+   'propose_resume reservation',
-+   'propose_unfreeze reservation'
++   'reservation'
 + ]
 - []
 ```
@@ -13222,7 +13215,7 @@ AssertionError [ERR_ASSERTION]: the big merchant's commands read more than 1000 
 + actual - expected
 
 + [
-+   'claim_notifications notification_delivery'
++   'notification_delivery'
 + ]
 - []
 ```

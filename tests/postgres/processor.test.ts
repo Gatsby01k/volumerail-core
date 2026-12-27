@@ -10,8 +10,8 @@ import { randomBytes } from 'node:crypto';
 import { describe, test } from 'node:test';
 import type pg from 'pg';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
-import type { Observation } from '../../modules/execution/adapter.ts';
-import { EvidenceWorker, type Taken } from '../../modules/execution/evidence.ts';
+import type { Observation, StatementLine } from '../../modules/execution/adapter.ts';
+import { EvidenceWorker, type Compared, type Taken } from '../../modules/execution/evidence.ts';
 import { send, type DispatchStore, type Receipt, type Sent, type Step } from '../../modules/execution/sender.ts';
 import { KernelError } from '../../modules/finance/kernel.ts';
 import { answers, certify, fakeSandbox } from '../contract/certification.ts';
@@ -19,7 +19,8 @@ import { FakeProcessor, type Course, type Guarantee } from '../contract/fake-pro
 import {
   admin, adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, beneficiary, copyDatabase, dropDatabase,
   financeFor, GUARANTEES, integrate, merchantWorld, nonZero, orderFacts, orderState, orderStates, proposeReconstruction, proposeResume,
-  proposeUnfreeze, provisioner, rejectsWith, scalar, STATEMENTS_BEGIN, uid, worldIn, type Accepted, type MerchantWorld, type Proposed,
+  proposeUnfreeze, provisioner, rejectsWith, scalar, STATEMENTS_BEGIN, uid, worldIn, type Accepted, type FinancePair,
+  type MerchantWorld, type Proposed,
 } from './harness.ts';
 
 const ALL = GUARANTEES as Guarantee[];
@@ -88,7 +89,10 @@ const hear = (c: Link): Promise<Taken[]> => c.worker.take(said(c));
 /** The worker asks about every payment that has not ended or whose fee is not known. */
 const ask = async (c: Link): Promise<Taken[]> => (await c.worker.ask(c.adapter)).taken;
 const now = (): string => new Date().toISOString();
-const statement = async (c: Link) => c.worker.statement(await c.adapter.statement(STATEMENTS_BEGIN, now()));
+const statement = async (c: Link) => {
+  const { lines, ...head } = await c.adapter.statement(STATEMENTS_BEGIN, now());
+  return { lines, ...await c.worker.statement({ ...head, lines }) };
+};
 const outcomes = (t: Taken[]): string[] => t.map((x) => `${x.assertion} ${x.outcome}`);
 const dispatched = async (c: Link, p: Accepted, after?: (s: Step | 'last key read') => void | Promise<void>): Promise<Sent> => {
   const notes: DispatchStore = {
@@ -113,6 +117,16 @@ const died = (err: Error): boolean => {
 const pay = async (c: Link, amount: string, o: { cap?: string; again?: Accepted; ben?: string } = {}): Promise<Accepted> =>
   c.w.api.call<Accepted>('accept_payout', [`idem-${uid()}`, `ref-${uid()}`, c.w.book, amount, o.cap ?? '0',
     o.ben ?? await beneficiary(c.w), 900, o.again?.order_id ?? null]);
+/** Two people post every return that the processor's statement has shown. Answers how many. */
+const postReturns = async (c: Link, f: FinancePair): Promise<number> => {
+  const { rows } = await c.db.query<{ id: string }>(
+    `SELECT reversal_id::text AS id FROM vr.payment_reversal WHERE book_id = $1 AND state = 'VALIDATING' ORDER BY reported_at`, [c.w.book]);
+  for (const { id } of rows) {
+    const back = await f.makerA.call<Proposed>('propose_payment_reversal', [id, 'the network gave it back', 600]);
+    await f.checkerB.call('approve_payment_reversal', [back.proposal_id, back.payload_digest]);
+  }
+  return rows.length;
+};
 const mayPayAgain = async (c: Link, p: Accepted): Promise<boolean> =>
   (await c.w.api.call<{ may_pay_again: boolean }>('payment_status', [p.order_id])).may_pay_again;
 /** What the kernel would not do, or null if it did it. */
@@ -350,7 +364,7 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     await agrees(c);
   });
 
-  test('a payment that comes back is posted by two people once the statement shows it, and the debt is paid again', async () => {
+  test('a payment that comes back stops nothing: two people post it once the statement shows it, and the debt is paid again', async () => {
     const c = await link();
     const f = await financeFor(c.w.tenant);
     c.processor.deposit(10_000n);
@@ -361,18 +375,15 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     c.processor.giveBack(p.provider_execution_id);
     const [told] = await hear(c);
     assert.deepEqual([told!.assertion, told!.result!.state, await mayPayAgain(c, p)], ['EXECUTION_REVERSAL', 'REPORTED', false]);
-    // D47, open: the kernel knows this line, and still stops the book over it until the return is posted.
     const { compared } = await statement(c);
-    assert.deepEqual([compared.state, compared.breaks], ['BREAKS', 1]);
-    await rejectsWith(pay(c, '1'), 'VR423', /frozen/);
-    const back = await f.makerA.call<Proposed>('propose_payment_reversal', [told!.result!.reversal_id, 'the network gave it back', 600]);
-    await f.checkerB.call('approve_payment_reversal', [back.proposal_id, back.payload_digest]);
-    assert.equal((await statement(c)).compared.state, 'MATCHED');
-    await approveUnfreeze(f.checkerB, await proposeUnfreeze(c.w));
+    assert.deepEqual([compared.state, compared.breaks, compared.waiting], ['BREAKS', 1, 1]);
+    assert.equal((await dispatched(c, await pay(c, '500'))).state, 'ACKNOWLEDGED');
+    await hear(c);
+    assert.deepEqual([await postReturns(c, f), (await statement(c)).compared.state], [1, 'MATCHED']);
     assert.equal(await mayPayAgain(c, p), true);
     await dispatched(c, await pay(c, '1000', { again: p }));
     await hear(c);
-    assert.equal(c.processor.balance, 9_000n);
+    assert.equal(c.processor.balance, 8_500n);
     assert.equal((await statement(c)).compared.state, 'MATCHED');
     await agrees(c);
   });
@@ -495,16 +506,21 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     const seen = new Set<string>();
     await Promise.all(Array.from({ length: RUNS }, (_, i) => t.test(`seed ${BASE_SEED + i}`, async () => {
       const steps: string[] = [];
+      const c = await link();
+      const f = await financeFor(c.w.tenant);
       try {
-        await sequence(BASE_SEED + i, STEPS, steps, seen);
+        await sequence(c, f, BASE_SEED + i, STEPS, steps, seen);
       } catch (err) {
         (err as Error).message += `\nseed ${BASE_SEED + i}, steps: ${steps.join(', ')}`;
         throw err;
+      } finally {
+        // Each has eight logins of its own. Hundreds of sequences would hold more open files than a computer has.
+        await Promise.all([c.w.api, c.w.gateway, c.w.evidence, c.w.recon, c.w.ops, f.makerA, f.makerA2, f.checkerB].map((k) => k.close()));
       }
     })));
     if (RUNS >= 12 && STEPS >= 40) {
-      assert.deepEqual([...seen].sort(), ['asked', 'died', 'heard', 'money in', 'paid again', 'paid out', 'resent', 'statement', 'time passed',
-        'two senders']);
+      assert.deepEqual([...seen].sort(), ['asked', 'came back', 'died', 'heard', 'money in', 'paid again', 'paid out', 'posted', 'resent',
+        'statement', 'time passed', 'two senders']);
     }
   });
 });
@@ -570,11 +586,10 @@ function mulberry32(seed: number): () => number {
 }
 
 /** One run. The processor keeps its word, and everything between it and the kernel goes wrong at random. */
-async function sequence(seed: number, length: number, steps: string[], seen: Set<string>): Promise<void> {
+async function sequence(c: Link, f: FinancePair, seed: number, length: number, steps: string[], seen: Set<string>): Promise<void> {
   const rnd = mulberry32(seed);
   const int = (lo: number, hi: number): number => lo + Math.floor(rnd() * (hi - lo + 1));
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
-  const c = await link();
   const ben = await beneficiary(c.w);
   const course = (): Course => ({
     request: pick(['arrives', 'arrives', 'arrives', 'late', 'lost']), answer: pick(['arrives', 'arrives', 'lost']),
@@ -614,12 +629,19 @@ async function sequence(seed: number, length: number, steps: string[], seen: Set
       if (died(err as Error)) seen.add('died');
     }
   };
+  /** What the books lack is what the statement shows as returned and nobody has posted yet. */
+  const agreesButForReturns = async ({ lines, compared }: { lines: StatementLine[]; compared: Compared }): Promise<void> => {
+    const posted = await scalar<number>(`SELECT count(*)::int FROM vr.payment_reversal WHERE book_id = $1 AND state = 'POSTED'`, [c.w.book]);
+    const open = lines.filter((l) => l.event_type === 'EXECUTION_REVERSAL').length - posted;
+    assert.deepEqual([compared.state, compared.gaps, compared.breaks, compared.waiting], [open ? 'BREAKS' : 'MATCHED', [], open, open],
+      JSON.stringify(compared));
+  };
   const check = async (what: string): Promise<void> => {
     if (c.processor.balance < lowest) lowest = c.processor.balance;
     assert.ok(lowest >= 0n, `${what}: the account was overdrawn`);
     for (const d of debts) {
-      const paid = d.reduce((n, p) => n + c.processor.debits(p.provider_execution_id).length, 0);
-      assert.ok(paid <= 1, `${what}: a debt was paid ${paid} times`);
+      const paid = d.filter((p) => c.processor.paid(p.provider_execution_id) > 0n).length;
+      assert.ok(paid <= 1 && d.every((p) => c.processor.debits(p.provider_execution_id).length <= 1), `${what}: a debt was paid ${paid} times`);
     }
     const stopped = await scalar<string | null>(
       `SELECT string_agg(i.kind || ' of ' || coalesce(o.assertion || ' ' || o.source || ' ' || coalesce(o.amount::text, ''), '?'), '; ')
@@ -628,7 +650,8 @@ async function sequence(seed: number, length: number, steps: string[], seen: Set
   };
 
   for (let i = 0; i < length; i++) {
-    const what = pick(['money in', 'paid out', 'paid out', 'paid out', 'resend', 'resend', 'paid again', 'heard', 'heard', 'asked', 'time passed', 'statement']);
+    const what = pick(['money in', 'paid out', 'paid out', 'paid out', 'resend', 'resend', 'paid again', 'heard', 'heard', 'asked', 'time passed',
+                       'statement', 'came back', 'posted']);
     steps.push(what);
     if (what === 'money in') {
       if (rnd() < 0.5) c.processor.deposit(BigInt(int(1, 5000)), int(0, 2));
@@ -651,7 +674,7 @@ async function sequence(seed: number, length: number, steps: string[], seen: Set
     } else if (what === 'paid again') {
       for (const d of debts) {
         const last = d.at(-1)!;
-        if (await orderState(last.order_id) !== 'NOT_EXECUTED') continue;
+        if (await orderState(last.order_id) !== 'NOT_EXECUTED' && !await mayPayAgain(c, last)) continue;
         const amount = await scalar<string>('SELECT amount::text FROM vr.payment_order WHERE order_id = $1', [last.order_id]);
         const p = await unless(pay(c, amount, { cap: '50', ben, again: last }));
         if (!p) continue;
@@ -669,9 +692,18 @@ async function sequence(seed: number, length: number, steps: string[], seen: Set
     } else if (what === 'time passed') {
       c.processor.later();
       seen.add(what);
+    } else if (what === 'came back') {
+      const paid = debts.flat().filter((p) => c.processor.paid(p.provider_execution_id) > 0n);
+      if (paid.length) {
+        const p = pick(paid);
+        const all = c.processor.paid(p.provider_execution_id);
+        c.processor.giveBack(p.provider_execution_id, int(0, 2), rnd() < 0.7 ? all : BigInt(int(1, Number(all))));
+        seen.add(what);
+      }
+    } else if (what === 'posted') {
+      if (await postReturns(c, f)) seen.add(what);
     } else {
-      const s = await statement(c);
-      assert.deepEqual([s.compared.state, s.compared.gaps], ['MATCHED', []], JSON.stringify(s));
+      await agreesButForReturns(await statement(c));
       seen.add(what);
     }
     await check(what);
@@ -688,6 +720,8 @@ async function sequence(seed: number, length: number, steps: string[], seen: Set
   }
   await deliver(undelivered.length + 1000);
   await ask(c);
+  await agreesButForReturns(await statement(c));
+  await postReturns(c, f);
   const s = await statement(c);
   assert.deepEqual([s.compared.state, s.compared.gaps, c.worker.waiting.size], ['MATCHED', [], 0], JSON.stringify([...c.worker.waiting]));
   for (const d of debts) {

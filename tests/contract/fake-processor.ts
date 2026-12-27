@@ -116,6 +116,10 @@ export class FakeProcessor implements Http {
     return this.movements.filter((m) => m.type === 'PAYOUT' && m.payoutId === payoutId);
   }
 
+  returns(payoutId: string): Movement[] {
+    return this.movements.filter((m) => m.type === 'PAYOUT_RETURN' && m.payoutId === payoutId);
+  }
+
   private move(type: MovementType, amount: bigint, about: Partial<Movement> = {}): Movement {
     // One that does not keep its references apart numbers them anew after every third.
     const ref = this.breaks.has('REFERENCE_IS_UNIQUE') ? `m-${String(this.numbered++ % 3).padStart(12, '0')}` : id('m');
@@ -146,10 +150,10 @@ export class FakeProcessor implements Http {
     return m;
   }
 
-  /** The beneficiary's side gives an executed payment back. */
-  giveBack(payoutId: string, callbacks = 1): Movement {
+  /** The beneficiary's side gives an executed payment back, or a part of it. */
+  giveBack(payoutId: string, callbacks = 1, amount?: bigint): Movement {
     const debit = this.debits(payoutId)[0]!;
-    const m = this.move('PAYOUT_RETURN', -debit.amount, { payoutId, relatedId: debit.id });
+    const m = this.move('PAYOUT_RETURN', amount ?? -debit.amount, { payoutId, relatedId: debit.id });
     this.tell({ type: 'payout.returned', payoutId, movementId: m.id, relatedId: debit.id, amount: major(m.amount) }, callbacks);
     return m;
   }

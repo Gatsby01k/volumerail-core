@@ -112,6 +112,7 @@ const T = {
   reissues: 'tests/postgres/reissues.test.ts',
   integrations: 'tests/postgres/integrations.test.ts',
   pendingFees: 'tests/postgres/pending-fees.test.ts',
+  waitingReturns: 'tests/postgres/waiting-returns.test.ts',
   processor: 'tests/postgres/processor.test.ts',
   adapter: 'tests/contract/adapter.test.ts',
 } as const;
@@ -360,6 +361,7 @@ const PAYOUT_THEFT = { file: T.review, test: 'session theft + new beneficiary' }
 const EXACT_DIGEST = { file: T.review, test: 'the checker approves the exact instruction digest' };
 const STAYS_NEW = { file: T.review, test: 'a beneficiary stays new until a checker approves a payout to it' };
 const COMPARE_STATEMENT = 'vr_api.compare_statement(uuid)';
+const COMPARE_WITH_BOOKS = 'vr.compare_with_books(vr.statement)';
 const RECORD_STATEMENT = 'vr_api.record_statement(uuid,text,text,text,text,timestamp with time zone,timestamp with time zone,'
                        + 'text,text,integer,integer,text[],timestamp with time zone,text,jsonb)';
 const STATEMENT_GAPS_FN = 'vr.statement_gaps(vr.statement)';
@@ -551,6 +553,16 @@ const CORRECTED_AFTER_RELEASE = { file: T.pendingFees, test: 'is corrected after
 const STALE_AFTER_RELEASE = { file: T.pendingFees, test: 'a correction that two people saw before the release' };
 const NOT_BELOW_ITS_FEES = { file: T.pendingFees, test: 'a collection is corrected with its fee on it, but not below it' };
 const PENDING_AT_COMMIT = { file: T.pendingFees, test: 'is checked at COMMIT, whoever writes it' };
+
+// The return of a payment that two people still have to post (0050).
+const CONFLICTING_EVIDENCE = 'Financial specification: "Missing or conflicting material evidence freezes new outgoing '
+                           + 'instructions in that funding perimeter while reconciliation continues"';
+const TWO_DECIDE = 'State machines: "REPORTED → VALIDATING → POSTED or REJECTED_EVIDENCE"';
+const RETURN_WAITS = 'vr.return_waits(uuid,vr.statement_line)';
+const REJECT_RETURN = 'vr_api.reject_reversal_evidence(uuid,text)';
+const WAITING_RETURN = { file: T.waitingReturns, test: 'stops nothing and is shown until they have posted it' };
+const EXACT_LINE = { file: T.waitingReturns, test: 'only the line that the case explains exactly waits' };
+const REJECTED_RETURN = { file: T.waitingReturns, test: 'stops the book when finance rejects its evidence, once' };
 
 // The sender, the adapter of the fake processor and the evidence worker: sources, not functions of the database.
 const SENDER = 'modules/execution/sender.ts';
@@ -5080,7 +5092,7 @@ const LISTED: UnsafeVariant[] = [
     property: 'A statement matches only if it is the whole of its period',
     foundation: NOT_ALL_MATCHED,
     edits: [{
-      kind: 'function', fn: COMPARE_STATEMENT,
+      kind: 'function', fn: COMPARE_WITH_BOOKS,
       find: '  v_gaps := vr.statement_gaps(s);',
       replace: '  v_gaps := \'{}\'; -- UNSAFE: the statement is taken as whole',
     }],
@@ -5351,7 +5363,7 @@ const LISTED: UnsafeVariant[] = [
     property: 'What a comparison finds anew freezes the perimeter until two people lift it',
     foundation: MISSING_EVIDENCE,
     edits: [{
-      kind: 'function', fn: COMPARE_STATEMENT,
+      kind: 'function', fn: COMPARE_WITH_BOOKS,
       find: '    PERFORM vr.freeze_book(',
       replace: '    -- UNSAFE: the perimeter stays open\n    PERFORM concat(',
     }],
@@ -5363,7 +5375,7 @@ const LISTED: UnsafeVariant[] = [
     title: 'What two people have seen freezes the perimeter again',
     property: 'A freeze that two people lifted knowing a break comes back only with another finding',
     edits: [{
-      kind: 'function', fn: COMPARE_STATEMENT,
+      kind: 'function', fn: COMPARE_WITH_BOOKS,
       find: '  v_froze := v_new > 0 OR',
       replace: '  v_froze := jsonb_array_length(v_breaks) > 0 /* UNSAFE: known or not */ OR',
     }],
@@ -5388,8 +5400,8 @@ const LISTED: UnsafeVariant[] = [
     property: 'A comparison and a recognition of one perimeter come one after the other',
     edits: [{
       kind: 'function', fn: COMPARE_STATEMENT,
-      find: '  v_book := vr.lock_book_for_perimeter(c.tenant_id, s.perimeter_id, s.asset_id);',
-      replace: '  SELECT * INTO STRICT v_book FROM vr.book WHERE book_id = s.book_id; -- UNSAFE: the book is not locked',
+      find: '  PERFORM vr.lock_book_for_perimeter(c.tenant_id, s.perimeter_id, s.asset_id);',
+      replace: '  -- UNSAFE: the book is not locked',
     }],
     probes: [STATEMENT_VERSIONS],
     expect: 'killed',
@@ -6713,8 +6725,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: LATE_DEBIT,
     edits: [{
       kind: 'function', fn: PAYMENT_ACCOUNT,
-      find: 'WHERE x.perimeter_id = p_account AND (b.movement_ref',
-      replace: 'WHERE false /* UNSAFE */ AND (b.movement_ref',
+      find: 'WHERE x.perimeter_id = p_account AND b.kind',
+      replace: 'WHERE false /* UNSAFE */ AND b.kind',
     }],
     probes: [SHOWN_OTHERWISE],
     expect: 'killed',
@@ -8792,6 +8804,123 @@ const LISTED: UnsafeVariant[] = [
       replace: 'await store.useKey(instructionId, last.key); // UNSAFE: the kernel gave it to us',
     }],
     probes: [TWO_SENDERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U651',
+    title: 'A return waits whatever amount the statement shows',
+    property: 'Only the line that the case explains exactly waits',
+    foundation: CONFLICTING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: RETURN_WAITS,
+      find: '((l).event_type, (l).direction, (l).amount) = (\'EXECUTION_REVERSAL\', \'CREDIT\', c.amount)',
+      replace: 'true /* UNSAFE: its reference is enough */',
+    }],
+    probes: [EXACT_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U652',
+    title: 'A return of one debit waits for the return of another',
+    property: 'Only the line that the case explains exactly waits',
+    foundation: CONFLICTING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: RETURN_WAITS,
+      find: 'coalesce((l).related_ref = o.related_movement_ref, true)',
+      replace: 'true /* UNSAFE: some debit came back */',
+    }],
+    probes: [EXACT_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U653',
+    title: 'A return whose evidence was rejected still explains its line',
+    property: 'A line that nothing explains any more stops the book',
+    foundation: CONFLICTING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: RETURN_WAITS,
+      find: 'c.state = \'VALIDATING\'',
+      replace: 'c.state <> \'POSTED\' /* UNSAFE: somebody had an explanation */',
+    }],
+    probes: [REJECTED_RETURN],
+    expect: 'killed',
+  },
+  {
+    id: 'U654',
+    title: 'A rejection leaves the comparison as it was',
+    property: 'A line that nothing explains any more stops the book',
+    foundation: CONFLICTING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: REJECT_RETURN,
+      find: '    v_froze := (vr.compare_with_books(s) ->> \'froze\')::boolean OR v_froze;',
+      replace: '    NULL; -- UNSAFE: the next comparison will find it',
+    }],
+    probes: [REJECTED_RETURN],
+    expect: 'killed',
+  },
+  {
+    id: 'U655',
+    title: 'A line that waits is not shown',
+    property: 'A statement matches only when the books have every line of it',
+    foundation: NOT_ALL_MATCHED,
+    edits: [{
+      kind: 'function', fn: STATEMENT_BREAKS_FN,
+      find: 'WHERE l.statement_id = s.statement_id AND (l.event_type <> \'SETTLEMENT\' OR r.movement_ref IS NOT NULL)',
+      replace: 'WHERE l.statement_id = s.statement_id AND (l.event_type <> \'SETTLEMENT\' OR r.movement_ref IS NOT NULL)\n     AND NOT (r.movement_ref IS NULL AND vr.return_waits(s.perimeter_id, l)) -- UNSAFE: two people know of it\n',
+    }],
+    probes: [WAITING_RETURN],
+    expect: 'killed',
+  },
+  {
+    id: 'U656',
+    title: 'Every payment that comes back stops the book',
+    property: 'A return that two people decide on stops nothing by itself',
+    foundation: TWO_DECIDE,
+    edits: [{
+      kind: 'function', fn: COMPARE_WITH_BOOKS,
+      find: ' AND y.item ->> \'kind\' <> \'WAITING\'',
+      replace: ' /* UNSAFE: a break is a break */',
+    }],
+    probes: [WAITING_RETURN],
+    expect: 'killed',
+  },
+  {
+    id: 'U657',
+    title: 'A payment is matched while its return waits',
+    property: 'The answer about a payment says that its return is not decided',
+    foundation: TWO_DECIDE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_VIEW,
+      find: ' AND NOT v_waits',
+      replace: ' /* UNSAFE: the debit is there */',
+    }],
+    probes: [WAITING_RETURN],
+    expect: 'killed',
+  },
+  {
+    id: 'U658',
+    title: 'A return that waits is a conflict of its payment',
+    property: 'The answer about a payment says that its return is not decided',
+    foundation: TWO_DECIDE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: ' AND NOT vr.return_waits(p_account, l)',
+      replace: ' /* UNSAFE: the books do not have it */',
+    }],
+    probes: [WAITING_RETURN],
+    expect: 'killed',
+  },
+  {
+    id: 'U659',
+    title: 'A payment that came back gets the incident of another line',
+    property: 'An answer about a payment names only its own incidents',
+    foundation: LATE_DEBIT,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ACCOUNT,
+      find: ' AND b.kind <> \'WAITING\'',
+      replace: ' /* UNSAFE: it is in the same comparison */',
+    }],
+    probes: [EXACT_LINE],
     expect: 'killed',
   },
 ];

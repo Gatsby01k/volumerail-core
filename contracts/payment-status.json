@@ -18,7 +18,7 @@
   },
   "reconciliation_status": {
     "NOT_APPLICABLE": "nothing was sent and nothing was heard, so there is nothing to compare",
-    "PENDING": "there is no result yet, or no complete statement of the processor reaches it, or evidence about it was not decided, or a statement shows a debit without a name that may be its own",
+    "PENDING": "there is no result yet, or no complete statement of the processor reaches it, or evidence about it was not decided, or a return of it waits for two people, or a statement shows a debit without a name that may be its own",
     "MATCHED": "complete statements of the processor show the payment exactly as the books have it",
     "CONFLICT": "money of the payment is disputed, on its own account or on another one of the merchant, or a statement, verified evidence, a result of the provider or a dispatch receipt contradicts the books: exception_refs"
   },

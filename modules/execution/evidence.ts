@@ -45,6 +45,8 @@ export interface Compared {
   state: 'MATCHED' | 'BREAKS' | 'INCOMPLETE';
   gaps: string[];
   breaks: number;
+  /** Of the breaks: lines that show the return of a payment and wait for two people to post it. */
+  waiting: number;
 }
 
 export class EvidenceWorker {
@@ -123,7 +125,7 @@ export class EvidenceWorker {
     });
     taken.push(...await this.retry());
     const c = await this.recon.call<Omit<Compared, 'statement_id'>>('compare_statement', [statement_id]);
-    return { taken, compared: { statement_id, state: c.state, gaps: c.gaps, breaks: c.breaks } };
+    return { taken, compared: { statement_id, state: c.state, gaps: c.gaps, breaks: c.breaks, waiting: c.waiting } };
   }
 
   private async act(observation_id: string, assertion: Assertion): Promise<Taken> {

@@ -44,20 +44,28 @@ describe('the edit of a variant', () => {
 });
 
 describe('variants at the same time', () => {
-  test('no more run at once than allowed, and the results keep the order of the list', async () => {
+  test('no more run at once than allowed, of the large ones only one, and the results keep the order of the list', async () => {
     const items = Array.from({ length: 23 }, (_, i) => i);
-    for (const limit of [1, 4, 50]) {
-      let running = 0;
-      let most = 0;
-      const results = await pooled(items, limit, async (n, index) => {
-        assert.equal(index, n);
-        most = Math.max(most, ++running);
-        await new Promise((r) => setTimeout(r, (n * 7) % 5));
-        running--;
-        return n * 2;
-      });
-      assert.deepEqual(results, items.map((n) => n * 2));
-      assert.equal(most, Math.min(limit, items.length));
+    for (const large of [() => false, (n: number) => n > 18]) {
+      const together = items.length - Math.max(0, items.filter(large).length - 1);
+      for (const limit of [1, 4, 50]) {
+        const running = new Set<number>();
+        const started: number[] = [];
+        let most = 0;
+        const results = await pooled(items, limit, async (n, index) => {
+          assert.equal(index, n);
+          started.push(n);
+          running.add(n);
+          most = Math.max(most, running.size);
+          assert.ok([...running].filter(large).length <= 1, `${[...running].join(', ')} at the same time`);
+          await new Promise((r) => setTimeout(r, (n * 7) % 5));
+          running.delete(n);
+          return n * 2;
+        }, large);
+        assert.deepEqual(results, items.map((n) => n * 2));
+        assert.equal(most, Math.min(limit, together));
+        assert.equal(started[0], items.find(large) ?? 0);
+      }
     }
     assert.deepEqual(await pooled([], 4, async () => 1), []);
   });

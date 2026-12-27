@@ -10,8 +10,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, assertBookIntegrity, beneficiary, bound, dispatch, executed, financeFor, merchantWorld, payout, person,
-  prefund, provisioner, rejectsWith, reviewOf, row, scalar, sha, sleep, uid, uuid, type Accepted, type MerchantWorld,
+  admin, assertBookIntegrity, behindTheTriggers, beneficiary, bound, dispatch, executed, financeFor, merchantWorld, payout,
+  person, prefund, provisioner, rejectsWith, reviewOf, row, scalar, sha, sleep, uid, uuid, type Accepted, type MerchantWorld,
 } from './harness.ts';
 
 interface BeneficiaryHeadroom {
@@ -218,6 +218,10 @@ describe('payout caps per beneficiary', () => {
     const ben = await beneficiary(w);
     assert.equal((await payout(w, { amount: '1', beneficiary: ben })).review, null);
     assert.deepEqual((await payout(w, { amount: '1', beneficiary: ben })).review, OVER_BENEFICIARY);
+    // The payout says when it was accepted, also if the clock was set back before its instruction was written.
+    await behindTheTriggers(`UPDATE vr.execution_instruction SET created_at = created_at - interval '30 seconds' WHERE book_id = $1`,
+      [w.book]);
+    assert.deepEqual(await taken(w, ben), ['1', 1, '999999', 0]);
     await sleep(2100);
     assert.deepEqual(await taken(w, ben), ['0', 0, '1000000', 1]);
     assert.equal((await payout(w, { amount: '1', beneficiary: ben })).review, null);

@@ -1,0 +1,93 @@
+// A longer history than a test could make with commands: what a merchant did is written again and again, as if it had done
+// it before. Only for tests of what a command reads (bounded-reads.test.ts, tests/load): the balances do not follow.
+
+import { randomBytes } from 'node:crypto';
+import type pg from 'pg';
+
+/** A stretch of the history of a database: the first and the last transaction in it. */
+export type Span = readonly [first: string, last: string];
+
+/** A moment in the history of a database, as the beginning or the end of a stretch. */
+export async function moment(db: pg.Pool): Promise<string> {
+  return (await db.query<{ x: string }>('SELECT pg_current_xact_id()::text AS x')).rows[0]!.x;
+}
+
+/** The totals of the payouts of every book (0051) once more from the payouts, after a write that no trigger has seen. */
+export const ADD_UP_PAYOUTS = `
+  DELETE FROM vr.payout_total;
+  INSERT INTO vr.payout_total (tenant_id, book_id, seconds, starts_at, amount, payouts)
+  SELECT o.tenant_id, o.book_id, s.seconds, date_bin(make_interval(secs => s.seconds), o.created_at, 'epoch'), sum(o.amount), count(*)
+    FROM vr.payment_order o, (VALUES (60), (3600)) AS s (seconds)
+   WHERE o.direction = 'PAYOUT' AND o.state <> 'CANCELLED'
+     AND NOT EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.order_id = o.order_id)
+   GROUP BY 1, 2, 3, 4`;
+
+const NAMES = /(_ref|_key|_id|^name|^login_name|^reference)$/;
+const FIXED = /^(account_ref|asset_id|contract_ref|ownership_evidence_ref|claim_evidence_ref|bank_destination_ref|payer_ref)$/;
+
+/**
+ * Writes every row of these stretches `copies` times again, each time `hours` earlier than the time before, under
+ * identifiers of its own. What a row refers to is the copy, if there is one, and otherwise the same as before.
+ * `keep`: tables whose rows are not copied, so the copies refer to the rows that are there. Returns its own stretch.
+ */
+export async function repeat(db: pg.Pool, spans: Span[], copies: number, o: { hours?: number; keep?: string[] } = {}): Promise<Span> {
+  const c = await db.connect();
+  const keep = new Set(o.keep ?? []);
+  const salt = randomBytes(3).toString('hex');
+  try {
+    await c.query('BEGIN');
+    await c.query('SET LOCAL session_replication_role = replica');
+    const columns = (await c.query<{ t: string; col: string; type: string; own: boolean; identity: boolean }>(`
+      SELECT c.relname AS t, a.attname AS col, format_type(a.atttypid, NULL) AS type, a.attidentity <> '' AS identity,
+             EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisunique AND a.attnum = ANY (i.indkey::int2[])) AS own
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid
+       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
+       ORDER BY c.relname, a.attnum`)).rows;
+    const tables = Map.groupBy(columns, (x) => x.t);
+    const written = `(${spans.map(([first, last]) => `x.xmin::text::bigint BETWEEN ${first} AND ${last}`).join(' OR ')})`;
+    // The identifiers that a copy keeps: those that a row from before names, and those of the tables to keep.
+    await c.query('CREATE TEMP TABLE kept (id uuid PRIMARY KEY) ON COMMIT DROP');
+    for (const [t, cs] of tables) {
+      for (const { col, type } of cs) {
+        if (type !== 'uuid') continue;
+        await c.query(`INSERT INTO kept SELECT DISTINCT x."${col}" FROM vr."${t}" x
+                        WHERE x."${col}" IS NOT NULL ${keep.has(t) ? '' : `AND NOT (${written})`} ON CONFLICT DO NOTHING`);
+      }
+    }
+    await c.query('ANALYZE kept');
+    const id = (v: string) => `CASE WHEN EXISTS (SELECT 1 FROM kept WHERE id = (${v})::uuid) THEN ${v} ELSE md5(${v} || '${salt}' || k)::uuid::text END`;
+    const UUID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`;
+    for (const [t, cs] of tables) {
+      if (keep.has(t)) continue;
+      // Numbers that the database gives out go down below all that there are, each copy by the width of them.
+      const numbered = cs.find((x) => x.identity)?.col;
+      const width = numbered && (await c.query<{ w: string | null }>(
+        `SELECT (max(x."${numbered}") FILTER (WHERE ${written}) - min(x."${numbered}") + 1)::text AS w FROM vr."${t}" x`)).rows[0]!.w;
+      const values = cs.map(({ col, type, own, identity }) => {
+        const x = `x."${col}"`;
+        if (type === 'uuid') return `(${id(`${x}::text`)})::uuid`;
+        if ((type === 'text' || type === 'name') && NAMES.test(col) && !FIXED.test(col)) {
+          return `(CASE WHEN ${x} ~ '^${UUID}$' THEN ${id(`${x}::text`)}
+                        WHEN ${x} ~ ':${UUID}$' THEN regexp_replace(${x}, '${UUID}$', '') || ${id(`right(${x}, 36)`)}
+                        ELSE ${x} || '-${salt}' || k END)::${type}`;
+        }
+        if (type === 'timestamp with time zone') return `${x} - k * interval '${o.hours ?? 0} hours'`;
+        if (identity) return `${x} - k * ${width ?? 0}::bigint`;
+        if (own && t === 'statement_line' && keep.has('statement') && col === 'line_no') return `${x} + k * 100000`;
+        return x;
+      });
+      await c.query(`INSERT INTO vr."${t}" (${cs.map((x) => `"${x.col}"`).join(', ')}) OVERRIDING SYSTEM VALUE
+                     SELECT ${values.join(', ')} FROM vr."${t}" x, generate_series(1, ${copies}) k WHERE ${written}
+                     ON CONFLICT DO NOTHING`);
+    }
+    await c.query(ADD_UP_PAYOUTS);
+    const own = (await c.query<{ x: string }>('SELECT pg_current_xact_id()::text AS x')).rows[0]!.x;
+    await c.query('COMMIT');
+    return [own, own];
+  } catch (e) {
+    await c.query('ROLLBACK');
+    throw e;
+  } finally {
+    c.release();
+  }
+}

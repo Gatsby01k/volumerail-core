@@ -9,8 +9,10 @@
 // The edits find their text in pg_get_functiondef output, which keeps the function body exactly
 // as written in db/migrations. A variant whose text no longer occurs exactly once stops the run:
 // the guard has changed and the variant must be reviewed with it. A grant edit gives a runtime
-// group back SELECT on a whole table, as a careless later grant would. A source edit changes a file of
-// the sender, the evidence worker or the adapter in a copy of the sources.
+// group back SELECT on a whole table, as a careless later grant would. An index edit drops an index, and a
+// statistics edit lets plans expect a merchant of average size in a table again: nothing becomes wrong, only
+// slower with every day of work. A source edit changes a file of the sender, the evidence worker or the adapter
+// in a copy of the sources.
 
 export interface FunctionEdit {
   kind: 'function';
@@ -36,6 +38,18 @@ export interface GrantEdit {
   role: string;
 }
 
+export interface IndexEdit {
+  kind: 'index';
+  /** an index of the kernel, e.g. vr.execution_instruction_open, that is gone */
+  index: string;
+}
+
+export interface StatisticsEdit {
+  kind: 'statistics';
+  /** a kernel table, e.g. vr.journal, that loses what 0051 says of its merchants */
+  table: string;
+}
+
 export interface SourceEdit {
   kind: 'source';
   /** a file of the runtime, from the root of the repository, e.g. modules/execution/sender.ts */
@@ -44,12 +58,14 @@ export interface SourceEdit {
   replace: string;
 }
 
-export type Edit = FunctionEdit | PolicyEdit | GrantEdit | SourceEdit;
+export type Edit = FunctionEdit | PolicyEdit | GrantEdit | IndexEdit | StatisticsEdit | SourceEdit;
 
 export interface Probe {
   file: string;
   /** the test's name, or a unique part of it */
   test: string;
+  /** it writes a long history, which takes more than a tenth of the server's disk: never two of them at a time */
+  large?: true;
 }
 
 export interface UnsafeVariant {
@@ -115,6 +131,7 @@ const T = {
   waitingReturns: 'tests/postgres/waiting-returns.test.ts',
   processor: 'tests/postgres/processor.test.ts',
   adapter: 'tests/contract/adapter.test.ts',
+  boundedReads: 'tests/postgres/bounded-reads.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -602,6 +619,10 @@ const WITHIN_CAPS = 'Approval envelope: "Ordinary small payouts can use policy-a
 const KEY_THEFT = { file: T.velocity, test: 'payout API key compromise' };
 const WHAT_COUNTS = { file: T.velocity, test: 'what counts: every payout accepted in the window' };
 const WINDOW = { file: T.velocity, test: 'the window: what payouts took leaves the caps' };
+const TO_THE_UNIT = { file: T.velocity, test: 'the window counts to the unit wherever it begins' };
+const VELOCITY_USED = 'vr.payout_velocity_used(uuid,timestamp with time zone)';
+const FOLLOW_PAYOUT = 'vr.follow_payout()';
+const BENEFICIARY_WINDOW = { file: T.beneficiaryCaps, test: 'the window is the book\'s: what payouts sent a beneficiary' };
 const TOGETHER = { file: T.velocity, test: 'payouts accepted at the same time cannot pass the caps together' };
 const RISK_LIMIT = 'Approval envelope: "Mandatory independent approval: financial corrections, new settlement destination, '
                  + 'resumed compromised execution, risk-limit increase, release under exceptional evidence and route activation"';
@@ -640,6 +661,10 @@ const SSRF = 'Threat model, webhook destination SSRF: "Private/link-local addres
 const DISABLE_DESTINATION = 'Threat model, webhook destination SSRF: "Disable destination, rotate impacted key"';
 const FAN_OUT = { file: T.notifications, test: 'an event reaches each channel subscribed to its type' };
 const BACKOFF = { file: T.notifications, test: 'a failed attempt waits its backoff' };
+const LONGEST_DUE = { file: T.notifications, test: 'a claim takes what has been due the longest' };
+const NOT_IN_TIME = 'Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; '
+                  + 'evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load"';
+const BOUNDED: Probe = { file: T.boundedReads, test: 'does not grow with what the merchant has done before', large: true };
 const LEASE = { file: T.notifications, test: 'a worker that dies loses its lease' };
 const CONTAINMENT = { file: T.notifications, test: 'a stolen payout key can neither add, disable' };
 const ENDPOINT = { file: T.notifications, test: 'a channel\'s endpoint is a public https address' };
@@ -1422,13 +1447,13 @@ const LISTED: UnsafeVariant[] = [
   },
   {
     id: 'U58',
-    title: 'A payout counts against the caps only once it is dispatched',
+    title: 'An accepted payout takes nothing from the caps',
     property: 'A payout that needed no checker counts against the caps from its acceptance until it is cancelled',
     foundation: WITHDRAWALS,
     edits: [{
-      kind: 'function', fn: 'vr.payout_velocity_used(uuid,timestamp with time zone)',
-      find: "AND o.state <> 'CANCELLED'",
-      replace: "AND o.state NOT IN ('CANCELLED', 'RESERVED') -- UNSAFE: payouts not yet dispatched take nothing",
+      kind: 'function', fn: FOLLOW_PAYOUT,
+      find: 'PERFORM vr.count_payout(NEW, true);',
+      replace: 'NULL; -- UNSAFE: the totals never learn of it',
     }],
     probes: [KEY_THEFT],
     expect: 'killed',
@@ -1614,7 +1639,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: 'Core entities: "Use database time for lease/deadline checks."',
     edits: [{
       kind: 'function', fn: CLAIM,
-      find: 'AND (x.lease_until IS NULL OR x.lease_until <= now())',
+      find: 'AND (y.lease_until IS NULL OR y.lease_until <= now())',
       replace: '/* UNSAFE: a held lease is ignored */',
     }],
     probes: [LEASE],
@@ -1627,7 +1652,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: RETRIES,
     edits: [{
       kind: 'function', fn: CLAIM,
-      find: ' AND x.next_attempt_at <= now()',
+      find: ' AND y.next_attempt_at <= now()',
       replace: ' /* UNSAFE: no backoff */',
     }],
     probes: [BACKOFF],
@@ -1706,7 +1731,7 @@ const LISTED: UnsafeVariant[] = [
               + '(API/egress/evidence/reconciliation)"',
     edits: [{
       kind: 'function', fn: CLAIM,
-      find: 'WHERE x.tenant_id = c.tenant_id AND ',
+      find: 'WHERE k.tenant_id = c.tenant_id AND ',
       replace: 'WHERE /* UNSAFE: any tenant */ ',
     }, {
       kind: 'function', fn: REPORT,
@@ -1715,8 +1740,8 @@ const LISTED: UnsafeVariant[] = [
     }],
     probes: [CONTAINMENT],
     expect: 'held',
-    heldBy: 'row-level security on vr.notification_delivery, forced on the kernel\'s owner, still shows a worker only its '
-          + 'own tenant\'s deliveries: the claim finds none of another tenant\'s, and the report answers VR403',
+    heldBy: 'row-level security on vr.notification_channel and vr.notification_delivery, forced on the kernel\'s owner, still '
+          + 'shows a worker only its own tenant\'s: the claim finds nothing of another tenant, and the report answers VR403',
   },
   {
     id: 'U80',
@@ -1789,7 +1814,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: WITHDRAWALS,
     edits: [{
       kind: 'function', fn: BENEFICIARY_USED,
-      find: 'AND b.method = p_ben.method AND b.destination_digest = p_ben.destination_digest',
+      find: 'AND b.method = p_ben.method',
       replace: 'AND o.beneficiary_version_id = p_ben.beneficiary_version_id -- UNSAFE: a new version starts new caps',
     }],
     probes: [PER_BENEFICIARY],
@@ -6462,8 +6487,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: ONE_GREEN,
     edits: [{
       kind: 'function', fn: PAYMENT_MOVEMENTS,
-      find: 'JOIN vr.movement_in_force m ON',
-      replace: 'JOIN vr.external_movement m /* UNSAFE: before its correction */ ON',
+      find: 'LATERAL (SELECT * FROM vr.movement_in_force y',
+      replace: 'LATERAL (SELECT * FROM vr.external_movement y /* UNSAFE: before its correction */',
     }],
     probes: [SHOWN_OTHERWISE],
     expect: 'killed',
@@ -6515,8 +6540,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NO_RETRY,
     edits: [{
       kind: 'function', fn: PAYMENT_CLAIMS,
-      find: 'WHERE s.perimeter_id = p_account AND l.event_type',
-      replace: 'WHERE s.perimeter_id = p_account AND l.statement_id = ANY (p_complete) /* UNSAFE */ AND l.event_type',
+      find: 'WHERE s.statement_id = (n.l).statement_id AND ',
+      replace: 'WHERE s.statement_id = (n.l).statement_id AND s.statement_id = ANY (p_complete) /* UNSAFE */ AND ',
     }],
     probes: [SHOWN_OTHERWISE],
     expect: 'killed',
@@ -6835,8 +6860,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: SURFACED,
     edits: [{
       kind: 'function', fn: PAYMENT_MOVEMENTS,
-      find: 'OR (m.instruction_id IS NULL AND m.classification = \'EXCEPTION\'',
-      replace: 'OR (false /* UNSAFE: it has no order */ AND m.classification = \'EXCEPTION\'',
+      find: 'WHERE m.instruction_id IS NULL AND m.classification = \'EXCEPTION\'',
+      replace: 'WHERE false /* UNSAFE: it has no order */ AND m.classification = \'EXCEPTION\'',
     }],
     probes: [ELSEWHERE],
     expect: 'killed',
@@ -6901,8 +6926,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NO_RETRY,
     edits: [{
       kind: 'function', fn: PAYMENT_CLAIMS,
-      find: 'OR (l.movement_ref = ANY (ARRAY(SELECT h.debit FROM heard h))',
-      replace: 'OR (false /* UNSAFE: the line names nobody */',
+      find: 'AND l.movement_ref = ANY (ARRAY(SELECT h.debit FROM heard h))',
+      replace: 'AND false /* UNSAFE: the line names nobody */',
     }],
     probes: [UNNAMED_LINES],
     expect: 'killed',
@@ -7402,8 +7427,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NO_REISSUE,
     edits: [{
       kind: 'function', fn: PAID_ALREADY,
-      find: '(b.method, b.destination_digest) = (p_beneficiary.method, p_beneficiary.destination_digest)',
-      replace: 'b.beneficiary_version_id = p_beneficiary.beneficiary_version_id /* UNSAFE */',
+      find: 'AND b.method = p_beneficiary.method',
+      replace: 'AND o.beneficiary_version_id = p_beneficiary.beneficiary_version_id /* UNSAFE */',
     }],
     probes: [LOOKS_ALIKE],
     expect: 'killed',
@@ -7414,8 +7439,8 @@ const LISTED: UnsafeVariant[] = [
     property: 'Only a payment to the same destination can be the same debt',
     edits: [{
       kind: 'function', fn: PAID_ALREADY,
-      find: '(b.method, b.destination_digest) = (p_beneficiary.method, p_beneficiary.destination_digest)',
-      replace: 'true /* UNSAFE: to anybody */',
+      find: 'AND i.beneficiary_digest = p_beneficiary.destination_digest',
+      replace: '/* UNSAFE: to anybody */',
     }],
     probes: [LOOKS_ALIKE],
     expect: 'killed',
@@ -7426,8 +7451,8 @@ const LISTED: UnsafeVariant[] = [
     property: 'Only a payment to the same destination can be the same debt',
     edits: [{
       kind: 'function', fn: PAID_ALREADY,
-      find: '(b.method, b.destination_digest) = (p_beneficiary.method, p_beneficiary.destination_digest)',
-      replace: 'b.destination_digest = p_beneficiary.destination_digest /* UNSAFE: by any method */',
+      find: 'AND b.method = p_beneficiary.method',
+      replace: '/* UNSAFE: by any method */',
     }],
     probes: [LOOKS_ALIKE],
     expect: 'killed',
@@ -7462,8 +7487,8 @@ const LISTED: UnsafeVariant[] = [
     property: 'Nobody can have been paid by a payment that waits',
     edits: [{
       kind: 'function', fn: PAID_ALREADY,
-      find: 'AND o.state NOT IN (\'RESERVED\', \'EXECUTED\')',
-      replace: 'AND o.state <> \'EXECUTED\' /* UNSAFE */',
+      find: 'AND i.state NOT IN (\'PREPARED\', \'EXECUTED\')',
+      replace: 'AND i.state <> \'EXECUTED\' /* UNSAFE */',
     }],
     probes: [LOOKS_ALIKE],
     expect: 'killed',
@@ -7474,8 +7499,8 @@ const LISTED: UnsafeVariant[] = [
     property: 'An equal payment that was executed is a debt of its own',
     edits: [{
       kind: 'function', fn: PAID_ALREADY,
-      find: 'AND o.state NOT IN (\'RESERVED\', \'EXECUTED\')',
-      replace: 'AND o.state <> \'RESERVED\' /* UNSAFE */',
+      find: 'AND i.state NOT IN (\'PREPARED\', \'EXECUTED\')',
+      replace: 'AND i.state <> \'PREPARED\' /* UNSAFE */',
     }],
     probes: [LOOKS_ALIKE],
     expect: 'killed',
@@ -7578,9 +7603,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NO_REISSUE,
     edits: [{
       kind: 'function', fn: PAYMENT_ATTEMPTS,
-      find: 'AND coalesce(x.reissue_of_order_id, x.order_id) = (',
-      replace: 'AND x.reissue_of_order_id = ( -- UNSAFE: only those that say so\n'
-             + '          ',
+      find: 'WHERE f.tenant_id = p_tenant AND ',
+      replace: 'WHERE false /* UNSAFE: only those that say so */ AND ',
     }],
     probes: [AFTER_THE_PROOF],
     expect: 'killed',
@@ -8904,7 +8928,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: TWO_DECIDE,
     edits: [{
       kind: 'function', fn: PAYMENT_CLAIMS,
-      find: ' AND NOT vr.return_waits(p_account, l)',
+      find: ' AND NOT vr.return_waits(p_account, n.l)',
       replace: ' /* UNSAFE: the books do not have it */',
     }],
     probes: [WAITING_RETURN],
@@ -8921,6 +8945,236 @@ const LISTED: UnsafeVariant[] = [
       replace: ' /* UNSAFE: it is in the same comparison */',
     }],
     probes: [EXACT_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U660',
+    title: 'A cancelled payout goes on taking from the caps',
+    property: 'A payout that never went out leaves the caps: they hold what other payouts may still take',
+    foundation: WITHIN_CAPS,
+    edits: [{
+      kind: 'function', fn: FOLLOW_PAYOUT,
+      find: 'PERFORM vr.count_payout(NEW, false);',
+      replace: 'NULL; -- UNSAFE: the totals keep it',
+    }],
+    probes: [WHAT_COUNTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U661',
+    title: 'A payout that a checker has to approve takes from the caps',
+    property: 'The caps limit the payouts that no person has approved, and no other',
+    foundation: WITHIN_CAPS,
+    edits: [{
+      kind: 'function', fn: 'vr.follow_payout_review()',
+      find: "PERFORM vr.count_payout(o, false) FROM vr.payment_order o WHERE o.order_id = NEW.order_id AND o.state <> 'CANCELLED';",
+      replace: 'NULL; -- UNSAFE: the totals keep it',
+    }],
+    probes: [WHAT_COUNTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U662',
+    title: 'A payout gives back what it never took',
+    property: 'Cancelling a payout that waits for a checker leaves the caps as they are',
+    foundation: WITHIN_CAPS,
+    edits: [{
+      kind: 'function', fn: FOLLOW_PAYOUT,
+      find: 'ELSIF NOT EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.order_id = NEW.order_id) THEN',
+      replace: 'ELSE -- UNSAFE: whoever had to approve it',
+    }],
+    probes: [WHAT_COUNTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U663',
+    title: 'The window begins with a whole minute',
+    property: 'What payouts took leaves the caps once the window has passed, to the unit',
+    foundation: VELOCITY_CAPS,
+    edits: [{
+      kind: 'function', fn: VELOCITY_USED,
+      find: "vr.total_starts_at(60, p_since) + interval '1 minute' AS minute",
+      replace: 'vr.total_starts_at(60, p_since) /* UNSAFE: with what came before it */ AS minute',
+    }],
+    probes: [TO_THE_UNIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U664',
+    title: 'The first minute of the window is left out',
+    property: 'Every payout accepted within the window counts',
+    foundation: VELOCITY_CAPS,
+    edits: [{
+      kind: 'function', fn: VELOCITY_USED,
+      find: 'AND o.created_at > p_since AND o.created_at < w.minute',
+      replace: 'AND false -- UNSAFE: the totals will do\n',
+    }],
+    probes: [TO_THE_UNIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U665',
+    title: 'The first hour of the window is counted twice',
+    property: 'Every payout accepted within the window counts once',
+    foundation: VELOCITY_CAPS,
+    edits: [{
+      kind: 'function', fn: VELOCITY_USED,
+      find: 't.seconds = 3600 AND t.starts_at >= w.hour',
+      replace: "t.seconds = 3600 AND t.starts_at >= w.hour - interval '1 hour' /* UNSAFE */",
+    }],
+    probes: [TO_THE_UNIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U666',
+    title: 'An hour begins when the clock of the session says so',
+    property: 'What payouts took is the same whatever time zone a login has',
+    foundation: VELOCITY_CAPS,
+    edits: [{
+      kind: 'function', fn: 'vr.total_starts_at(integer,timestamp with time zone)',
+      find: "date_bin(make_interval(secs => p_seconds), p_at, 'epoch')",
+      replace: "date_trunc(CASE p_seconds WHEN 60 THEN 'minute' ELSE 'hour' END, p_at) /* UNSAFE */",
+    }],
+    probes: [TO_THE_UNIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U667',
+    title: 'A payout that never went out takes from the caps while the window begins in its minute',
+    property: 'The first minute of the window counts what the totals count',
+    foundation: WITHIN_CAPS,
+    edits: [{
+      kind: 'function', fn: VELOCITY_USED,
+      find: "AND o.state <> 'CANCELLED'",
+      replace: '/* UNSAFE: cancelled or not */',
+    }],
+    probes: [TO_THE_UNIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U668',
+    title: 'A payout that a checker has to approve takes from the caps while the window begins in its minute',
+    property: 'The first minute of the window counts what the totals count',
+    foundation: WITHIN_CAPS,
+    edits: [{
+      kind: 'function', fn: VELOCITY_USED,
+      find: 'AND NOT EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.order_id = o.order_id OFFSET 0)',
+      replace: '-- UNSAFE: whoever has to approve it',
+    }],
+    probes: [WHAT_COUNTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U669',
+    title: 'What a beneficiary got counts by when its instruction was written',
+    property: 'A payout counts from the moment that it was accepted, also if the clock is set back right after it',
+    foundation: WITHDRAWALS,
+    edits: [{
+      kind: 'function', fn: BENEFICIARY_USED,
+      find: "AND i.created_at > p_since - interval '1 minute'",
+      replace: 'AND i.created_at > p_since /* UNSAFE */',
+    }],
+    probes: [BENEFICIARY_WINDOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U670',
+    title: 'What a beneficiary got leaves its caps a minute late',
+    property: 'What payouts sent a beneficiary leaves its caps once the window has passed',
+    foundation: WITHDRAWALS,
+    edits: [{
+      kind: 'function', fn: BENEFICIARY_USED,
+      find: 'AND o.created_at > p_since',
+      replace: '/* UNSAFE: the instruction is as old */',
+    }],
+    probes: [BENEFICIARY_WINDOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U671',
+    title: 'Only the first attempt at a debt is known',
+    property: 'All attempts at a debt are found from each of them',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ATTEMPTS,
+      find: 'WHERE r.tenant_id = p_tenant AND ',
+      replace: 'WHERE false /* UNSAFE: the others name it */ AND ',
+    }],
+    probes: [AFTER_THE_PROOF],
+    expect: 'killed',
+  },
+  {
+    id: 'U672',
+    title: 'One channel after another gets its notifications',
+    property: 'The backlog of one channel holds up no other',
+    foundation: RETRIES,
+    edits: [{
+      kind: 'function', fn: CLAIM,
+      find: 'ORDER BY x.next_attempt_at',
+      replace: 'ORDER BY k.name /* UNSAFE: the first one first */',
+    }],
+    probes: [LONGEST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U673',
+    title: 'The newest notification of a channel goes first',
+    property: 'A claim takes what has been due the longest',
+    foundation: RETRIES,
+    edits: [{
+      kind: 'function', fn: CLAIM,
+      find: 'ORDER BY y.next_attempt_at',
+      replace: 'ORDER BY y.next_attempt_at DESC /* UNSAFE */',
+    }],
+    probes: [LONGEST_DUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U674',
+    title: 'Every payout adds up all payouts of the window',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: VELOCITY_USED,
+      find: ' AND o.created_at < w.minute',
+      replace: ' /* UNSAFE: the sum is right, and longer every day */',
+    }, {
+      kind: 'function', fn: VELOCITY_USED,
+      find: 'WHERE t.book_id = p_book AND t.seconds = 60',
+      replace: 'WHERE false /* UNSAFE: no totals by the minute */ AND t.seconds = 60',
+    }, {
+      kind: 'function', fn: VELOCITY_USED,
+      find: 'WHERE t.book_id = p_book AND t.seconds = 3600',
+      replace: 'WHERE false /* UNSAFE: nor by the hour */ AND t.seconds = 3600',
+    }],
+    probes: [TO_THE_UNIT, BOUNDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U675',
+    title: 'A plan expects a merchant of average size in the journal',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'statistics', table: 'vr.journal' }],
+    probes: [BOUNDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U676',
+    title: 'What is held for payments is looked for among all of them',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.reservation_held' }],
+    probes: [BOUNDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U677',
+    title: 'What is due is looked for among all notifications',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.notification_delivery_due' }],
+    probes: [BOUNDED],
     expect: 'killed',
   },
 ];

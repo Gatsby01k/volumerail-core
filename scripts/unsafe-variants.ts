@@ -16,7 +16,7 @@
 // Several copies are tested at the same time: VR_UNSAFE_JOBS, or half of the processors, from two
 // to four. Copies share the server, but no data and no login. Those whose probe writes a long history
 // need much of the server's disk, so they come first and one after another. Results are reported in
-// the order of the list, however the runs finish.
+// the order of the list, however the runs finish. CI shares the variants among several servers.
 //
 //   node scripts/unsafe-variants.ts               against the server of `npm run db:up`
 //   node scripts/unsafe-variants.ts --write-doc   also rewrite docs/UNSAFE-VARIANTS.md
@@ -156,6 +156,23 @@ function runNode(args: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<{
   });
 }
 
+/** One of several runs that have the variants among them. */
+export interface Share { nth: number; of: number }
+
+/** The share that "variants-2-of-3" names. */
+export function parseShare(name: string): Share {
+  const [nth, of] = (/^variants-([1-9])-of-([1-9])$/.exec(name)?.slice(1) ?? []).map(Number);
+  if (nth === undefined || of === undefined || nth > of) throw new Error(`no share of the variants: ${JSON.stringify(name)}`);
+  return { nth, of };
+}
+
+/** The items of one share. Neighbours stay together, because they have their probes in common; the `large` ones are dealt out. */
+export function shareOf<T>(items: readonly T[], { nth, of }: Share, large: (item: T) => boolean): T[] {
+  const others = items.filter((x) => !large(x)).length;
+  let [dealt, passed] = [0, 0];
+  return items.filter((x) => (large(x) ? dealt++ % of : Math.floor((passed++ * of) / others)) === nth - 1);
+}
+
 interface Copy { stateFile: string; root: string }
 
 async function runProbe({ stateFile, root }: Copy, probe: Probe): Promise<ProbeResult> {
@@ -287,10 +304,19 @@ function uniqueProbes(variants: UnsafeVariant[]): Probe[] {
   return [...seen.values()];
 }
 
-export async function runUnsafeVariants(state: DbState, log: (line: string) => void = console.log): Promise<UnsafeReport> {
+const isLarge = (v: UnsafeVariant): boolean => v.probes.some((p) => p.large === true);
+
+/** The variants of a share, or all of them. */
+export function variantsOf(share: Share | undefined): UnsafeVariant[] {
+  return share ? shareOf(VARIANTS, share, isLarge) : VARIANTS;
+}
+
+export async function runUnsafeVariants(state: DbState, log: (line: string) => void = console.log,
+                                        share?: Share): Promise<UnsafeReport> {
   mkdirSync(WORK, { recursive: true });
   const limit = jobs();
-  const probes = uniqueProbes(VARIANTS);
+  const chosen = variantsOf(share);
+  const probes = uniqueProbes(chosen);
   log(`control: ${probes.length} probe tests, each against its own unmodified copy; ${limit} at a time`);
   const control = await pooled(probes, limit, (p, i) =>
     withCopy(state, `vr_unsafe_control_${i + 1}`, [], (copy) => runProbe(copy, p)), (p) => p.large === true);
@@ -302,7 +328,7 @@ export async function runUnsafeVariants(state: DbState, log: (line: string) => v
 
   const finished: VariantResult[] = [];
   let logged = 0;
-  const variants = await pooled(VARIANTS, limit, async (v, i) => {
+  const variants = await pooled(chosen, limit, async (v, i) => {
     const results = await withCopy(state, `vr_unsafe_${v.id.toLowerCase()}`, v.edits, async (copy) => {
       const each: ProbeResult[] = [];
       for (const p of v.probes) each.push(await runProbe(copy, p));
@@ -318,7 +344,7 @@ export async function runUnsafeVariants(state: DbState, log: (line: string) => v
       log(`${r.id} ${r.outcome.toUpperCase().padEnd(6)}${r.asExpected ? '' : ` — expected ${r.expect.toUpperCase()}`}  ${r.title}`);
     }
     return result;
-  }, (v) => v.probes.some((p) => p.large));
+  }, isLarge);
   return { passed: variants.every((v) => v.asExpected), jobs: limit, control, variants };
 }
 

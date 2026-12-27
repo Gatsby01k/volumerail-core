@@ -22,7 +22,7 @@ This document traces two parts of *VolumeRail Master Foundation v1.2.0*:
 | **GAP** | Not done |
 | **INSPECTION** | Holds by reading the code; there is no test |
 
-Tests are cited as `file › test name`. All 413 PostgreSQL tests and the 45 unit and contract tests passed on 2026-12-27 (PostgreSQL 18.7), and all 677 unsafe variants behaved as expected ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
+Tests are cited as `file › test name`. All 413 PostgreSQL tests and the 48 unit and contract tests passed on 2026-12-27 (PostgreSQL 18.7), and all 677 unsafe variants behaved as expected ([UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md)).
 
 ## P0 table
 
@@ -32,7 +32,7 @@ Tests are cited as `file › test name`. All 413 PostgreSQL tests and the 45 uni
 |---|---|---|---|
 | Financial kernel; atomic reservation and recognition | `vr.post_journal` (0002). The `accept_*` commands write order, reservation, instruction and J05 in one transaction. The `recognize_*` commands are in 0003. | `ledger`, `payout`, `concurrency` | PASS |
 | Immutable instruction and state contracts | `vr.execution_instruction` is guarded. Lifecycles follow `vr.state_transition`, with the same machines in `contracts/state-machines.json`. | `contracts › transitions outside the machines are refused on real rows` | PASS |
-| Against real local PostgreSQL | `scripts/db.ts` and `scripts/verify.ts` start a disposable PostgreSQL 18 on 127.0.0.1 with data in memory: local binaries on a RAM disk, or a Docker container in tmpfs | all 413 PostgreSQL tests | **PASS** on 18.7: all 413 with local binaries (macOS arm64). The Docker container in CI (Linux x64) passed the 408 up to 0050 on the pull request, and one of them failed on `main` for a fault of its own (EVIDENCE.md, D49); 0051 had not run there when this was written. |
+| Against real local PostgreSQL | `scripts/db.ts` and `scripts/verify.ts` start a disposable PostgreSQL 18 on 127.0.0.1 with data in memory: local binaries on a RAM disk, or a Docker container in tmpfs | all 413 PostgreSQL tests | **PASS** on 18.7: all 413 with local binaries (macOS arm64). The Docker container in CI (Linux x64) passed the 408 up to 0050 on the pull request, and one of them failed on `main` for a fault of its own (EVIDENCE.md, D49). The tests of 0051 passed there too, in a run that ended at its time limit before all the variants had run (D50). |
 | Separate abstract model | TypeScript model in `tests/postgres/model.test.ts`, independent of the SQL | `model › … match the abstract model step by step` | PASS |
 
 ### Dependencies
@@ -210,7 +210,7 @@ All of these passed on 2026-12-05.
 | Item | Status |
 |---|---|
 | Rebuild disposable local DB | PASS: `verify.ts` creates and always removes the server. Observed with both engines: with local binaries the server stops and its RAM disk is detached, and in CI the container is removed. |
-| Retain failing traces | PASS: `.tmp/evidence/` keeps the JUnit reports, the console log and the server log of each run, redacted. CI keeps the same evidence of every run, failed ones included, as the `evidence` artifact for 30 days. A model failure prints its seed and steps, also for an assertion failure; `VR_MODEL_SEED` replays it. The unsafe variants' counterexamples are committed in [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). |
+| Retain failing traces | PASS: `.tmp/evidence/` keeps the JUnit reports, the console log and the server log of each run, redacted. CI keeps the same evidence of every job, failed ones included, as an artifact for 30 days. A model failure prints its seed and steps, also for an assertion failure; `VR_MODEL_SEED` replays it. The unsafe variants' counterexamples are committed in [UNSAFE-VARIANTS.md](UNSAFE-VARIANTS.md). |
 | No production history-delete rollback | PASS: migrations are forward-only, and drift stops the run (`migrations › an edited or missing applied migration stops the run before any change`) |
 | Restore from a backup (beyond the table; runbook RB05) | PASS, bounded: `recovery` ×6 restore a copy of a database that went on after the snapshot. Nothing restored is released or sent before the receipt inventory completes. See "Missing-order recovery" below for what is not covered. A settlement batch proposed before the recovery is neither approved nor committed after it (0030), and no other proposal made before it is approved (0031). The two people who resume a tenant approve its settlement destination, payout limits and approved batches as the backup brought them back (0031). A settlement committed after the snapshot is rebuilt from its receipt, or freezes its perimeter (0032, `settlement-receipts` ×4). Nothing goes out to a tenant's notification channels before its resume (RB05: "no live outbox replay"), and the exposure also names the party roles, the api logins and the channels as the backup brought them back (0033). Every stop that the exposure shows is an event, since 0034 also that of a role and of an api login, so what had been stopped is known outside the lost database. A payment that the backup lacks is reconstructed by two people from its receipt and the merchant's records, and its debit waits for it (0035, `order-reconstruction` ×8). So is a settlement batch that the backup lacks, from its receipt and finance's records, and nobody else decides its proposal (0036, `batch-reconstruction` ×7). |
 

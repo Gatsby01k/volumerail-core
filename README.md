@@ -4,7 +4,7 @@ The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Fo
 
 It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client, the sender and the evidence worker that stand between the kernel and a processor, a fake processor with its adapter, and native acceptance tests.
 
-> **Status: executed.** On 2026-12-27 the full verification passed on PostgreSQL 18.7: typecheck, 45 unit and contract tests, migrations 0001–0051, all 413 PostgreSQL acceptance tests and 677 deliberately unsafe variants (630 killed by the tests, 47 held by a second control, each as expected). It ran with local binaries on macOS. Migrations 0001–0050 also passed with the Docker container in CI on Linux; 0051 had not run there when this was written. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-27 the full verification passed on PostgreSQL 18.7: typecheck, 48 unit and contract tests, migrations 0001–0051, all 413 PostgreSQL acceptance tests and 677 deliberately unsafe variants (630 killed by the tests, 47 held by a second control, each as expected). It ran with local binaries on macOS. Migrations 0001–0050 also passed with the Docker container in CI on Linux. With 0051 the job there reached its time limit after all the tests and 551 of the variants, each as expected; CI runs the same in four jobs now, and they had not run when this was written. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
 > P0 is **not accepted yet**. The foundation also asks for traceability to INV01–INV30, whose texts were not available, and for a qualified reviewer of the journal and ownership fixtures. This project has no such reviewer; its owner decides on the acceptance. The kernel cannot move real money: its only adapter speaks to the fake processor of the tests, and there is no network client, no secret and no live endpoint.
 
@@ -78,7 +78,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `scripts/db.ts`, `scripts/state.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk), its state file, and full verification with redacted, scanned evidence. |
 | `scripts/unsafe-variants.ts` | Runs each unsafe variant in a disposable copy of the database, and of the sources if it changes those, several at a time, and retains the counterexamples. |
 | `docs/` | Evidence, traceability and the unsafe-variant counterexamples. |
-| `.github/workflows/verify.yml` | CI: `npm run verify` with the Docker engine on every push to `main` and every pull request. |
+| `.github/workflows/verify.yml` | CI: the four parts of `npm run verify` side by side, with the Docker engine, on every push to `main` and every pull request. |
 
 ## Run
 
@@ -152,12 +152,14 @@ npm run db:down
 - `npm run unsafe` runs the unsafe variants against it; `npm run unsafe -- --write-doc` also rewrites [docs/UNSAFE-VARIANTS.md](docs/UNSAFE-VARIANTS.md), for which the server must be fresh. `VR_UNSAFE_JOBS` sets how many run at a time, here and under `verify`; the default is half of the processors, from two to four.
 - `db:down` removes the server. It reads the engine from `.tmp/pg.json`.
 - `node scripts/verify.ts --reuse` runs the full check against the running server and leaves it in place.
+- `npm run verify -- --part=tests` runs everything but the unsafe variants, and `--part=variants-1-of-3` the first third of these, each on a fresh server of its own.
 
-**CI.** [.github/workflows/verify.yml](.github/workflows/verify.yml) runs `npm run verify` with the Docker engine on GitHub Actions (ubuntu-24.04), for every push to `main` and every pull request.
+**CI.** [.github/workflows/verify.yml](.github/workflows/verify.yml) runs the verification with the Docker engine on GitHub Actions (ubuntu-24.04), for every push to `main` and every pull request.
 
+- Four jobs run side by side, each with a server of its own: the tests, and a third of the unsafe variants in each of the others. One that fails does not stop the others. A unit test checks that together they are everything.
 - Actions are pinned by commit, the image by digest, and Node to 24.21.0.
-- The job can only read the repository. It holds no secret, keeps no token in the checkout (`persist-credentials: false`) and runs no install scripts (`npm ci --ignore-scripts`).
-- Each run keeps its redacted evidence, also when it fails, as the `evidence` artifact for 30 days. `summary.json` names the commit, the platform and the run.
+- The jobs can only read the repository. They hold no secret, keep no token in the checkout (`persist-credentials: false`) and run no install scripts (`npm ci --ignore-scripts`).
+- Each job keeps its redacted evidence, also when it fails, for 30 days: the artifacts `evidence-tests` and `evidence-variants-1-of-3` to `evidence-variants-3-of-3`. `summary.json` names the part, the commit, the platform and the run.
 
 ## Model in brief
 

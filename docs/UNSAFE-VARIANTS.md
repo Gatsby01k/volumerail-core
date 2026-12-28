@@ -15432,16 +15432,14 @@ Edits:
 Probe `tests/postgres/inbox.test.ts` › the list has what is open about one account: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+AssertionError [ERR_ASSERTION]: not due yet
 + actual - expected
 
   [
-+   '<uuid>',
-    '<uuid>',
-+   '<uuid>',
-    '<uuid>',
-    '<uuid>',
-    '<uuid>'
++   true,
++   true
+-   false,
+-   false
   ]
 ```
 

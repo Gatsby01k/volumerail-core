@@ -175,4 +175,10 @@ describe('the committed document against a new report', () => {
     assert.deepEqual(changedVariants(committed, doc('2026-12-24', 'x', '## U03 — three', '', 'b', '')), ['U01', 'U02', 'U03']);
     assert.deepEqual(changedVariants(committed, committed.replace('# Unsafe', '# Safe')), ['summary']);
   });
+
+  test('the last variant of a share reads as it does in the middle of the document', () => {
+    const committed = doc('2026-12-22', 'a', '## U02 — two', '', 'b', '');
+    assert.deepEqual(changedVariants(committed, doc('2026-12-24', 'a')), ['U02'], 'only what the share does not have');
+    assert.deepEqual(changedVariants(committed, doc('2026-12-24', 'x')), ['U01', 'U02']);
+  });
 });

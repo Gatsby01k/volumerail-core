@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 808 killed, 52 held, 860 in total.**
+**Result: every variant behaved as expected — 827 killed, 53 held, 880 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -875,6 +875,26 @@ These variants show that these particular defects are detected. They do not show
 | U858 | A key that may only pay learns what the merchant has | Whoever may not read learns nothing of the money | KILLED | **KILLED** |
 | U859 | Less can go out than there is, and nothing says that money is missing | What of the available money is not there is said | KILLED | **KILLED** |
 | U860 | The answer names the accounts of every merchant, and row-level security hides none of them | A merchant sees its own accounts and nobody else's | KILLED | **KILLED** |
+| U861 | A merchant is told of payments that wait for somebody else | What waits for the merchant is in its list, and nothing else | KILLED | **KILLED** |
+| U862 | A payment that only the merchant can cancel is not in its list | What waits for the merchant is in its list, and nothing else | KILLED | **KILLED** |
+| U863 | The payment that was accepted first comes first, whenever its hold ends | The payment whose hold ends first comes first | KILLED | **KILLED** |
+| U864 | A short answer does not say that more payments wait | Whatever an answer leaves out is counted | KILLED | **KILLED** |
+| U865 | A payment comes without the digest that its checker has to name | The answer has all that the next command takes | KILLED | **KILLED** |
+| U866 | A payment that has to be cancelled seems to wait for a checker | Only a payment that waits for a checker says why | KILLED | **KILLED** |
+| U867 | A settlement that nobody has sent is on its way | Only what has left for the bank is on its way | KILLED | **KILLED** |
+| U868 | What has arrived is still outstanding | What is outstanding is what was sent less what has arrived | KILLED | **KILLED** |
+| U869 | A settlement is never late | Money that should have arrived and has not is told as late | KILLED | **KILLED** |
+| U870 | The settlement that was sent first comes first, whenever it is due | The settlement that is due first comes first | KILLED | **KILLED** |
+| U871 | A short answer does not say that more settlements are on their way | Whatever an answer leaves out is counted | KILLED | **KILLED** |
+| U872 | The settlements of one account stand in the list of every account | Every account has a list of its own | KILLED | **KILLED** |
+| U873 | After a restore a merchant is told what waited when the backup was made | After a restore there is no list before two people have resumed the merchant | KILLED | **KILLED** |
+| U874 | The answer has a list for the accounts of every merchant | A merchant sees its own payments and nobody else's | HELD | **HELD** |
+| U875 | The answer has a list for the accounts of every merchant, and row-level security hides none of them | A merchant sees its own payments and nobody else's | KILLED | **KILLED** |
+| U876 | A key that may only pay learns what waits for the merchant | Whoever may not read learns nothing of the payments | KILLED | **KILLED** |
+| U877 | One answer may be as long as somebody asks for | One answer shows at most a thousand payments of an account | KILLED | **KILLED** |
+| U878 | A checker is not told to whom the money goes | The answer has all that somebody needs to decide | KILLED | **KILLED** |
+| U879 | Whether one payment may have been sent is looked up among all that were ever sent | What a command reads does not grow in a new database either, before PostgreSQL has looked at it | KILLED | **KILLED** |
+| U880 | A merchant that asks what waits for it reads every payment that waits for others | What a command reads does not grow in a new database either, before PostgreSQL has looked at it | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -17274,4 +17294,412 @@ Probe `tests/postgres/merchant-position.test.ts` › every account stands for it
 
 ```text
 AssertionError [ERR_ASSERTION]: the answer keeps a place for an account that this key may not see
+```
+
+## U861 — A merchant is told of payments that wait for somebody else
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: true /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › a payment that needs a checker comes with what the checker's commands take: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: AWAIT_DISPATCH is not in the contract
+```
+
+## U862 — A payment that only the merchant can cancel is not in its list
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: x.next_action = 'APPROVE' /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › a payment that can no longer go out waits to be cancelled: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   [
+-     '<uuid>',
+-     'CANCEL',
+-     null
+-   ]
+- ]
+```
+
+## U863 — The payment that was accepted first comes first, whenever its hold ends
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: ORDER BY x.waits_since, x.subject_id /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › the one whose hold ends first comes first: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     '<uuid>',
+      '<uuid>',
+      '<uuid>',
+-     '<uuid>'
+    ],
+    0
+  ]
+```
+
+## U864 — A short answer does not say that more payments wait
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: 0 /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › the one whose hold ends first comes first: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      '<uuid>',
+      '<uuid>'
+    ],
++   0
+-   1
+  ]
+```
+
+## U865 — A payment comes without the digest that its checker has to name
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: NULL /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › a payment that needs a checker comes with what the checker's commands take: **failed**
+
+```text
+Error [KernelError]: approve_payout: VR409 the approved digest does not match the instruction
+```
+
+## U866 — A payment that has to be cancelled seems to wait for a checker
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: CASE WHEN true /* UNSAFE */ THEN`
+
+Probe `tests/postgres/merchant-work.test.ts` › a payment that can no longer go out waits to be cancelled: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      '<uuid>',
+      'CANCEL',
++     {
++       high_value: null,
++       new_beneficiary: null,
++       over_beneficiary_velocity: null,
++       over_velocity: null,
++       possible_reissue: null
++     }
+```
+
+## U867 — A settlement that nobody has sent is on its way
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: x.state IN ('APPROVED', 'COMMITTED', 'PARTIAL') /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › what was sent, what of it has arrived, and whether the rest is late: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nothing has left for the bank yet
++ actual - expected
+
++ [
++   {
++     arrived: '0',
++     batch_id: '<uuid>',
++     due_at: '<time>',
++     outstanding: '50',
++     overdue: true,
++     sent_at: null,
++     total: '50'
++   },
++   {
+```
+
+## U868 — What has arrived is still outstanding
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: s.total::text /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › what was sent, what of it has arrived, and whether the rest is late: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    '<uuid>',
+    '100',
+    '70',
++   '100',
+-   '30',
+    false
+  ]
+```
+
+## U869 — A settlement is never late
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: false /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › what was sent, what of it has arrived, and whether the rest is late: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      '<uuid>',
+      '50',
+      '0',
+      '50',
++     false
+-     true
+    ],
+    [
+      '<uuid>',
+```
+
+## U870 — The settlement that was sent first comes first, whenever it is due
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: ORDER BY x.committed_at, x.batch_id /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › what was sent, what of it has arrived, and whether the rest is late: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     '<uuid>',
++     '100',
++     '0',
++     '100',
++     false
++   ],
++   [
+      '<uuid>',
+      '50',
+```
+
+## U871 — A short answer does not say that more settlements are on their way
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: 0 /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › what was sent, what of it has arrived, and whether the rest is late: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      [
+        '<uuid>',
+        '50',
+...
+    ],
++   0
+-   1
+  ]
+```
+
+## U872 — The settlements of one account stand in the list of every account
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › every account has a list of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      '<uuid>',
+      '<uuid>'
+    ],
++   [
++     '<uuid>'
++   ]
+-   []
+  ]
+```
+
+## U873 — After a restore a merchant is told what waited when the backup was made
+
+Mirrors the foundation's control: Recovery: "remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.merchant_work_answer: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/merchant-work.test.ts` › after a restore nobody knows what waits before the merchant has resumed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery/, but the command succeeded: [{"book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[],"settlements":[],"more_payments":0,"more_settlements":0}]
+```
+
+## U874 — The answer has a list for the accounts of every merchant
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_answer: /* UNSAFE */`
+
+Held: row-level security on vr.book, forced on the kernel's owner, still shows a login only its own tenant's books.
+
+Probe `tests/postgres/merchant-work.test.ts` › every account has a list of its own: **passed**
+
+## U875 — The answer has a list for the accounts of every merchant, and row-level security hides none of them
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_answer: /* UNSAFE */`
+- `policy tenant_scope on vr.book: USING (true)`
+
+Probe `tests/postgres/merchant-work.test.ts` › every account has a list of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the answer does not have one list for each account of the merchant
+
+3 !== 2
+```
+
+## U876 — A key that may only pay learns what waits for the merchant
+
+Mirrors the foundation's control: API keys: "narrow scopes".
+
+Edits:
+
+- `vr_api.merchant_work: vr.require_caller(ARRAY['api']) /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › a key of the merchant that may read, and nobody else; what it is asked has to make sense: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include read/, but the command succeeded: [{"book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[],"settlements":[],"more_payments":0,"more_settlements":0}]
+```
+
+## U877 — One answer may be as long as somebody asks for
+
+Edits:
+
+- `vr_api.merchant_work: p_limit IS NULL /* UNSAFE */`
+
+Probe `tests/postgres/merchant-work.test.ts` › a key of the merchant that may read, and nobody else; what it is asked has to make sense: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /1-1000/, but the command succeeded: {"as_of":"<time>","books":[{"book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[],"settlements":[],"more_payments":0,"more_settlements":0}]}
+```
+
+## U878 — A checker is not told to whom the money goes
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: NULL /* UNSAFE */,`
+
+Probe `tests/postgres/merchant-work.test.ts` › a payment that needs a checker comes with what the checker's commands take: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    amount: '600',
++   destination_digest: null,
+-   destination_digest: '<hex>',
+    direction: 'PAYOUT',
+    fee_cap: '7',
+    instruction_id: '<uuid>',
+    merchant_ref: 'rent-1',
+    method: 'MTN_MOMO_GH',
+```
+
+## U879 — Whether one payment may have been sent is looked up among all that were ever sent
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `db/migrations/0060_merchant_work.sql: EXISTS (SELECT 1 FROM vr.send_authorization z WHERE z.instruction_id = w.instruction_id) /* UNSAFE */`
+
+Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of a table until PostgreSQL has looked at it
+```
+
+## U880 — A merchant that asks what waits for it reads every payment that waits for others
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `db/migrations/0060_merchant_work.sql: interval '1 second', false /* UNSAFE */)`
+
+Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of a table until PostgreSQL has looked at it
 ```

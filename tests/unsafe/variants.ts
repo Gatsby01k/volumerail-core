@@ -150,6 +150,7 @@ const T = {
   month: 'tests/unit/month-check.test.ts',
   groups: 'tests/postgres/evidence-groups.test.ts',
   position: 'tests/postgres/merchant-position.test.ts',
+  home: 'tests/postgres/merchant-work.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -736,7 +737,7 @@ const ENDPOINT = { file: T.notifications, test: 'a channel\'s endpoint is a publ
 const OPERATIONS_HOME = 'Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, '
                       + 'then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time"';
 const STEP_OF_PAYMENT = 'vr.next_step(vr.payment_order,vr.execution_instruction,vr.reservation,vr.book,text,timestamp with time zone)';
-const WAITING_PAYMENTS = 'vr.waiting_payments(vr.tenant,vr.book,timestamp with time zone,interval,interval)';
+const WAITING_PAYMENTS = 'vr.waiting_payments(vr.tenant,vr.book,timestamp with time zone,interval,interval,boolean)';
 const WAITING_MONEY = 'vr.waiting_money(vr.book,timestamp with time zone,interval)';
 const WAITING_CASES = 'vr.waiting_cases(vr.tenant,vr.book,timestamp with time zone,interval)';
 const WORK_OF_BOOK = 'vr.work_of_book(vr.tenant,vr.book,timestamp with time zone,interval,interval,integer)';
@@ -773,6 +774,17 @@ const TAKEN_WITHOUT_REASON = { file: T.position, test: 'money that the processor
 const EACH_REASON = { file: T.position, test: 'each reason by itself, as the command that is refused says it' };
 const BEFORE_THE_FIRST = { file: T.position, test: 'nobody has confirmed anything before the first complete statement' };
 const AS_OLD_AS_THE_LAST = { file: T.position, test: 'it is as old as the last statement that follows the others without a hole' };
+// What waits for a merchant (0060).
+const MERCHANT_WORK = 'db/migrations/0060_merchant_work.sql';
+const MERCHANT_LIST = 'vr.merchant_work_of_book(vr.tenant,vr.book,timestamp with time zone,integer)';
+const MERCHANT_ANSWER = 'vr.merchant_work_answer(uuid,timestamp with time zone,integer)';
+const NEEDS_ME = 'Product architecture, merchant home: "which payments need my action; what is due in settlement"';
+const FOR_THE_CHECKER = { file: T.home, test: 'a payment that needs a checker comes with what the checker\'s commands take' };
+const FIRST_TO_END = { file: T.home, test: 'the one whose hold ends first comes first' };
+const TO_BE_CANCELLED = { file: T.home, test: 'a payment that can no longer go out waits to be cancelled' };
+const A_LIST_OF_ITS_OWN = { file: T.home, test: 'every account has a list of its own' };
+const ON_ITS_WAY = { file: T.home, test: 'what was sent, what of it has arrived, and whether the rest is late' };
+const WHO_MAY_ASK = { file: T.home, test: 'a key of the merchant that may read, and nobody else; what it is asked has to make sense' };
 const DURABLE_INBOX = 'Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt"';
 const NEXT_ACTION = 'Data model, Inbox/Outbox/Job: "Durable unique message IDs, payload hashes, consumer/version, next action, retries; no '
                   + 'money inferred from job success"';
@@ -11727,6 +11739,217 @@ const LISTED: UnsafeVariant[] = [
       { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' },
     ],
     probes: [{ file: T.position, test: 'every account stands for itself' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U861',
+    title: 'A merchant is told of payments that wait for somebody else',
+    property: 'What waits for the merchant is in its list, and nothing else',
+    foundation: NEEDS_ME,
+    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: `x.owner = 'merchant'`, replace: 'true /* UNSAFE */' }],
+    probes: [FOR_THE_CHECKER],
+    expect: 'killed',
+  },
+  {
+    id: 'U862',
+    title: 'A payment that only the merchant can cancel is not in its list',
+    property: 'What waits for the merchant is in its list, and nothing else',
+    foundation: NEEDS_ME,
+    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: `x.owner = 'merchant'`, replace: `x.next_action = 'APPROVE' /* UNSAFE */` }],
+    probes: [TO_BE_CANCELLED],
+    expect: 'killed',
+  },
+  {
+    id: 'U863',
+    title: 'The payment that was accepted first comes first, whenever its hold ends',
+    property: 'The payment whose hold ends first comes first',
+    foundation: NEEDS_ME,
+    edits: [{
+      kind: 'function', fn: MERCHANT_LIST,
+      find: 'ORDER BY x.escalate_at, x.waits_since, x.subject_id',
+      replace: 'ORDER BY x.waits_since, x.subject_id /* UNSAFE */',
+    }],
+    probes: [FIRST_TO_END],
+    expect: 'killed',
+  },
+  {
+    id: 'U864',
+    title: 'A short answer does not say that more payments wait',
+    property: 'Whatever an answer leaves out is counted',
+    foundation: NEEDS_ME,
+    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: 'greatest((SELECT count(*) FROM w) - p_limit, 0)', replace: '0 /* UNSAFE */' }],
+    probes: [FIRST_TO_END],
+    expect: 'killed',
+  },
+  {
+    id: 'U865',
+    title: 'A payment comes without the digest that its checker has to name',
+    property: 'The answer has all that the next command takes',
+    foundation: NEEDS_ME,
+    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: 'i.payload_digest', replace: 'NULL /* UNSAFE */' }],
+    probes: [FOR_THE_CHECKER],
+    expect: 'killed',
+  },
+  {
+    id: 'U866',
+    title: 'A payment that has to be cancelled seems to wait for a checker',
+    property: 'Only a payment that waits for a checker says why',
+    foundation: NEEDS_ME,
+    edits: [{
+      kind: 'function', fn: MERCHANT_LIST,
+      find: `CASE WHEN w.next_action = 'APPROVE' THEN`,
+      replace: 'CASE WHEN true /* UNSAFE */ THEN',
+    }],
+    probes: [TO_BE_CANCELLED],
+    expect: 'killed',
+  },
+  {
+    id: 'U867',
+    title: 'A settlement that nobody has sent is on its way',
+    property: 'Only what has left for the bank is on its way',
+    foundation: NEEDS_ME,
+    edits: [{
+      kind: 'function', fn: MERCHANT_LIST,
+      find: `x.state IN ('COMMITTED', 'PARTIAL')`,
+      replace: `x.state IN ('APPROVED', 'COMMITTED', 'PARTIAL') /* UNSAFE */`,
+    }],
+    probes: [ON_ITS_WAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U868',
+    title: 'What has arrived is still outstanding',
+    property: 'What is outstanding is what was sent less what has arrived',
+    foundation: NEEDS_ME,
+    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: '(s.total - s.discharged_total)::text', replace: 's.total::text /* UNSAFE */' }],
+    probes: [ON_ITS_WAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U869',
+    title: 'A settlement is never late',
+    property: 'Money that should have arrived and has not is told as late',
+    foundation: NEEDS_ME,
+    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: 's.due_at <= p_at', replace: 'false /* UNSAFE */' }],
+    probes: [ON_ITS_WAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U870',
+    title: 'The settlement that was sent first comes first, whenever it is due',
+    property: 'The settlement that is due first comes first',
+    foundation: NEEDS_ME,
+    edits: [{
+      kind: 'function', fn: MERCHANT_LIST,
+      find: 'ORDER BY x.due_at, x.committed_at, x.batch_id',
+      replace: 'ORDER BY x.committed_at, x.batch_id /* UNSAFE */',
+    }],
+    probes: [ON_ITS_WAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U871',
+    title: 'A short answer does not say that more settlements are on their way',
+    property: 'Whatever an answer leaves out is counted',
+    foundation: NEEDS_ME,
+    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: 'greatest((SELECT count(*) FROM s) - p_limit, 0)', replace: '0 /* UNSAFE */' }],
+    probes: [ON_ITS_WAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U872',
+    title: 'The settlements of one account stand in the list of every account',
+    property: 'Every account has a list of its own',
+    foundation: NEEDS_ME,
+    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: 'AND x.book_id = (b).book_id', replace: '/* UNSAFE */' }],
+    probes: [A_LIST_OF_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U873',
+    title: 'After a restore a merchant is told what waited when the backup was made',
+    property: 'After a restore there is no list before two people have resumed the merchant',
+    foundation: 'Recovery: "remain paused and treat exposure as unknown"',
+    edits: [{ kind: 'function', fn: MERCHANT_ANSWER, find: 'IF vr.awaits_recovery_resume(t) THEN', replace: 'IF false THEN -- UNSAFE' }],
+    probes: [{ file: T.home, test: 'after a restore nobody knows what waits before the merchant has resumed' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U874',
+    title: 'The answer has a list for the accounts of every merchant',
+    property: 'A merchant sees its own payments and nobody else\'s',
+    foundation: NEEDS_ME,
+    edits: [{ kind: 'function', fn: MERCHANT_ANSWER, find: 'b.tenant_id = p_tenant AND', replace: '/* UNSAFE */' }],
+    probes: [A_LIST_OF_ITS_OWN],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U875',
+    title: 'The answer has a list for the accounts of every merchant, and row-level security hides none of them',
+    property: 'A merchant sees its own payments and nobody else\'s',
+    foundation: NEEDS_ME,
+    edits: [
+      { kind: 'function', fn: MERCHANT_ANSWER, find: 'b.tenant_id = p_tenant AND', replace: '/* UNSAFE */' },
+      { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' },
+    ],
+    probes: [A_LIST_OF_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U876',
+    title: 'A key that may only pay learns what waits for the merchant',
+    property: 'Whoever may not read learns nothing of the payments',
+    foundation: 'API keys: "narrow scopes"',
+    edits: [{
+      kind: 'function', fn: 'vr_api.merchant_work(integer)',
+      find: `vr.require_api_scope('read')`,
+      replace: `vr.require_caller(ARRAY['api']) /* UNSAFE */`,
+    }],
+    probes: [WHO_MAY_ASK],
+    expect: 'killed',
+  },
+  {
+    id: 'U877',
+    title: 'One answer may be as long as somebody asks for',
+    property: 'One answer shows at most a thousand payments of an account',
+    edits: [{
+      kind: 'function', fn: 'vr_api.merchant_work(integer)',
+      find: 'p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 1000',
+      replace: 'p_limit IS NULL /* UNSAFE */',
+    }],
+    probes: [WHO_MAY_ASK],
+    expect: 'killed',
+  },
+  {
+    id: 'U878',
+    title: 'A checker is not told to whom the money goes',
+    property: 'The answer has all that somebody needs to decide',
+    foundation: NEEDS_ME,
+    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: 'y.destination_digest,', replace: 'NULL /* UNSAFE */,' }],
+    probes: [FOR_THE_CHECKER],
+    expect: 'killed',
+  },
+  {
+    id: 'U879',
+    title: 'Whether one payment may have been sent is looked up among all that were ever sent',
+    property: 'What a command reads does not grow in a new database either, before PostgreSQL has looked at it',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'source', file: MERCHANT_WORK,
+      find: '(SELECT count(*) FROM vr.send_authorization z WHERE z.instruction_id = w.instruction_id) > 0',
+      replace: 'EXISTS (SELECT 1 FROM vr.send_authorization z WHERE z.instruction_id = w.instruction_id) /* UNSAFE */',
+    }],
+    probes: [NEW_DATABASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U880',
+    title: 'A merchant that asks what waits for it reads every payment that waits for others',
+    property: 'What a command reads does not grow in a new database either, before PostgreSQL has looked at it',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'source', file: MERCHANT_WORK, find: `interval '1 second', true)`, replace: `interval '1 second', false /* UNSAFE */)` }],
+    probes: [NEW_DATABASE],
     expect: 'killed',
   },
 ];

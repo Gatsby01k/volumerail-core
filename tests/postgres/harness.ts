@@ -1206,6 +1206,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertEvidence(book, db);
   await assertQueue(book, db);
   await assertPosition(book, db);
+  await assertMerchantWork(book, db);
 }
 
 /** One account of a merchant at a processor, as merchant_position shows it (0059). */
@@ -1223,6 +1224,17 @@ export const GATE: Record<string, RegExp> = {
   STATEMENTS: /^outgoing payments wait for a complete statement of the processor's account: /,
 };
 
+/** A key by which the merchant of this tenant may read, and null if it has none or gets no answer after a restore. */
+const READER = `(SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
+                  WHERE l.tenant_id = t.tenant_id AND 'read' = ANY (l.scopes) AND NOT vr.awaits_recovery_resume(t))`;
+/** What that key is told, in the transaction of the connection. Row-level security hides some accounts from it (0009). */
+async function toldTo<T>(c: pg.PoolClient, key: string, call: string): Promise<T> {
+  await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(key)}`);
+  const { rows: [r] } = await c.query<{ a: T }>(`SELECT vr_api.${call} AS a`);
+  await c.query('SET LOCAL SESSION AUTHORIZATION DEFAULT');
+  return r!.a;
+}
+
 /** What a merchant is told about its money (0059), against the books: by its own key, from which row-level security hides some accounts,
  *  or by the function if it has no such key. The parts are the accounts, and add up to the claim. What can go out is what the gate and
  *  the two accounts that every payment takes from would let through. What is confirmed is the last statement that follows the first one
@@ -1234,8 +1246,7 @@ export async function assertPosition(book: string, db: pg.Pool = admin): Promise
     await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
     const { rows: [r] } = await c.query<{ p: Position; key: string | null; money: Record<string, string>; shown: Position['confirmed'] }>(`
       SELECT vr.position_of_book(t, b, statement_timestamp()) AS p,
-             (SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
-               WHERE l.tenant_id = t.tenant_id AND 'read' = ANY (l.scopes) AND NOT vr.awaits_recovery_resume(t)) AS key,
+             ${READER} AS key,
              (SELECT jsonb_object_agg(a.chart_code, x.balance::text) FROM vr.account a JOIN vr.account_balance x USING (account_id)
                WHERE a.book_id = b.book_id) AS money,
              (SELECT jsonb_build_object('until', vr.utc_text(s.until), 'balance', x.closing_balance::text, 'comparison', k.state,
@@ -1248,12 +1259,7 @@ export async function assertPosition(book: string, db: pg.Pool = admin): Promise
        WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
     if (!r) return; // a book of VolumeRail itself
     let { p } = r;
-    if (r.key) {
-      await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(r.key)}`);
-      const { rows: [mine] } = await c.query<{ a: { books: Position[] } }>('SELECT vr_api.merchant_position() AS a');
-      await c.query('SET LOCAL SESSION AUTHORIZATION DEFAULT');
-      p = mine!.a.books.find((b) => b.book_id === book)!;
-    }
+    if (r.key) p = (await toldTo<{ books: Position[] }>(c, r.key, 'merchant_position()')).books.find((b) => b.book_id === book)!;
     const held = (chart: string) => BigInt(r.money?.[chart] ?? 0);
     const parts = { available: 'M200', pending: 'M210', held: 'M220', in_flight: 'M230', settling: 'M240', frozen: 'M250' } as const;
     for (const [part, chart] of Object.entries(parts)) assert.equal(p[part as keyof typeof parts], String(held(chart)), `${part} is not ${chart}`);
@@ -1268,6 +1274,44 @@ export async function assertPosition(book: string, db: pg.Pool = admin): Promise
     const { age_seconds, ...said } = p.confirmed ?? { age_seconds: null };
     assert.deepEqual(p.confirmed && said, r.shown, 'something else is confirmed');
     if (p.confirmed) assert.ok(age_seconds! >= 0);
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
+}
+
+/** What waits for a merchant in one of its accounts, and what is on its way to its bank, as merchant_work shows it (0060). */
+export interface MerchantWork {
+  book_id: string; asset_id: string; more_payments: number; more_settlements: number;
+  payments: { order_id: string; merchant_ref: string; direction: string; amount: string; fee_cap: string; method: string | null;
+              destination_digest: string | null; next_action: string; waits_since: string; until: string; instruction_id: string;
+              payload_digest: string; review: Review | null }[];
+  settlements: { batch_id: string; total: string; arrived: string; outstanding: string; sent_at: string; due_at: string; overdue: boolean }[];
+}
+
+/** What the merchant's own key is told to do (0060), against the queue of operations and the books: the same payments that the queue
+ *  gives to the merchant, each with the instruction and the digest that its command takes, and what has not arrived is what is settling. */
+export async function assertMerchantWork(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.merchant_work') IS NOT NULL`, [], db)) return; // a database before 0060
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const { rows: [r] } = await c.query<{ key: string | null }>(
+      `SELECT ${READER} AS key FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
+    if (!r?.key) return;
+    const { as_of, books } = await toldTo<{ as_of: string; books: MerchantWork[] }>(c, r.key, 'merchant_work(1000)');
+    const mine = books.find((b) => b.book_id === book)!;
+    const { rows } = await c.query(`
+      SELECT i.order_id, q->>'next_action' AS next_action, i.instruction_id, i.payload_digest
+        FROM vr.book b JOIN vr.tenant t USING (tenant_id),
+             jsonb_array_elements(vr.work_of_book(t, b, $2, '7 days', '7 days', 100000)->'items') q
+             JOIN vr.execution_instruction i ON i.order_id = (q->>'subject_id')::uuid
+       WHERE b.book_id = $1 AND q->>'owner' = 'merchant'`, [book, as_of]);
+    const inOrder = (x: { order_id: string }[]) => [...x].sort((a, b) => (a.order_id < b.order_id ? -1 : 1));
+    assert.deepEqual(inOrder(mine.payments.map(({ order_id, next_action, instruction_id, payload_digest }) =>
+      ({ order_id, next_action, instruction_id, payload_digest }))), inOrder(rows), 'the merchant and operations are told different things');
+    const settling = (await c.query<{ m: string }>(`SELECT coalesce(vr.balance_of($1, 'M240'), 0)::text AS m`, [book])).rows[0]!.m;
+    assert.equal(String(mine.settlements.reduce((sum, s) => sum + BigInt(s.outstanding), 0n)), settling, 'what has not arrived is not what is settling');
   } finally {
     await c.query('ROLLBACK');
     c.release();

@@ -1,6 +1,6 @@
 {
   "$comment": "What an adapter of a processor has to know and to say (migration 0048). An integration is one adapter with one version of the processor's interface and one method pack, written adapter/interface/pack. Provisioning records, version by version, what is known of its guarantees, each time with the evidence. What nobody recorded is UNKNOWN, and the kernel refuses every command that asks for a guarantee whose answer is not YES. No payment gets around that. The first adapter speaks to the fake processor of the tests and is held to this; P0 has none for a real processor. tests/contract/certification.ts tries each guarantee in a processor's sandbox. asked_by names every command that asks for a guarantee, and a test finds them in the functions of the database. Source: Master Foundation v1.2.0, system architecture §4, §5, §8 and §9, and the questions to a provider (RFI04, RFI05, RFI06 and RFI08).",
-  "version": "p0-2026-12-27.2",
+  "version": "p0-2026-12-27.3",
   "answers": {
     "YES": "documented for this integration and tested; the only answer that permits anything",
     "YES_WITH_CONDITIONS": "holds only under conditions. The kernel cannot check them, so it permits nothing; an adapter that reports only what meets them has the answer YES",
@@ -21,7 +21,7 @@
       "integration": "adapter/interface/pack, in lower case",
       "in_force": "whether new payments are written for it from now on",
       "guarantees": "an answer for each guarantee below; one that is left out is UNKNOWN",
-      "resend_seconds": "how long after its first send the same request is taken once: exactly when SAME_REQUEST_ONCE is YES. It is counted from the first answer of authorize_send, so record less than the processor promises, by the longest time that a request can be on its way",
+      "resend_seconds": "how long after its first send the same request is taken once: exactly when SAME_REQUEST_ONCE is YES. It is counted from the first time that the request was handed out, so record less than the processor promises, by the longest time that a request can be on its way",
       "evidence_ref": "where the evidence for the answers is kept"
     }
   },
@@ -29,7 +29,7 @@
     "SAME_REQUEST_ONCE": {
       "meaning": "the same request under the same provider_execution_id is executed at most once, however often it arrives within resend_seconds after it was first sent",
       "without_it": "a request is handed out for one send only; after that the payment waits for evidence",
-      "asked_by": ["authorize_send"]
+      "asked_by": ["commit_dispatch", "authorize_send"]
     },
     "REJECTION_IS_FINAL": {
       "meaning": "a payment that the adapter reports as NO_EXECUTION can never be executed later, also not by a delayed or repeated request; an error code or the receipt of a cancellation is no such proof",
@@ -68,7 +68,7 @@
     }
   },
   "instruction": {
-    "$comment": "The payload that authorize_send hands out, which the kernel never changes; payload_digest is its SHA-256. Amounts are strings of minor units. reissue_of_order_id and integration are left out when there are none.",
+    "$comment": "The payload that is handed out for a send, which the kernel never changes; payload_digest is its SHA-256. Amounts are strings of minor units. reissue_of_order_id and integration are left out when there are none.",
     "fields": {
       "instruction_id": "the kernel's id of the instruction",
       "provider_execution_id": "the reference under which the processor knows the payment: the same one in every send",
@@ -86,7 +86,8 @@
     }
   },
   "send": {
-    "$comment": "authorize_send hands out the payload for one send; the kernel transmits nothing itself.",
+    "$comment": "Each of the two commands hands out the payload for one send; the kernel transmits nothing itself. commit_dispatch with a send key commits the dispatch and hands out its first send in one step, and for a payment that is committed already it does what authorize_send does (0053). Without a key it only commits.",
+    "commands": ["commit_dispatch", "authorize_send"],
     "fields": {
       "instruction_id": "the payment",
       "send_key": "the sender's own name for this send, 8 to 200 characters, which it writes down before it asks"

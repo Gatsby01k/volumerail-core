@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { MIGRATIONS_DIR } from '../../db/migrate.ts';
-import { COMMANDS } from '../../modules/finance/kernel.ts';
+import { COMMANDS, type Command } from '../../modules/finance/kernel.ts';
 import {
   admin, beneficiary, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith, row, sha, uid, uuid,
 } from './harness.ts';
@@ -18,7 +18,7 @@ interface Errors { codes: Record<string, string> }
 interface Integration {
   answers: Record<string, string>; status: Record<string, string>; record: { fields: Record<string, string> };
   guarantees: Record<string, { asked_by: string[] }>; instruction: { fields: Record<string, string> };
-  send: { fields: Record<string, string>; answer: string[] };
+  send: { commands: Command[]; fields: Record<string, string>; answer: string[] };
   evidence: { sources: object; authenticity: object; assertions: Record<string, { needs: string[]; refuses?: string[] }> };
   statement: { fields: string[]; line_event_types: string[] }; dispatch_receipt: { fields: string[] }; events: string;
 }
@@ -152,7 +152,7 @@ describe('contracts', () => {
     assert.deepEqual(await values('vr.observation', 'observation_assertion_check'), Object.keys(c.evidence.assertions).sort());
     assert.deepEqual(await values('vr.statement_line', 'statement_line_event_type_check'), [...c.statement.line_event_types].sort());
     assert.deepEqual(await parameters('record_statement'), c.statement.fields);
-    assert.deepEqual(await parameters('authorize_send'), Object.keys(c.send.fields));
+    for (const command of c.send.commands) assert.deepEqual(await parameters(command), Object.keys(c.send.fields), command);
     assert.deepEqual(await parameters('reconstruct_dispatch'), c.dispatch_receipt.fields);
     assert.equal(c.events, 'contracts/events.json');
 
@@ -185,10 +185,12 @@ describe('contracts', () => {
     const first = await pay();
     await w.api.call('cancel_order', [first.order_id]);
     const again = await pay(first.order_id);
-    await w.gateway.call('commit_dispatch', [again.instruction_id]);
-    const sent = await w.gateway.call<{ payload: object }>('authorize_send', [again.instruction_id, `send-${uid()}`]);
-    assert.deepEqual(Object.keys(sent).sort(), [...c.send.answer].sort());
-    assert.deepEqual(Object.keys(sent.payload).sort(), Object.keys(c.instruction.fields).sort());
+    const key = `send-${uid()}`;
+    for (const command of c.send.commands) {
+      const sent = await w.gateway.call<{ payload: object }>(command, [again.instruction_id, key]);
+      assert.deepEqual(Object.keys(sent).sort(), [...c.send.answer].sort(), command);
+      assert.deepEqual(Object.keys(sent.payload).sort(), Object.keys(c.instruction.fields).sort(), command);
+    }
   });
 
   test('every kernel error code is documented in contracts/errors.json', () => {

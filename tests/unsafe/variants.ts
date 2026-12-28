@@ -10,7 +10,7 @@
 // as written in db/migrations. A variant whose text no longer occurs exactly once stops the run:
 // the guard has changed and the variant must be reviewed with it. A grant edit gives a runtime
 // group back SELECT on a whole table, as a careless later grant would. An index edit drops an index, or puts
-// another one in its place, and a statistics edit lets plans expect a merchant of average size in a table again:
+// another one in its place, and a statistics edit lets plans expect a merchant, or an account, of average size in a table again:
 // nothing becomes wrong, only slower with every day of work. A source edit changes a file of the sender, the
 // evidence worker or the adapter in a copy of the sources.
 
@@ -50,6 +50,8 @@ export interface StatisticsEdit {
   kind: 'statistics';
   /** a kernel table, e.g. vr.journal, that loses what 0051 says of its merchants */
   table: string;
+  /** the column by which it is read, if that is not the merchant */
+  column?: string;
 }
 
 export interface SourceEdit {
@@ -135,6 +137,8 @@ const T = {
   adapter: 'tests/contract/adapter.test.ts',
   boundedReads: 'tests/postgres/bounded-reads.test.ts',
   continued: 'tests/postgres/continued-comparison.test.ts',
+  completeStatements: 'tests/postgres/complete-statements.test.ts',
+  heldBooks: 'tests/postgres/held-books.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
@@ -238,6 +242,7 @@ const LINKED_CREDIT = 'J16: "Linked credit note; original journal retained"';
 const APPROVE_REVERSAL = 'vr_api.approve_payment_reversal(uuid,text)';
 const REPORT_REVERSAL = 'vr_api.report_payment_reversal(uuid)';
 const MOVEMENT_REPLAY = 'vr.movement_replay(uuid,uuid,text,text,numeric,uuid)';
+const MOVEMENT_NOW = 'vr.movement_now(uuid,text)';
 const REVERSAL_DIGEST = 'vr.payment_reversal_digest(vr.approval_proposal)';
 const RETURNED = { file: T.paymentReversals, test: 'a report opens the case, the statement confirms it' };
 const RETURN_SCOPE = { file: T.paymentReversals, test: 'only what an execution took is returned' };
@@ -447,11 +452,13 @@ const PAYMENT_STATUS = 'vr_api.payment_status(uuid)';
 const PAYMENT_VIEW = 'vr.payment_view(uuid,uuid,timestamp with time zone)';
 const PAYMENT_ACCOUNTS = 'vr.payment_accounts(vr.execution_instruction)';
 const PAYMENT_ACCOUNT = 'vr.payment_account(vr.execution_instruction,uuid)';
-const PAYMENT_MOVEMENTS = 'vr.payment_movements(vr.execution_instruction,uuid,uuid[],timestamp with time zone)';
-const PAYMENT_CLAIMS = 'vr.payment_claims(vr.execution_instruction,uuid,text[],boolean,uuid[],timestamp with time zone)';
+const PAYMENT_MOVEMENTS = 'vr.payment_movements(vr.execution_instruction,uuid,timestamp with time zone,timestamp with time zone)';
+const PAYMENT_CLAIMS = 'vr.payment_claims(vr.execution_instruction,uuid,text[],boolean,timestamp with time zone)';
 const PAYMENT_RECEIPT = 'vr.payment_receipt_contradicts(vr.execution_instruction)';
 const PAYMENT_INCIDENTS = 'vr.payment_incidents(vr.execution_instruction,uuid[],boolean)';
-const COMPLETE_STATEMENTS = 'vr.complete_statements(uuid)';
+const FOLLOW_STATEMENTS = 'vr.follow_statements(uuid,uuid,timestamp with time zone)';
+const FOLLOW_STATEMENT = 'vr.follow_statement()';
+const STATEMENTS_COMPLETE = 'vr.statements_complete(uuid)';
 const WHOLE_LIFE = { file: T.paymentStatus, test: 'one payout from its review to its match' };
 const AFTER_PROOF = { file: T.paymentStatus, test: 'a payment proven not executed may be paid again at once' };
 const NOBODY_DECIDED = { file: T.paymentStatus, test: 'evidence that nobody decided takes the permission' };
@@ -479,7 +486,7 @@ const RESTORED_AT = 'vr.payment_restored_at(vr.execution_instruction)';
 const NO_REFUND_REISSUE = 'Money and obligation flows, refund: "unknown refund cannot be reissued as a new payout"';
 const OLD_ORDERS = 'Migration, quarantine of old exposure: "No reissue of old unknown orders"';
 const NEXT_STEP = 'Major workflows, unknown execution: "explicit next action and owner"';
-const COMMIT_DISPATCH = 'vr_api.commit_dispatch(uuid)';
+const COMMIT_DISPATCH = 'vr_api.commit_dispatch(uuid,text)';
 const AUTHORIZE_SEND = 'vr_api.authorize_send(uuid,text)';
 const REQUIRE_REISSUE = 'vr.require_reissue(uuid,vr.book,uuid,uuid)';
 const PAYMENT_ATTEMPTS = 'vr.payment_attempts(uuid,uuid)';
@@ -669,8 +676,9 @@ const BACKOFF = { file: T.notifications, test: 'a failed attempt waits its backo
 const LONGEST_DUE = { file: T.notifications, test: 'a claim takes what has been due the longest' };
 const NOT_IN_TIME = 'Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; '
                   + 'evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load"';
+const EXPECTED: Probe = { file: T.boundedReads, test: 'is planned as if the merchant alone excluded nothing' };
 const BOUNDED: Probe = { file: T.boundedReads, test: 'does not grow with what the merchant has done before', large: true };
-const ONE_PERIOD: Probe = { file: T.boundedReads, test: 'a comparison reads its own period, after fifteen hundred others', large: true };
+const ONE_PERIOD: Probe = { file: T.boundedReads, test: 'a comparison reads its own period, and a payment the statements around it', large: true };
 const SAME_NAMES: Probe = { file: T.boundedReads, test: 'a line is looked up among those of its merchant', large: true };
 const DB_SEQUENCE = 'Data model: "Auditable time includes `occurred_at`, `observed_at`, `recorded_at`, DB sequence and source '
                   + 'watermark; client wall clocks never order financial truth"';
@@ -680,6 +688,23 @@ const COMES_AGAIN = { file: T.continued, test: 'a statement that comes in again 
 const BANK_HAS_IT = { file: T.continued, test: 'what the bank received and the processor never sent is missing until a statement shows it' };
 const NOT_SEEN_YET = { file: T.continued, test: 'a comparison that could not see a movement yet leaves it to the next one' };
 const IN_ORDER = { file: T.continued, test: 'whoever writes a movement, a statement or an allocation waits for the book' };
+const LOCKED_FACTS = 'Execution protocol, T4: "lock order, reservation, related accounts/obligation and recognition key"';
+const COMMON_BOUNDARY = 'Revocation and merchant-visible exceptions: "New creation, dispatch commitment and send authorization check '
+                      + 'the current tenant execution control under a common lock boundary"';
+const LOCK_PAYMENT = 'vr.lock_payment(uuid,uuid)';
+const RECORD_OUTCOME = 'vr_api.record_dispatch_outcome(uuid,text)';
+const AS_SAID = 'vr.recorded_as_said(vr.observation)';
+const EVIDENCE_MEANWHILE = { file: T.heldBooks, test: 'evidence of what is recorded already is answered while the book is held' };
+const OUTCOME_MEANWHILE = { file: T.heldBooks, test: 'the outcome of a send is recorded while the book is held' };
+const RESULT_STANDS = { file: T.heldBooks, test: 'the outcome of a send and the result of the payment wait for each other' };
+const ROWS_IN_ORDER = { file: T.heldBooks, test: 'the rows of a payment are taken in one order' };
+const FIRST_SEND = { file: T.heldBooks, test: 'with a send key it commits the dispatch and answers as authorize_send does' };
+const STOP_FOR_ALL = { file: T.heldBooks, test: 'what is refused commits nothing, and a stop holds for whoever asks again' };
+const FORGOTTEN_SEND = { file: T.processor, test: 'what the notes know as sent is held as in flight and not sent again' };
+const WEEKS = { file: T.completeStatements, test: 'seeded weeks' };
+const LAST_EXPORT = { file: T.completeStatements, test: 'a statement goes on from the last export of the one before it' };
+const AT_ONCE = { file: T.completeStatements, test: 'two that are written at the same time wait for each other' };
+const LOOKED_FOR = { file: T.paymentStatus, test: 'such a debit is looked for in every statement' };
 const LEASE = { file: T.notifications, test: 'a worker that dies loses its lease' };
 const CONTAINMENT = { file: T.notifications, test: 'a stolen payout key can neither add, disable' };
 const ENDPOINT = { file: T.notifications, test: 'a channel\'s endpoint is a public https address' };
@@ -4529,7 +4554,7 @@ const LISTED: UnsafeVariant[] = [
     property: 'After a correction the statement is the recorded fact, and the observation it replaced is a conflict',
     foundation: ONE_LINE,
     edits: [{
-      kind: 'function', fn: MOVEMENT_REPLAY,
+      kind: 'function', fn: MOVEMENT_NOW,
       find: "  IF m.classification = 'COLLECTION' THEN",
       replace: '  IF false THEN -- UNSAFE: replays do not follow the correction',
     }],
@@ -4762,7 +4787,7 @@ const LISTED: UnsafeVariant[] = [
     property: 'After a correction the statement is the recorded fact, and the observation it replaced is a conflict',
     foundation: ONE_LINE,
     edits: [{
-      kind: 'function', fn: MOVEMENT_REPLAY,
+      kind: 'function', fn: MOVEMENT_NOW,
       find: '  IF m.direction = \'DEBIT\' THEN',
       replace: '  IF false THEN -- UNSAFE: replays do not follow the correction',
     }],
@@ -5016,7 +5041,7 @@ const LISTED: UnsafeVariant[] = [
     property: 'After a correction the statement is the recorded fact, and the observation it replaced is a conflict',
     foundation: ONE_LINE,
     edits: [{
-      kind: 'function', fn: MOVEMENT_REPLAY,
+      kind: 'function', fn: MOVEMENT_NOW,
       find: '  SELECT * INTO m FROM vr.movement_in_force WHERE',
       replace: '  SELECT * INTO m FROM vr.external_movement WHERE -- UNSAFE: replays do not follow the correction\n   ',
     }],
@@ -5565,11 +5590,11 @@ const LISTED: UnsafeVariant[] = [
     property: 'Only a complete statement shows the account: not one whose pages are missing',
     foundation: MISSING_EVIDENCE,
     edits: [{
-      kind: 'function', fn: COVERAGE,
-      find: 's.state IN (\'MATCHED\', \'BREAKS\')',
-      replace: 's.state <> \'NOT_COMPARED\' /* UNSAFE: a hole in it does not matter */',
+      kind: 'function', fn: FOLLOW_STATEMENTS,
+      find: "EXIT WHEN NOT FOUND OR v_state = 'INCOMPLETE'",
+      replace: 'EXIT WHEN NOT FOUND /* UNSAFE: a hole in it does not matter */',
     }],
-    probes: [ONLY_COMPLETE],
+    probes: [ONLY_COMPLETE, NOT_WHOLE],
     expect: 'killed',
   },
   {
@@ -5578,11 +5603,11 @@ const LISTED: UnsafeVariant[] = [
     property: 'A statement shows the account once it was compared with the books',
     foundation: EVERY_PERIOD,
     edits: [{
-      kind: 'function', fn: COVERAGE,
-      find: 's.state IN (\'MATCHED\', \'BREAKS\')',
-      replace: 's.state <> \'INCOMPLETE\' /* UNSAFE: compared or not */',
+      kind: 'function', fn: FOLLOW_STATEMENTS,
+      find: "EXIT WHEN NOT FOUND OR v_state = 'INCOMPLETE'",
+      replace: "EXIT WHEN v_state = 'INCOMPLETE' /* UNSAFE: compared or not */",
     }],
-    probes: [ONLY_COMPLETE],
+    probes: [ONLY_COMPLETE, NOT_WHOLE],
     expect: 'killed',
   },
   {
@@ -5591,9 +5616,9 @@ const LISTED: UnsafeVariant[] = [
     property: 'What differs freezes the perimeter, and two people lift that; the stop is only for a statement that is not '
             + 'here',
     edits: [{
-      kind: 'function', fn: COVERAGE,
-      find: 's.state IN (\'MATCHED\', \'BREAKS\')',
-      replace: 's.state = \'MATCHED\' /* UNSAFE: breaks count as no statement */',
+      kind: 'function', fn: FOLLOW_STATEMENTS,
+      find: "v_state = 'INCOMPLETE'",
+      replace: "v_state <> 'MATCHED' /* UNSAFE: breaks count as no statement */",
     }],
     probes: [ONLY_COMPLETE],
     expect: 'killed',
@@ -5604,16 +5629,16 @@ const LISTED: UnsafeVariant[] = [
     property: 'The statements are complete until the first that is not',
     foundation: EVERY_PERIOD,
     edits: [{
-      kind: 'function', fn: COVERAGE,
-      find: 'bool_and(s.state IN (\'MATCHED\', \'BREAKS\')) OVER (ORDER BY s.period_from) AS so_far',
-      replace: 's.state IN (\'MATCHED\', \'BREAKS\') AS so_far /* UNSAFE: whatever came before */',
+      kind: 'function', fn: FOLLOW_STATEMENTS,
+      find: 'EXIT WHEN NOT FOUND OR v_next <> v_until',
+      replace: 'EXIT WHEN NOT FOUND /* UNSAFE: whatever is missing before it */',
     }],
-    probes: [LEAVES_HOLE],
+    probes: [LEAVES_HOLE, BEHIND_HOLE],
     expect: 'killed',
   },
   {
     id: 'U409',
-    title: 'A time without a statement is passed over',
+    title: 'Whoever decides is not shown a time without a statement',
     property: 'A new version of a statement that leaves a hole behind it ends what the statements show, whenever the later '
             + 'one was compared',
     foundation: WHOLE_STATEMENT,
@@ -5627,7 +5652,7 @@ const LISTED: UnsafeVariant[] = [
   },
   {
     id: 'U410',
-    title: 'An earlier version of a statement is read',
+    title: 'Whoever decides is shown an earlier version of a statement',
     property: 'A period is shown by the last export of it',
     edits: [{
       kind: 'function', fn: STATEMENT_CHAIN,
@@ -6543,8 +6568,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NO_RETRY,
     edits: [{
       kind: 'function', fn: PAYMENT_ACCOUNT,
-      find: 'm.debited = m.returned, s.complete, s.last_from)',
-      replace: 'm.debited = m.returned, s.complete, s.until /* UNSAFE: it ends after it */)',
+      find: 'm.debited = m.returned, s.last_from)',
+      replace: 'm.debited = m.returned, s.until /* UNSAFE: it ends after it */)',
     }],
     probes: [NOBODY_DECIDED],
     expect: 'killed',
@@ -6556,8 +6581,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NO_RETRY,
     edits: [{
       kind: 'function', fn: PAYMENT_CLAIMS,
-      find: 'WHERE s.statement_id = (n.l).statement_id AND ',
-      replace: 'WHERE s.statement_id = (n.l).statement_id AND s.statement_id = ANY (p_complete) /* UNSAFE */ AND ',
+      find: 'WHERE x.statement_id = (n.l).statement_id AND ',
+      replace: 'WHERE x.statement_id = (n.l).statement_id AND x.period_from <= p_last_from /* UNSAFE */ AND ',
     }],
     probes: [SHOWN_OTHERWISE],
     expect: 'killed',
@@ -6577,41 +6602,41 @@ const LISTED: UnsafeVariant[] = [
   },
   {
     id: 'U484',
-    title: 'A statement with a hole matches a payment',
+    title: 'Any statement matches a payment, whole or not',
     property: 'Only a complete statement matches a payment',
     foundation: NOT_ALL_MATCHED,
     edits: [{
-      kind: 'function', fn: COMPLETE_STATEMENTS,
-      find: 'c.state IN (\'MATCHED\', \'BREAKS\')',
-      replace: 'c.state <> \'NOT_COMPARED\' /* UNSAFE: a hole in it does not matter */',
+      kind: 'function', fn: PAYMENT_MOVEMENTS,
+      find: ' AND s.period_from <= p_last_from',
+      replace: ' /* UNSAFE: whole or not */',
     }],
-    probes: [NOT_WHOLE],
+    probes: [NOT_WHOLE, BEHIND_HOLE],
     expect: 'killed',
   },
   {
     id: 'U485',
-    title: 'A statement matches a payment before anybody compared it',
-    property: 'Only a statement that was compared matches a payment',
+    title: 'A line is a conflict of its payment before anybody compared its statement',
+    property: 'Only a complete statement says that the books lack a movement; until then the line waits to be looked into',
     foundation: NOT_ALL_MATCHED,
     edits: [{
-      kind: 'function', fn: COMPLETE_STATEMENTS,
-      find: 'c.state IN (\'MATCHED\', \'BREAKS\')',
-      replace: 'c.state <> \'INCOMPLETE\' /* UNSAFE: compared or not */',
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'coalesce(s.period_from <= p_last_from, false)',
+      replace: 'true /* UNSAFE: compared or not */',
     }],
-    probes: [NOT_WHOLE],
+    probes: [SHOWN_OTHERWISE],
     expect: 'killed',
   },
   {
     id: 'U486',
-    title: 'A statement behind a hole counts',
-    property: 'Each statement counts only if every one before it is complete: the debit can be in the hole',
-    foundation: NOT_ALL_MATCHED,
+    title: 'The next statement ends the search for a debit without a name, whole or not',
+    property: 'What a statement does not show, only a complete one after the result shows',
+    foundation: NO_RETRY,
     edits: [{
-      kind: 'function', fn: COMPLETE_STATEMENTS,
-      find: 'bool_and(c.state IN (\'MATCHED\', \'BREAKS\')) OVER (ORDER BY c.period_from)',
-      replace: 'c.state IN (\'MATCHED\', \'BREAKS\') /* UNSAFE: each on its own */',
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'c.period_from <= p_last_from\n                        AND c.period_from > greatest(',
+      replace: 'true /* UNSAFE: whole or not */\n                        AND c.period_from > greatest(',
     }],
-    probes: [BEHIND_HOLE],
+    probes: [LOOKED_FOR],
     expect: 'killed',
   },
   {
@@ -6968,10 +6993,10 @@ const LISTED: UnsafeVariant[] = [
     foundation: NO_RETRY,
     edits: [{
       kind: 'function', fn: PAYMENT_CLAIMS,
-      find: 'coalesce((SELECT min(c.period_from) FROM vr.statement c\n'
-          + '                                     WHERE c.statement_id = ANY (p_complete)\n'
-          + '                                       AND c.period_from > greatest(i.terminal_at, '
-          + 'vr.payment_restored_at(i))), \'infinity\')',
+      find: 'coalesce((SELECT c.period_from FROM vr.statement c\n'
+          + '                      WHERE c.perimeter_id = p_account AND c.period_from <= p_last_from\n'
+          + '                        AND c.period_from > greatest(i.terminal_at, vr.payment_restored_at(i))\n'
+          + "                      ORDER BY c.period_from LIMIT 1), 'infinity')",
       replace: 'i.terminal_at /* UNSAFE: the next one is another day */',
     }],
     probes: [UNNAMED_LINES],
@@ -6984,8 +7009,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NO_RETRY,
     edits: [{
       kind: 'function', fn: PAYMENT_ACCOUNT,
-      find: 'm.debited = m.returned, s.complete',
-      replace: 'm.debited = 0 /* UNSAFE: it has its debit */, s.complete',
+      find: 'm.debited = m.returned, s.last_from',
+      replace: 'm.debited = 0 /* UNSAFE: it has its debit */, s.last_from',
     }],
     probes: [UNNAMED_LINES],
     expect: 'killed',
@@ -7870,10 +7895,9 @@ const LISTED: UnsafeVariant[] = [
     property: 'What a statement does not show, it shows only if it is complete',
     foundation: CHECKSUM,
     edits: [{
-      kind: 'function', fn: STATEMENT_CHAIN,
-      find: 'coalesce((vr.integration_known(p_perimeter, NULL)).guarantees->>\'STATEMENT_IS_COMPLETE\' = '
-          + '\'YES\', false)',
-      replace: 'true /* UNSAFE */',
+      kind: 'function', fn: STATEMENTS_COMPLETE,
+      find: "     AND (vr.integration_known(p_perimeter, NULL)).guarantees->>'STATEMENT_IS_COMPLETE' = 'YES'",
+      replace: '     -- UNSAFE: whatever is known of the processor',
     }],
     probes: [LINE_MISSED],
     expect: 'killed',
@@ -8437,7 +8461,7 @@ const LISTED: UnsafeVariant[] = [
     property: 'A replay answers with the journal that is in force',
     foundation: RECOGNIZE_ONCE,
     edits: [{
-      kind: 'function', fn: MOVEMENT_REPLAY,
+      kind: 'function', fn: MOVEMENT_NOW,
       find: 'm.journal_id := vr.fee_journal(m.tenant_id, m.journal_id);',
       replace: 'NULL; -- UNSAFE: as it was recorded',
     }],
@@ -8529,13 +8553,13 @@ const LISTED: UnsafeVariant[] = [
   {
     id: 'U630',
     title: 'The sender goes on when the kernel refuses',
-    property: 'A payment is sent only on an answer of authorize_send',
+    property: 'A payment is sent only on an answer of commit_dispatch or authorize_send to its key',
     foundation: BLIND_RESEND,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `'authorize_send', [instructionId, last.key], attempts);
+      find: `[instructionId, last.key], attempts);
     await after('authorized');`,
-      replace: `'authorize_send', [instructionId, last.key], attempts)
+      replace: `[instructionId, last.key], attempts)
       .catch(async () => ({ payload: (await k.pool.query<{ payload: Instruction }>( // UNSAFE: it was committed, so it may go
         'SELECT payload FROM vr.execution_instruction WHERE instruction_id = $1', [instructionId])).rows[0]!.payload }));
     await after('authorized');`,
@@ -9342,6 +9366,378 @@ const LISTED: UnsafeVariant[] = [
       instead: 'CREATE INDEX statement_line_movement ON vr.statement_line (movement_ref, statement_id)',
     }],
     probes: [SAME_NAMES],
+    expect: 'killed',
+  },
+  {
+    id: 'U690',
+    title: 'The outcome of a send holds nothing',
+    property: 'What a payment has come to stands, whatever a sender reports of its request',
+    foundation: OUT_OF_ORDER,
+    edits: [{
+      kind: 'function', fn: LOCK_PAYMENT,
+      find: '  PERFORM 1 FROM vr.payment_order WHERE order_id = v_order FOR UPDATE;\n'
+          + '  PERFORM 1 FROM vr.execution_instruction WHERE instruction_id = p_instruction FOR UPDATE;',
+      replace: '  -- UNSAFE: it moves no money, so it holds nothing',
+    }],
+    probes: [RESULT_STANDS],
+    expect: 'killed',
+  },
+  {
+    id: 'U691',
+    title: 'The outcome of a send takes the instruction before the order',
+    property: 'Whoever holds rows of a payment has taken them in one order',
+    foundation: LOCKED_FACTS,
+    edits: [{
+      kind: 'function', fn: LOCK_PAYMENT,
+      find: '  PERFORM 1 FROM vr.payment_order WHERE order_id = v_order FOR UPDATE;\n'
+          + '  PERFORM 1 FROM vr.execution_instruction WHERE instruction_id = p_instruction FOR UPDATE;',
+      replace: '  PERFORM 1 FROM vr.execution_instruction WHERE instruction_id = p_instruction FOR UPDATE; -- UNSAFE: the other way round\n'
+             + '  PERFORM 1 FROM vr.payment_order WHERE order_id = v_order FOR UPDATE;',
+    }],
+    probes: [ROWS_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U692',
+    title: 'The outcome of a send waits for the book',
+    property: 'A book is held by what changes its money, and by nobody else',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: RECORD_OUTCOME,
+      find: '  PERFORM vr.lock_payment(c.tenant_id, p_instruction_id);',
+      replace: '  PERFORM vr.lock_instruction_chain(c.tenant_id, p_instruction_id); -- UNSAFE: as everybody else',
+    }],
+    probes: [OUTCOME_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U693',
+    title: 'Evidence of what is recorded already waits for the book',
+    property: 'A book is held by what changes its money, and by nobody else',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: AS_SAID,
+      find: '  IF m.amount = o.amount AND',
+      replace: '  IF false AND -- UNSAFE: only who holds the book may say so\n     m.amount = o.amount AND',
+    }],
+    probes: [EVIDENCE_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U694',
+    title: 'Evidence with another amount is answered as recorded',
+    property: 'What contradicts the books is refused, also when its movement is recorded already',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: AS_SAID,
+      find: '  IF m.amount = o.amount AND m.asset_id',
+      replace: '  IF m.asset_id -- UNSAFE: the reference says which movement it is\n    ',
+    }],
+    probes: [EVIDENCE_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U695',
+    title: 'Evidence in another currency is answered as recorded',
+    property: 'What contradicts the books is refused, also when its movement is recorded already',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: AS_SAID,
+      find: ' AND m.asset_id = o.asset_id',
+      replace: ' /* UNSAFE: the reference says which movement it is */',
+    }],
+    probes: [EVIDENCE_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U696',
+    title: 'Evidence of something else is answered as recorded',
+    property: 'What contradicts the books is refused, also when its movement is recorded already',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: AS_SAID,
+      find: ' AND f.assertion = o.assertion',
+      replace: ' -- UNSAFE: a debit is a debit',
+    }],
+    probes: [EVIDENCE_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U697',
+    title: 'Evidence that names another execution is answered as recorded',
+    property: 'What contradicts the books is refused, also when its movement is recorded already',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: AS_SAID,
+      find: '                    AND f.provider_execution_id IS NOT DISTINCT FROM o.provider_execution_id\n',
+      replace: '                    -- UNSAFE: whose debit it was is recorded already\n',
+    }],
+    probes: [EVIDENCE_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U698',
+    title: 'The fee of another collection is answered as recorded',
+    property: 'What contradicts the books is refused, also when its movement is recorded already',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: AS_SAID,
+      find: '                    AND f.related_movement_ref IS NOT DISTINCT FROM o.related_movement_ref\n',
+      replace: '                    -- UNSAFE: a fee is a fee\n',
+    }],
+    probes: [EVIDENCE_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U699',
+    title: 'A collection from another payer is looked up as recorded',
+    property: 'What says something else than the books is decided while the book is held',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: AS_SAID,
+      find: '                    AND f.payer_ref IS NOT DISTINCT FROM o.payer_ref',
+      replace: '                    -- UNSAFE: money is money\n                   ',
+    }],
+    probes: [EVIDENCE_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U700',
+    title: 'What the books could not explain is answered as recorded for a payment that has its name',
+    property: 'What contradicts the books is refused, also when its movement is recorded already',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: AS_SAID,
+      find: ' AND m.instruction_id IS NOT DISTINCT FROM vr.instruction_named(o.tenant_id, o)',
+      replace: ' /* UNSAFE: both name the same execution */',
+    }],
+    probes: [EVIDENCE_MEANWHILE, BOOKED],
+    expect: 'held',
+    heldBy: 'an instruction keeps the name that the processor knows it by, and an order whose debit is booked as an unexplained one '
+          + 'is not reconstructed (0036), so what names the same execution names the same payment',
+  },
+  {
+    id: 'U701',
+    title: 'The commit of a dispatch gives the payload again without asking what holds now',
+    property: 'A stop holds for whoever asks next, also under the same key',
+    foundation: COMMON_BOUNDARY,
+    edits: [{
+      kind: 'function', fn: COMMIT_DISPATCH,
+      find: '    IF p_send_key IS NOT NULL THEN\n      RETURN vr_api.authorize_send(p_instruction_id, p_send_key);\n    END IF;',
+      replace: '    IF p_send_key IS NOT NULL THEN -- UNSAFE: it was handed out, so it may be handed out again\n'
+             + "      RETURN jsonb_build_object('instruction_id', p_instruction_id, 'authorized', true, 'provider_execution_id',\n"
+             + "        v_ins.provider_execution_id, 'payload', v_ins.payload, 'exchange', 1, 'replayed', true);\n    END IF;",
+    }],
+    probes: [STOP_FOR_ALL],
+    expect: 'killed',
+  },
+  {
+    id: 'U702',
+    title: 'The commit of a dispatch hands out the payload and does not write the send down',
+    property: 'Every request that is handed out is on record with its key',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: COMMIT_DISPATCH,
+      find: '  IF p_send_key IS NOT NULL THEN\n    RETURN vr_api.authorize_send(p_instruction_id, p_send_key);\n  END IF;',
+      replace: '  IF p_send_key IS NOT NULL THEN -- UNSAFE: the first send needs no permission\n'
+             + "    RETURN jsonb_build_object('instruction_id', p_instruction_id, 'authorized', true, 'provider_execution_id',\n"
+             + "      v_ins.provider_execution_id, 'payload', v_ins.payload, 'exchange', 1, 'authorized_at', now(), 'replayed', false);\n"
+             + '  END IF;',
+    }],
+    probes: [FIRST_SEND],
+    expect: 'killed',
+  },
+  {
+    id: 'U703',
+    title: 'What the sender knows as sent goes out again when the database has forgotten it',
+    property: 'A key that is marked as used means that the request may have left, whatever the database knows',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `    if (held.state === 'PREPARED' && last?.used) {
+`,
+      replace: `    if (false) { // UNSAFE: the database knows best
+`,
+    }],
+    probes: [FORGOTTEN_SEND],
+    expect: 'killed',
+  },
+  {
+    id: 'U704',
+    title: 'What was complete stays complete when a statement comes in again',
+    property: 'Another version of a statement counts only after its comparison, and what is behind it only after that',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'function', fn: FOLLOW_STATEMENTS,
+      find: '  IF p_from > k.last_from THEN',
+      replace: '  IF k.last_from IS NOT NULL THEN -- UNSAFE: it was complete already',
+    }],
+    probes: [LEAVES_HOLE, WEEKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U705',
+    title: 'A statement that comes in changes nothing until it is compared',
+    property: 'Another version of a statement counts only after its comparison, and what is behind it only after that',
+    foundation: EVERY_PERIOD,
+    edits: [{
+      kind: 'function', fn: FOLLOW_STATEMENT,
+      find: ' WHERE s.statement_id = NEW.statement_id;',
+      replace: " WHERE s.statement_id = NEW.statement_id AND TG_TABLE_NAME <> 'statement'; -- UNSAFE: that can wait",
+    }],
+    probes: [LEAVES_HOLE, WEEKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U706',
+    title: 'The first version of a statement counts',
+    property: 'A period is shown by the last export of it',
+    edits: [{
+      kind: 'function', fn: FOLLOW_STATEMENTS,
+      find: 'x.period_from = v_next ORDER BY x.version DESC LIMIT 1;',
+      replace: 'x.period_from = v_next ORDER BY x.version LIMIT 1; -- UNSAFE: the first export counts',
+    }],
+    probes: [LEAVES_HOLE, WEEKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U707',
+    title: 'What a statement goes on from is read in its first version',
+    property: 'A statement follows the last export of the one before it',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'function', fn: FOLLOW_STATEMENTS,
+      find: 'ORDER BY x.period_from DESC, x.version DESC LIMIT 1;',
+      replace: 'ORDER BY x.period_from DESC, x.version LIMIT 1; -- UNSAFE: the first export counts',
+    }],
+    probes: [LAST_EXPORT],
+    expect: 'killed',
+  },
+  {
+    id: 'U708',
+    title: 'The first comparison of a statement counts',
+    property: 'What a statement lacked when it was compared first can be there when it is compared again',
+    edits: [{
+      kind: 'function', fn: FOLLOW_STATEMENTS,
+      find: 'ORDER BY x.run_no DESC LIMIT 1;',
+      replace: 'ORDER BY x.run_no LIMIT 1; -- UNSAFE: the first word counts',
+    }],
+    probes: [WEEKS, BEHIND_HOLE],
+    expect: 'killed',
+  },
+  {
+    id: 'U709',
+    title: 'Two that are written at the same time do not wait for each other',
+    property: 'How far the statements are complete is found with every statement and comparison written before',
+    foundation: LOCKED_FACTS,
+    edits: [{
+      kind: 'function', fn: FOLLOW_STATEMENT,
+      find: '  PERFORM 1 FROM vr.book b WHERE b.book_id = NEW.book_id FOR UPDATE;',
+      replace: '  NULL; -- UNSAFE: whoever writes has the book',
+    }],
+    probes: [AT_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U710',
+    title: 'Each statement is followed from the first one on',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: FOLLOW_STATEMENTS,
+      find: '  IF p_from > k.last_from THEN\n    v_from := k.last_from;\n    v_until := k.until;\n  ELSIF k.last_from IS NOT NULL THEN',
+      replace: '  IF false THEN -- UNSAFE: only the time that it takes',
+    }],
+    probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U711',
+    title: 'The next statement is looked for with a condition that no index helps with',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: FOLLOW_STATEMENTS,
+      find: 'x.period_from > v_from ORDER BY',
+      replace: "x.period_from > coalesce(v_from, '-infinity') /* UNSAFE: the same, but checked only after the row security */ ORDER BY",
+    }],
+    probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U712',
+    title: 'Each payment finds again how far the statements are complete',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: STATEMENTS_COMPLETE,
+      find: 'SELECT p.last_from, p.until FROM vr.statement_progress p\n   WHERE p.perimeter_id = p_perimeter\n',
+      replace: 'SELECT max(p.period_from), max(p.period_to) -- UNSAFE: only the time that it takes\n'
+             + '    FROM (SELECT s.*, bool_and(s.state IN (\'MATCHED\', \'BREAKS\')) OVER (ORDER BY s.period_from) AS so_far\n'
+             + '            FROM vr.statement_chain(p_perimeter) s) p\n   WHERE p.so_far\n',
+    }],
+    probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U713',
+    title: 'A debit without a name is looked for from the first statement on',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'x.period_from >= (SELECT p.first FROM period p)\n             AND ',
+      replace: '/* UNSAFE: only the time that it takes */ ',
+    }],
+    probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U714',
+    title: 'A debit without a name is looked for only on the last complete statement and behind it',
+    property: 'A debit can be on every statement since the one in which the payment was sent',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: ' AND c.period_from <= a.sent_after',
+      replace: ' /* UNSAFE: whenever it was sent */',
+    }],
+    probes: [LOOKED_FOR],
+    expect: 'killed',
+  },
+  {
+    id: 'U715',
+    title: 'Of statements that overlap only the last one is looked at for a debit without a name',
+    property: 'Only up to the last complete statement does each one begin where the one before it ended',
+    foundation: NO_RETRY,
+    edits: [{
+      kind: 'function', fn: PAYMENT_CLAIMS,
+      find: 'c.period_from <= p_last_from AND c.period_from <= a.sent_after',
+      replace: 'c.period_from <= a.sent_after /* UNSAFE: whole or not */',
+    }],
+    probes: [LOOKED_FOR],
+    expect: 'killed',
+  },
+  {
+    id: 'U716',
+    title: 'The check of a statement for holes and overlaps keeps one plan for all of them',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: STATEMENT_GAPS_FN,
+      find: " SET plan_cache_mode TO 'force_custom_plan'\n",
+      replace: ' -- UNSAFE: only the time that it takes\n',
+    }],
+    probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U717',
+    title: 'A plan expects an account of average size in the statements',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'statistics', table: 'vr.statement', column: 'perimeter_id' }],
+    probes: [EXPECTED],
     expect: 'killed',
   },
 ];

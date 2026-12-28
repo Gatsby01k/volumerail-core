@@ -327,6 +327,45 @@ describe('what a merchant may know about a payment', { concurrency: 9 }, () => {
     await assertBookIntegrity(w.book);
   });
 
+  test('such a debit is looked for in every statement from the one in which the payment was sent to the first complete one after '
+     + 'its result', async () => {
+    const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+    /** A payment of 200 that was sent four hours ago and came to nothing, and the statements of an account with 1000. */
+    const failed = async (...statements: [from: string | undefined, to: string, o?: { debit?: true; pageCount?: number }][]) => {
+      const w = await merchantWorld();
+      await prefund(w, '1000');
+      const [fund] = await unshown(w);
+      const p = await sent(w, '200');
+      await notExecuted(w, p.provider_execution_id);
+      await behindTheTriggers(`UPDATE vr.execution_instruction SET created_at = created_at - x.h, terminal_at = terminal_at - x.h,
+          dispatch_committed_at = dispatch_committed_at - x.h FROM (SELECT interval '4 hours' AS h) x WHERE instruction_id = $1`, [p.instruction_id]);
+      let opening = '0';
+      for (const [from, to, o = {}] of statements) {
+        const lines = [...(from === undefined ? [fund!] : []), ...(o.debit ? [unnamed(`exec-${uid()}`, '200')] : [])];
+        const s = await exportStatement(w, lines, {
+          ...(from === undefined ? {} : { from }), to, opening, pageCount: o.pageCount ?? 1, collectedAt: await dbTime() });
+        await compareStatement(w, s);
+        opening = s.closing;
+      }
+      return [await says(w, p), (await status(w, p)).evidence.statements_until?.slice(0, 19)];
+    };
+    const until = (to: string) => to.slice(0, 19);
+    const LOOK = 'NOT_EXECUTED, PENDING: INVESTIGATE';
+    const [eight, six, middle, three, two, one] = [ago(8), ago(6), ago(4.5), ago(3), ago(2), ago(1)];
+    // The two clocks may differ by an hour, so the debit can be on the statement that ended half an hour before the payment.
+    assert.deepEqual(await failed([undefined, eight], [eight, six], [six, middle, { debit: true }], [middle, three]), [LOOK, until(three)]);
+    // On the one before that it is not looked for.
+    assert.deepEqual(await failed([undefined, eight], [eight, six, { debit: true }], [six, middle], [middle, three]),
+      ['NOT_EXECUTED, PENDING: NEW_PAYMENT', until(three)]);
+    // Behind the last complete statement they can overlap: this one lacks a page, and another begins within its time.
+    assert.deepEqual(await failed([undefined, eight], [eight, six], [six, three, { debit: true, pageCount: 2 }], [ago(5.5), ago(5.2)]),
+      [LOOK, until(six)]);
+    // The first one after the result ends the search only if it is complete.
+    assert.deepEqual(await failed([undefined, three], [three, two, { pageCount: 2 }], [two, one, { debit: true }]), [LOOK, until(three)]);
+    assert.deepEqual(await failed([undefined, three], [three, two], [two, one, { debit: true }]),
+      ['NOT_EXECUTED, MATCHED: NEW_PAYMENT', until(one)]);
+  });
+
   test('a debit without a name can be on a statement that ended just before the dispatch, because the processor\'s clock is not the '
      + 'kernel\'s; one that ended long before it shows other debits', async () => {
     const w = await merchantWorld();

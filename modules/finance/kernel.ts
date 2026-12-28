@@ -28,6 +28,7 @@ export const COMMANDS = [
   'recognize_execution', 'recognize_no_execution', 'recognize_fee', 'register_bank_receipt', 'allocate_receipt',
   'reconstruct_dispatch', 'reconstruct_settlement', 'claim_notifications', 'report_notification',
   'report_payment_reversal', 'report_settlement_reversal', 'compare_statement', 'check_statement_coverage', 'check_overdue_work',
+  'announce_late_work',
   'recognize_observation', 'open_observations',
   // operations
   'pause_tenant', 'commit_settlement', 'apply_freeze', 'revoke_settlement_destination', 'propose_resume',

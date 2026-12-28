@@ -153,6 +153,7 @@ const T = {
   home: 'tests/postgres/merchant-work.test.ts',
   fees: 'tests/postgres/merchant-fees.test.ts',
   figures: 'tests/postgres/payment-figures.test.ts',
+  late: 'tests/postgres/late-work.test.ts',
   settlementReturns: 'tests/postgres/settlement-returns.test.ts',
   lists: 'tests/postgres/merchant-lists.test.ts',
 } as const;
@@ -908,6 +909,21 @@ const CORRECTED_SINCE = { file: T.figures, test: 'a debit that two people correc
 const FIGURES_KEY = { file: T.figures, test: 'a key of the merchant that may read, and nobody else' };
 const FIGURES_AFTER_RESTORE = { file: T.figures, test: 'nobody knows how many were sent and executed before the merchant has resumed' };
 const UPGRADED_FIGURES = { file: T.migrations, test: '0064 applies over payments in every state' };
+// What waits too long for somebody (0065).
+const LATE_FROM = 'vr.late_from(vr.work_item,interval)';
+const TOLD_ELSEWHERE = 'vr.announced_elsewhere(vr.work_item)';
+const LATE_ITEMS = 'vr.late_items(vr.tenant,vr.book,timestamp with time zone,interval,interval)';
+const TELL_LATE = 'vr.announce_late(uuid,uuid,vr.work_item[],interval,integer)';
+const LATE_WORK = 'vr_api.announce_late_work(integer,integer,integer)';
+const LATE_ONCE = { file: T.late, test: 'is told once, with who has to act' };
+const BEFORE_THE_DEADLINE = { file: T.late, test: 'what has a deadline is told before it' };
+const ANOTHER_STEP = { file: T.late, test: 'is told again when somebody else has to act' };
+const FORTY = { file: T.late, test: 'forty of one kind make one event' };
+const TWO_CHECKS = { file: T.late, test: 'two checks at the same time tell of each thing once' };
+const BY_ONE_OF_THREE = { file: T.late, test: 'what the older checks tell is not told a second time' };
+const TOLD_BESIDE = { file: T.late, test: 'what waits beside the accounts is told of the merchant' };
+const TOLD_BY_ACCOUNT = { file: T.late, test: 'every account of a merchant is told of by itself' };
+const TOLD_ITS_OWN = { file: T.late, test: 'is for the reconciliation, of its own merchant' };
 
 // The report about one month of a merchant's payments. It reads files and no database.
 const MONTH = {
@@ -13103,6 +13119,384 @@ const LISTED: UnsafeVariant[] = [
     foundation: NOT_IN_TIME,
     edits: [{ kind: 'index', index: 'vr.statement_comparison_breaks' }],
     probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U973',
+    title: 'What has a deadline is told once the deadline is over',
+    property: 'Whoever has to approve, to send or to commit hears of it while it can still be done',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: LATE_FROM,
+      find: `WHEN (w).queue = 'PROPOSAL' OR (w).next_action IN ('AWAIT_DISPATCH', 'APPROVE', 'CANCEL', 'COMMIT')`,
+      replace: `WHEN false /* UNSAFE */`,
+    }],
+    probes: [BEFORE_THE_DEADLINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U974',
+    title: 'What may wait for a week is told after half a week, whatever the review time',
+    property: 'Nothing waits in silence for longer than whoever watches allows',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: LATE_FROM,
+      find: `THEN least((w).waits_since + p_review,`,
+      replace: `THEN least(NULL::timestamptz /* UNSAFE */,`,
+    }],
+    probes: [BEFORE_THE_DEADLINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U975',
+    title: 'Payments that nobody sent, and fees that nobody named, wait in silence',
+    property: 'Whatever the queue shows as late is told',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: LATE_ITEMS,
+      find: `FROM vr.waiting_payments(t, b, p_at, p_result, p_review) WHERE (b).book_id IS NOT NULL`,
+      replace: `FROM vr.waiting_payments(t, b, p_at, p_result, p_review) WHERE false /* UNSAFE */`,
+    }],
+    probes: [BEFORE_THE_DEADLINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U976',
+    title: 'Money of players that nobody released, and returns that nobody decided, wait in silence',
+    property: 'Whatever the queue shows as late is told',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: LATE_ITEMS,
+      find: `FROM vr.waiting_money(b, p_at, p_review) WHERE (b).book_id IS NOT NULL`,
+      replace: `FROM vr.waiting_money(b, p_at, p_review) WHERE false /* UNSAFE */`,
+    }],
+    probes: [LATE_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U977',
+    title: 'Evidence that nobody asked the kernel about waits in silence',
+    property: 'Whatever the queue shows as late is told',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: LATE_ITEMS,
+      find: `FROM vr.waiting_evidence((b).tenant_id, (b).perimeter_id, p_at, p_result, p_review) WHERE (b).book_id IS NOT NULL`,
+      replace: `FROM vr.waiting_evidence((b).tenant_id, (b).perimeter_id, p_at, p_result, p_review) WHERE false /* UNSAFE */`,
+    }],
+    probes: [LATE_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U978',
+    title: 'Stops, contradictions and proposals wait in silence',
+    property: 'Whatever the queue shows as late is told',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: LATE_ITEMS,
+      find: `FROM vr.waiting_cases(t, b, p_at, p_review) WHERE (b).book_id IS NOT NULL`,
+      replace: `FROM vr.waiting_cases(t, b, p_at, p_review) WHERE false /* UNSAFE */`,
+    }],
+    probes: [ANOTHER_STEP],
+    expect: 'killed',
+  },
+  {
+    id: 'U979',
+    title: 'What waits beside the accounts waits in silence',
+    property: 'Whatever the queue shows as late is told',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: LATE_ITEMS,
+      find: `interval '1 second') WHERE (b).book_id IS NULL)`,
+      replace: `interval '1 second') WHERE false /* UNSAFE */)`,
+    }],
+    probes: [TOLD_BESIDE],
+    expect: 'killed',
+  },
+  {
+    id: 'U980',
+    title: 'A missing result and a settlement past its due time are told by two checks',
+    property: 'Each item that is late is told by one check',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: TOLD_ELSEWHERE,
+      find: `SELECT (w).queue IN ('STATEMENT', 'NOTIFICATION')`,
+      replace: `SELECT false /* UNSAFE */ AND (w).queue IN ('STATEMENT', 'NOTIFICATION')`,
+    }, {
+      kind: 'function', fn: TOLD_ELSEWHERE,
+      find: `OR (w).next_action IN ('RELEASE_HOLD', 'QUERY_RESULT', 'AWAIT_RESULT', 'AWAIT_RECEIPT')`,
+      replace: `OR false /* UNSAFE */`,
+    }, {
+      kind: 'function', fn: TOLD_ELSEWHERE,
+      find: `OR ((w).queue = 'SETTLEMENT' AND (w).next_action = 'INVESTIGATE')`,
+      replace: `OR false /* UNSAFE */`,
+    }],
+    probes: [BY_ONE_OF_THREE],
+    expect: 'killed',
+  },
+  {
+    id: 'U981',
+    title: 'A processor that contradicts itself about a payment is taken for one that is silent',
+    property: 'A contradiction is told of, whether or not the result was late before',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: TOLD_ELSEWHERE,
+      find: `(w).queue IN ('STATEMENT', 'NOTIFICATION')`,
+      replace: `(w).queue IN ('STATEMENT', 'NOTIFICATION', 'UNKNOWN_RESULT' /* UNSAFE */)`,
+    }],
+    probes: [BY_ONE_OF_THREE],
+    expect: 'killed',
+  },
+  {
+    id: 'U982',
+    title: 'Every check tells of everything that is late',
+    property: 'Each step is told once',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `x.step IS NULL OR (x.owner, x.next_action) <> (w.owner, w.next_action) AS news`,
+      replace: `true /* UNSAFE */ AS news`,
+    }],
+    probes: [LATE_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U983',
+    title: 'An item is told once, and never again when somebody else has to act',
+    property: 'Whoever has to act next hears of it',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `x.step IS NULL OR (x.owner, x.next_action) <> (w.owner, w.next_action) AS news`,
+      replace: `x.step IS NULL /* UNSAFE */ AS news`,
+    }],
+    probes: [ANOTHER_STEP],
+    expect: 'killed',
+  },
+  {
+    id: 'U984',
+    title: 'What is to be done next is not told if the same one has to do it',
+    property: 'Whoever has to act next hears of what is to be done',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `(x.owner, x.next_action) <> (w.owner, w.next_action)`,
+      replace: `x.owner <> w.owner /* UNSAFE */`,
+    }],
+    probes: [ANOTHER_STEP],
+    expect: 'killed',
+  },
+  {
+    id: 'U985',
+    title: 'A short check tells of the newest first',
+    property: 'What has waited longest is told first',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `ORDER BY n.late_since, n.subject_id)`,
+      replace: `ORDER BY n.late_since DESC /* UNSAFE */, n.subject_id)`,
+    }],
+    probes: [FORTY],
+    expect: 'killed',
+  },
+  {
+    id: 'U986',
+    title: 'All queues share one limit, so many late items of one kind keep back those of another',
+    property: 'No kind of work waits for another one to be told',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `PARTITION BY n.queue, n.news`,
+      replace: `PARTITION BY n.news /* UNSAFE */`,
+    }],
+    probes: [FORTY],
+    expect: 'killed',
+  },
+  {
+    id: 'U987',
+    title: 'The limit of a check is ignored',
+    property: 'One check writes no more than it was asked to',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `FROM late l WHERE l.place <= p_limit`,
+      replace: `FROM late l WHERE l.news /* UNSAFE */`,
+    }],
+    probes: [FORTY],
+    expect: 'killed',
+  },
+  {
+    id: 'U988',
+    title: 'Every late item sends an event of its own',
+    property: 'A processor that stands still does not send an event for each of its payments',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `'waiting_since', vr.utc_text(q.since)));`,
+      replace: `'waiting_since', vr.utc_text(q.since))) FROM generate_series(1, q.new) /* UNSAFE */;`,
+    }],
+    probes: [FORTY],
+    expect: 'killed',
+  },
+  {
+    id: 'U989',
+    title: 'The event of a short check says that nothing else is late',
+    property: 'An event tells how much is late in all',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `SELECT l.queue, count(*) AS late,`,
+      replace: `SELECT l.queue, count(*) FILTER (WHERE l.place <= p_limit) /* UNSAFE */ AS late,`,
+    }],
+    probes: [FORTY],
+    expect: 'killed',
+  },
+  {
+    id: 'U990',
+    title: 'A short check does not say what it leaves to the next',
+    property: 'Whoever runs the check knows that there is more to tell',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `count(*) FILTER (WHERE l.place > p_limit) AS left_over`,
+      replace: `0 /* UNSAFE */ AS left_over`,
+    }],
+    probes: [FORTY],
+    expect: 'killed',
+  },
+  {
+    id: 'U991',
+    title: 'The event says that work waits since the last item came',
+    property: 'An event tells since when the oldest waits',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `min(l.waits_since) AS since`,
+      replace: `max(l.waits_since) /* UNSAFE */ AS since`,
+    }],
+    probes: [LATE_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U992',
+    title: 'A queue that is late sends an event with every check, whether or not something is new',
+    property: 'Each step is told once',
+    foundation: WAITS_TOO_LONG,
+    edits: [{ kind: 'function', fn: TELL_LATE, find: `IF q.new > 0 THEN`, replace: `IF true /* UNSAFE */ THEN` }],
+    probes: [LATE_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U993',
+    title: 'The stop of the merchant and the one of its account count the same money twice',
+    property: 'What an event says is late is money that stands in the books',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `CASE l.queue WHEN 'STOPPED' THEN max(l.amount) ELSE sum(l.amount) END AS amount`,
+      replace: `sum(l.amount) /* UNSAFE */ AS amount`,
+    }],
+    probes: [TOLD_BY_ACCOUNT],
+    expect: 'killed',
+  },
+  {
+    id: 'U994',
+    title: 'The stop of a merchant is told for the first of its accounts only',
+    property: 'Every account is told of with the money that stands still in it',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `AND y.waits_since = w.waits_since AND y.book_id IS NOT DISTINCT FROM p_book`,
+      replace: `AND y.waits_since = w.waits_since /* UNSAFE */`,
+    }],
+    probes: [TOLD_BY_ACCOUNT],
+    expect: 'killed',
+  },
+  {
+    id: 'U995',
+    title: 'Two checks at the same time collide',
+    property: 'A check that comes second has nothing to add, and does not fail',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `ON CONFLICT ON CONSTRAINT late_work_step DO NOTHING`,
+      replace: `/* UNSAFE */`,
+    }],
+    probes: [TWO_CHECKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U996',
+    title: 'Two checks write in an order that follows from their own seconds, so each may wait for the other',
+    property: 'Checks at the same time never wait in a circle',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: TELL_LATE,
+      find: `WHERE l.place <= p_limit ORDER BY l.subject_id, l.queue`,
+      replace: `WHERE l.place <= p_limit ORDER BY l.late_since /* UNSAFE */`,
+    }],
+    probes: [TWO_CHECKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U997',
+    title: 'The check holds the account until it is over',
+    property: 'No payment waits for a check',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: LATE_WORK,
+      find: `AND x.book_class = 'SERVICING' ORDER BY x.book_id LOOP`,
+      replace: `AND x.book_class = 'SERVICING' ORDER BY x.book_id FOR UPDATE /* UNSAFE */ LOOP`,
+    }],
+    probes: [TWO_CHECKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U998',
+    title: 'Evidence that nobody asked about is told after the time that a person has, not after the one of a result',
+    property: 'What programs do is late sooner than what people do',
+    foundation: WAITS_TOO_LONG,
+    edits: [{
+      kind: 'function', fn: LATE_WORK,
+      find: `v_result := make_interval(secs => p_result_seconds);`,
+      replace: `v_result := make_interval(secs => p_review_seconds) /* UNSAFE */;`,
+    }],
+    probes: [LATE_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U999',
+    title: 'The check looks at the accounts of every merchant',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: LATE_WORK,
+      find: `FROM vr.book x WHERE x.tenant_id = c.tenant_id AND x.book_class = 'SERVICING'`,
+      replace: `FROM vr.book x WHERE x.book_class = 'SERVICING' /* UNSAFE */`,
+    }],
+    probes: [TOLD_ITS_OWN],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U1000',
+    title: 'The check looks at the accounts of every merchant, and row-level security does not hide them',
+    property: 'Nobody learns anything about another merchant',
+    edits: [
+      {
+        kind: 'function', fn: LATE_WORK,
+        find: `FROM vr.book x WHERE x.tenant_id = c.tenant_id AND x.book_class = 'SERVICING'`,
+        replace: `FROM vr.book x WHERE x.book_class = 'SERVICING' /* UNSAFE */`,
+      },
+      { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' },
+    ],
+    probes: [TOLD_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1001',
+    title: 'What was told of one merchant is read by the logins of another',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{ kind: 'policy', table: 'vr.late_work', policy: 'tenant_scope', using: 'true' }],
+    probes: [TOLD_ITS_OWN],
     expect: 'killed',
   },
 ];

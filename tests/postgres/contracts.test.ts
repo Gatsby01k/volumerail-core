@@ -8,7 +8,7 @@ import { describe, test } from 'node:test';
 import { MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { COMMANDS, type Command } from '../../modules/finance/kernel.ts';
 import {
-  admin, beneficiary, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith, reviewOf, row, sha, uid, uuid, type WorkContract,
+  admin, beneficiary, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith, reviewOf, row, scalar, sha, uid, uuid, type WorkContract,
 } from './harness.ts';
 
 interface Chart { accounts: Record<string, { book_class: string; role: string; normal_side: string; floor: string; enabled: boolean }> }
@@ -140,6 +140,16 @@ describe('contracts', () => {
             AND has_function_privilege($2, p.oid, 'EXECUTE')`, [commands, owner === 'merchant' ? 'vr_rt_api' : `vr_rt_${owner}`])).rows.map((r) => r.name);
       assert.deepEqual(may.sort(), [...commands].sort(), `${owner} ${step}`);
       assert.equal(commands.length === 0, ['INVESTIGATE', 'QUERY_RESULT', 'REPAIR'].includes(step) && queue !== 'EVIDENCE', `${owner} ${step}`);
+    }
+    // Who tells of it once it waits too long (0065): the reconciliation, and the older checks tell what the new one leaves to them.
+    const told = (await admin.query<{ x: boolean }>(
+      `SELECT vr.announced_elsewhere(ROW(s.queue, '', NULL, NULL, 0, now(), '', s.step, now(), NULL, NULL, NULL)::vr.work_item) AS x
+         FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS s (queue, step, n) ORDER BY s.n`,
+      [steps.map((s) => s.queue), steps.map((s) => s.step)])).rows.map((r) => r.x);
+    steps.forEach((s, n) => assert.equal(told[n], s.told_by !== 'announce_late_work', `${s.queue} ${s.step}`));
+    for (const command of new Set(steps.map((s) => s.told_by))) {
+      assert.equal(await scalar(`SELECT has_function_privilege('vr_rt_reconciliation', p.oid, 'EXECUTE') FROM pg_proc p
+                                  WHERE p.pronamespace = 'vr_api'::regnamespace AND p.proname = $1`, [command]), true, command);
     }
     const bodies = (await admin.query<{ d: string }>(
       `SELECT pg_get_functiondef(oid) AS d FROM pg_proc WHERE pronamespace = 'vr'::regnamespace AND proname LIKE 'waiting\\_%'`))

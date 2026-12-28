@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0064).
+// rows written before them (0030 to 0065).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -22,8 +22,8 @@ import {
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReturn, proposeReversal,
   proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, reportSettlementReturn, returnedAmount,
   returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES, settlementReceipt, settleTo, sha, sleep, state, uid, uuid, worldIn, type Accepted,
-  type BookFigures, type Collected, type ExportInput, type FeeProposal, type Figures, type MerchantWorld, type ObservationInput, type Page, type Proposed,
-  type RecordedFee, type StatementLine,
+  type BookFigures, type Collected, type ExportInput, type FeeProposal, type Figures, type LateWork, type MerchantWorld, type ObservationInput,
+  type Page, type Proposed, type RecordedFee, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -1191,6 +1191,30 @@ describe('migrations', () => {
       assert.deepEqual(await told(), [[daysAgo(3), String(40 + n), '9'], [daysAgo(0), String(-6 - n), '0']]);
       await assertBookIntegrity(w.book, db);
     }
+  });
+
+  test('0065 applies over what waits already, and the first check tells of all of it, once', async () => {
+    const database = await databaseAt('vr_upgrade', '0064');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    await prefund(w, '10000');
+    await collect(w, '700', false);
+    await reportReturn(w, await executedPayout(w, '500'));
+    const paid = await payout(w, { amount: '300', feeCap: '7' });
+    await dispatch(w, paid.instruction_id);
+    await executed(w, paid.provider_execution_id, '300');
+    await observe(w, { assertion: 'COLLECTION_RELEASE', amount: '70', relatedMovementRef: `credit-${uid()}` });
+    await payout(w, { amount: '1' });
+    await w.ops.call('pause_tenant', ['before the change']);
+    await sleep(1_100);
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0065_late_work');
+    const round = async () => (await w.recon.call<{ books: LateWork[] }>('announce_late_work', [1, 1])).books[0]!;
+    const { announced, late } = await round();
+    assert.deepEqual([announced, Object.entries(late).map(([queue, x]) => `${queue} ${x.count}: ${x.amount}+${x.fee}`).sort()], [6, ['COLLECTION 1: 700+0',
+      'EVIDENCE 1: 70+0', 'FEE 1: 0+7', 'NOT_SENT 1: 1+0', 'RETURN 1: 500+0', 'STOPPED 1: 9200+0']]);
+    assert.equal((await round()).announced, 0);
+    await assertBookIntegrity(w.book, db);
   });
 
   test('0064 applies over payments in every state, also one that two people corrected and one that came back, and counts them all', async () => {

@@ -226,6 +226,7 @@ export async function load(e: Environment): Promise<Outcome> {
     loop(1_000, async () => { // the timers of operations, far more often than they would run
       await b.w.recon.call('check_statement_coverage', []);
       await b.w.recon.call('check_overdue_work', []);
+      await b.w.recon.call('announce_late_work', [1, 2]); // and with a patience of two seconds, so that there is something to tell
       // Whoever looks after the books sees them as they are at one moment, while everything moves.
       const { books: [x] } = await b.w.ops.call<{ books: BookOfWork[] }>('work_queue', []);
       assert.deepEqual([x!.explained, x!.adds_up], [x!.not_available, true], 'the queue does not add up to the books');

@@ -39,6 +39,8 @@ const FILLED = ['beneficiary_version', 'entry', 'execution_instruction', 'extern
  *  no more than other commands. */
 const GROWS_WITH_ITS_OWN: Partial<Record<Command, readonly string[]>> = {
   check_overdue_work: ['notification_delivery', 'outbox'],
+  // As the queue, whose items it tells of.
+  announce_late_work: ['notification_delivery', 'outbox', 'login_binding'],
   disable_notification_channel: ['notification_delivery', 'outbox'],
   // Row security asks who the caller is, once for each question about each payment that is open.
   work_queue: ['notification_delivery', 'outbox', 'login_binding'],
@@ -276,6 +278,7 @@ async function attend(m: Merchant): Promise<void> {
   const because = 'not this time';
   await w.recon.call('check_statement_coverage', []);
   await w.recon.call('check_overdue_work', []);
+  await w.recon.call('announce_late_work', [1, 1]);
   await w.ops.call('work_queue', []);
   const due = await w.recon.call<{ delivery_id: string; lease_token: string }[]>('claim_notifications', [10, 60]);
   assert.equal(due.length, 10);
@@ -447,6 +450,7 @@ describe('what a command reads', () => {
         await x.w.recon.call('check_statement_coverage', []);
       }));
       await small.w.recon.call('check_overdue_work', []);
+      await small.w.recon.call('announce_late_work', [1, 1]);
       await Promise.all(both.flatMap((x) => [x.w.ops.call('work_queue', []), x.w.api.call('payment_figures', lastYear())]));
       for (const hours of [1_400, 100]) {
         const { rows: [old] } = await db.query<{ order_id: string; beneficiary: string }>(

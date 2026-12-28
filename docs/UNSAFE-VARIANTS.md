@@ -11038,7 +11038,13 @@ Edits:
 Probe `tests/postgres/reissues.test.ts` › a debit of the first payment that is heard before the second one goes out stops it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /another attempt at the same debt may have been paid: this payment is not sent/, but the command succeeded: {"payload":{"amount":"200","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"reissue_of_order_id":"<uuid>
+AssertionError [ERR_ASSERTION]: a gateway is not told of everything that its commands take
++ actual - expected
+
++ []
+- [
+-   'SEND <uuid>'
+- ]
 ```
 
 ## U542 — An answer that is given again does not ask about the other attempts
@@ -11371,14 +11377,7 @@ Edits:
 Probe `tests/postgres/reissues.test.ts` › a debit of the first payment that is heard before the second one goes out stops it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
-+ actual - expected
-
-  [
-    'NOT_EXECUTED: INVESTIGATE',
-+   'RESERVED: AWAIT_DISPATCH'
--   'RESERVED: CANCEL'
-  ]
+AssertionError [ERR_ASSERTION]: a gateway is told to SEND <uuid>, and the command says: VR412 another attempt at the same debt may have been paid: this payment is not sent; cancel it
 ```
 
 ## U561 — A debt in doubt says that nothing is left to do
@@ -11794,16 +11793,13 @@ Edits:
 Probe `tests/postgres/integrations.test.ts` › it goes out through no other: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+AssertionError [ERR_ASSERTION]: the queue leaves other payments to the gateway
 + actual - expected
 
-  [
-+   'RESERVED, NOT_APPLICABLE: AWAIT_DISPATCH by VOLUMERAIL',
-+   'REVIEW, NOT_APPLICABLE: APPROVE by MERCHANT',
--   'RESERVED, NOT_APPLICABLE: CANCEL by MERCHANT',
--   'REVIEW, NOT_APPLICABLE: CANCEL by MERCHANT',
-    'DISPATCH_COMMITTED, PENDING: AWAIT_RESULT by VOLUMERAIL'
-  ]
++ []
+- [
+-   'SEND <uuid>'
+- ]
 ```
 
 ## U587 — The same request is sent again though it may be paid twice
@@ -12240,15 +12236,7 @@ Edits:
 Probe `tests/postgres/integrations.test.ts` › what the books have stops the dispatch and every send: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
-+ actual - expected
-
-  [
-+   'RESERVED, PENDING: AWAIT_DISPATCH by VOLUMERAIL',
-+   'REVIEW, PENDING: APPROVE by MERCHANT'
--   'RESERVED, PENDING: CANCEL by MERCHANT',
--   'REVIEW, PENDING: CANCEL by MERCHANT'
-  ]
+AssertionError [ERR_ASSERTION]: a gateway is told to SEND <uuid>, and the command says: VR412 a movement of money is recorded or reported for this payment already: it is not sent
 ```
 
 ## U615 — A fee is taken from pending money that another fee has taken already
@@ -14702,20 +14690,7 @@ Edits:
 Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: a migration that analyzes an empty table has to say this again, as 0054 does
-+ actual - expected
-
-+ [
-+   'approval_consumption.tenant_id',
-+   'approval_proposal.tenant_id',
-+   'bank_receipt.tenant_id',
-+   'beneficiary_version.tenant_id',
-+   'collection.tenant_id',
-+   'collection_correction.tenant_id',
-+   'credit_note.tenant_id',
-+   'credit_refund.tenant_id',
-+   'debit_correction.tenant_id',
-+   'discharge.tenant_id',
+AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of a table until PostgreSQL has looked at it
 ```
 
 ## U729 — A plan of a new database expects a merchant to have one row in two hundred

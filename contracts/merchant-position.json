@@ -1,0 +1,41 @@
+{
+  "$comment": "What vr_api.merchant_position (migration 0059) answers a merchant about its money: one entry in books for each of its accounts at a processor, all of one moment (as_of). There is no total over two accounts or two currencies. Amounts are strings of minor units and times are UTC; what is not known is null, never zero. claim is the sum of available, pending, held, in_flight, settling and frozen. spendable is the only number that says what can go out now; what one payout to one beneficiary may take besides is asked with payout_headroom. Everything but confirmed is what VolumeRail's books say, and after confirmed.until they rest on the processor's messages. After a restore there is no answer before the merchant has resumed (VR423). Source: Master Foundation v1.2.0, product, operations and security, \"Product architecture\" and \"Major workflows\"; system architecture, liquidity and capacity.",
+  "version": "p0-2026-12-28.4",
+  "book": {
+    "book_id": "the book of this account, as the commands name it",
+    "asset_id": "its currency",
+    "fund_holder": "who holds the money: the licensed processor, not VolumeRail",
+    "account_ref": "the account there",
+    "claim": "what the merchant is owed by the books",
+    "available": "not promised to anything",
+    "pending": "paid by players, and not released by the processor yet",
+    "held": "promised to payments that were not sent yet, and to the processor's fees that are not known yet",
+    "in_flight": "sent, and the result is not known yet: it may have been paid",
+    "settling": "on its way to the merchant's bank, until the bank shows it",
+    "frozen": "held back by VolumeRail's operations",
+    "missing": "what of available is not there, because the processor took it and nobody has explained why: it is owed, and cannot go out",
+    "spendable": "the most that a new payout, refund or settlement can take now, its fee cap included: available less missing, and 0 while closed_by names a reason",
+    "closed_by": "every reason why nothing goes out now; an empty list if there is none",
+    "confirmed": "what the processor's own statement says; null if there is no complete one, and then nobody has confirmed anything",
+    "statement_needed_by": "after this time nothing goes out unless another complete statement has come; null as long as nothing has happened on the account"
+  },
+  "confirmed": {
+    "until": "the end of the last statement that follows the first one without a hole",
+    "age_seconds": "how long ago that was, by the clock of the database",
+    "balance": "what the processor held at that time by its statement, whatever it was promised to",
+    "comparison": "one of comparison",
+    "breaks": "how many differences the comparison found"
+  },
+  "comparison": {
+    "MATCHED": "the statement and the books say the same",
+    "BREAKS": "they do not, and people look into it"
+  },
+  "closed_by": {
+    "PAUSED": "VolumeRail has paused everything that goes out for this merchant",
+    "STOPPED": "something about this account contradicts the books, or operations stopped it; two people decide when it opens",
+    "MERCHANT_ROLE": "the merchant's own role for this currency is not in force",
+    "FUND_HOLDER_ROLE": "the role of the fund holder for this currency is not in force",
+    "INTEGRATION": "it is not known that the processor pays one reference only once and takes no more than the agreed fee",
+    "STATEMENTS": "no complete statement of the account has come for too long"
+  }
+}

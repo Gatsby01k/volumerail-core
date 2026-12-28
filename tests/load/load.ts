@@ -17,7 +17,7 @@ import { FakeProcessor, type Course, type Delivery } from '../contract/fake-proc
 import {
   adminFor, assertBookIntegrity, beneficiary, bound, compareStatement, copyDatabase, dbTime, dispatch, executed, exportStatement, fee,
   merchantWorld, nonZero, notificationChannel, payout, prefund, scalar, sleep, uid,
-  type Accepted, type BookOfWork, type MerchantWorld, type StatementLine,
+  type Accepted, type BookOfWork, type MerchantWorld, type Position, type StatementLine,
 } from '../postgres/harness.ts';
 import { ADD_UP_BALANCES, moment, repeat } from '../postgres/history.ts';
 
@@ -230,10 +230,13 @@ export async function load(e: Environment): Promise<Outcome> {
       const { books: [x] } = await b.w.ops.call<{ books: BookOfWork[] }>('work_queue', []);
       assert.deepEqual([x!.explained, x!.adds_up], [x!.not_available, true], 'the queue does not add up to the books');
     }),
-    loop(100, async () => { // the merchant looks at a payment, and at what it may still pay
+    loop(100, async () => { // the merchant looks at a payment, at what it may still pay, and at its money
       const o = await b.w.api.pool.query<{ order_id: string }>('SELECT order_id FROM vr.payment_order ORDER BY created_at DESC LIMIT 1');
       if (o.rows[0]) await b.w.api.call('payment_status', [o.rows[0].order_id]);
       await b.w.api.call('payout_headroom', [b.w.book, b.beneficiaries[0]!]);
+      const { books: [x] } = await b.w.api.call<{ books: Position[] }>('merchant_position', []);
+      const there = BigInt(x!.available) - BigInt(x!.missing);
+      assert.equal(x!.spendable, String(x!.closed_by.length > 0 ? 0n : there), 'what can go out does not follow from what is available');
     }),
   ];
   /** Nothing waits any more: every payout has its result and its fee, and every notification has arrived. */

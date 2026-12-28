@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  admin, approveUnfreeze, assertBookIntegrity, behindTheTriggers, collect, collectionFee, dispatch, executed, executedPayout,
+  admin, approveUnfreeze, askAll, assertBookIntegrity, behindTheTriggers, collect, collectionFee, dispatch, executed,
+  executedPayout,
   feeConsumed, feeStatement, financeFor, journals, lines, merchantWorld, nonZero, observe, outboxTypes, payout, payoutFee,
   person, prefund, proposeCorrection, proposeUnfreeze, rejectsWith, row, scalar, settle, sleep, stopsAtCommit, uid, uuid,
   waitsForLock, type CorrectedFee, type FeeProposal, type FinancePair, type MerchantWorld, type RecordedFee,
@@ -125,6 +126,7 @@ describe('corrections of a fee', () => {
     assert.equal((await journalRow(lower.exception_reversal_journal_id!)).reverses_journal_id, above.corrected_exception_journal_id);
     assert.deepEqual(await nonZero(w.book), { P100: 865n, M200: 865n });
     assert.equal(await frozen(w.book), 'FROZEN', 'a correction lifts no freeze');
+    assert.deepEqual(await askAll(w), ['REFUSED', 'REFUSED', 'ACTED'], 'the books hold the last statement');
     await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
     assert.equal(await frozen(w.book), 'OPEN');
     assert.deepEqual((await admin.query('SELECT version FROM vr.fee_correction WHERE order_id = $1 ORDER BY version', [paid.orderId])).rows

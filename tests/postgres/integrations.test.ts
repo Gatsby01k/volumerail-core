@@ -6,11 +6,13 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, anotherAccount, approveBatch, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity,
+  admin, adminFor, anotherAccount, approveBatch, approveReconstruction, approveResume, approveUnfreeze, askAll,
+  assertBookIntegrity,
   behindTheTriggers, beneficiary, bindProvisioner, bound, collect, commitBatch, compareStatement, copyDatabase, dbTime,
   debitStatement, dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, financeFor,
   GUARANTEES, INTEGRATION, integrate, merchantWorld, nonZero, notExecuted, observe, orderFacts, orderState, payout, person,
-  prefund, proposeBatch, proposeReconstruction, proposeReturn, proposeResume, proposeUnfreeze, provisioner, rejectsWith,
+  prefund, proposeBatch, proposeReconstruction, proposeReturn, proposeResume, proposeUnfreeze, provisioner, recognize,
+  rejectsWith,
   releaseEvidence, resume, row, scalar, settle, settlementDestination, sha, stopsAtCommit, uid, uuid, waitsForLock, worldIn,
   type Accepted, type Debited, type IntegrationVersion, type MerchantWorld, type ObservationInput, type Proposed,
   type StatementLine,
@@ -417,6 +419,7 @@ describe('a payment whose money has moved is not sent', { concurrency: 6 }, () =
     assert.equal(await orderState(back.order_id), 'UNKNOWN');
 
     await rejectsWith(send(w, clean), 'VR423', /frozen/);
+    assert.deepEqual(await askAll(w), ['ACTED'], 'the books hold what the statement shows');
     await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
     const refused = async () => {
       for (const p of [held, reviewed]) await rejectsWith(dispatched(w, p), 'VR412', MOVED);
@@ -453,7 +456,9 @@ describe('a payment whose money has moved is not sent', { concurrency: 6 }, () =
     const reports = (at: MerchantWorld, p: Accepted, o: Partial<ObservationInput> = {}) => observe(at, {
       assertion: 'EXECUTED', amount: '10', providerExecutionId: p.provider_execution_id, movementRef: `exec-${uid()}`, ...o });
     await reports(w, held, { authenticity: 'UNVERIFIED' });
-    await reports(w, inHand, { assertion: 'FEE', amount: '1' });
+    // The kernel has refused this one: another movement has its reference.
+    assert.equal((await recognize(w, await reports(w, inHand, { assertion: 'FEE', amount: '1', movementRef: fund.movement_ref }))).outcome,
+                 'REFUSED');
     const there = await other.recon.call<{ outcome: string }>('recognize_execution', [await reports(other, elsewhere)]);
     assert.equal(there.outcome, 'UNKNOWN_IDENTITY_DEBIT');
     const refused = async (...payments: Accepted[]) => {

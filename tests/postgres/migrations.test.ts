@@ -13,7 +13,8 @@ import { EvidenceWorker } from '../../modules/execution/evidence.ts';
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
-  approveUnfreeze, assertBookIntegrity, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount, collectionFee,
+  approveUnfreeze, askAll, assertBookIntegrity, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount,
+  collectionFee,
   collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement,
   dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, financeFor,
   IDENTITY_COLUMNS_SQL, integrate, integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted,
@@ -858,6 +859,7 @@ describe('migrations', () => {
 
     await rejectsWith(proposeUnfreeze(stopped), 'VR423', /deficit of 30/);
     assert.equal(await kind((await approve(g.checkerB, await propose(g.makerA, stopped, refused, '25'))).corrected_fee_journal_id), 'J18');
+    assert.deepEqual(await askAll(stopped), ['ACTED']);
     await approveUnfreeze(g.checkerB, await proposeUnfreeze(stopped));
     await release(stopped, early, '500');
     assert.deepEqual(await nonZero(stopped.book, db), { P100: 475n, M200: 475n });

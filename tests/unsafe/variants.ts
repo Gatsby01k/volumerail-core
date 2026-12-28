@@ -772,6 +772,7 @@ const FAILURE_SAYS_NOTHING = { file: T.inbox, test: 'a command that fails says n
 const LISTED_IN_ORDER = { file: T.inbox, test: 'the list has what is open about one account' };
 const CLOSED_BY_A_PERSON = { file: T.inbox, test: 'a person ends evidence that the kernel refused' };
 const STILL_SAID = { file: T.inbox, test: 'closing what was said against a payment does not allow it to be paid again' };
+const SAID_IS_SHOWN = { file: T.resume, test: 'whoever lifts a stop sees what was said and the books do not hold' };
 const EVIDENCE_ONCE = { file: T.inbox, test: 'the same evidence at the same time is acted on once' };
 const CORRECTED_MEANWHILE = { file: T.inbox, test: 'two people correct the books from evidence while the kernel is asked about it' };
 const ASKED_BEFORE = { file: T.inbox, test: 'a statement is not compared before the kernel was asked' };
@@ -10810,6 +10811,45 @@ const LISTED: UnsafeVariant[] = [
                AND NOT EXISTS (SELECT 1 FROM vr.inbox x WHERE x.observation_id = o.observation_id AND x.state = 'CLOSED')) e -- UNSAFE`,
     }],
     probes: [STILL_SAID],
+    expect: 'killed',
+  },
+  {
+    id: 'U794',
+    title: 'Whoever lifts a stop is not told what the kernel has refused',
+    property: 'Two people who lift a stop see everything that was said and the books do not hold',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: 'vr.evidence_exposure(vr.book)',
+      find: "AND x.state = 'OPEN'",
+      replace: "AND x.state = 'OPEN' AND false -- UNSAFE: only incidents are shown",
+    }],
+    probes: [SAID_IS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U795',
+    title: 'One person closes evidence, and whoever approves is not told',
+    property: 'Two people who lift a stop see what one of them has closed',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: 'vr.evidence_exposure(vr.book)',
+      find: "AND x.state = 'CLOSED'",
+      replace: "AND x.state = 'CLOSED' AND false -- UNSAFE: it is not open any more",
+    }],
+    probes: [SAID_IS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U796',
+    title: 'Two people open a book although nobody asked the kernel about a report',
+    property: 'A stopped book stays stopped until the kernel was asked about all evidence of its account',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: UNFREEZABLE,
+      find: '  IF v_unheard > 0 THEN',
+      replace: '  IF false THEN -- UNSAFE: somebody will ask',
+    }],
+    probes: [SAID_IS_SHOWN],
     expect: 'killed',
   },
 ];

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, apiKey, approveBatch, approveResume, approveUnfreeze, assertBookIntegrity, bound, collectedAmount, commitBatch,
+  admin, apiKey, approveBatch, approveResume, approveUnfreeze, askAll, assertBookIntegrity, bound, collectedAmount, commitBatch,
   creditedTotal,
   dispatch, executed, feeConsumed, financeFor, invoiceState, journals, limitsOf, limitsWorld, merchantWorld, nonZero, orderState, outboxTypes,
   payout, PAYOUT_LIMITS, person, platformWorld, prefund, proposeBatch, proposeCollectionCorrection,
@@ -371,6 +371,7 @@ describe('checker rejection', () => {
     // A rejection gives no authority, so it needs neither an open book nor an open tenant: the unfreeze proposed over a
     // frozen book and the resume proposed for the paused tenant are rejected, and both stay closed.
     assert.equal((await executed(w, uuid(), '50')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
+    assert.deepEqual(await askAll(w), ['REFUSED'], 'the evidence of the correction that was rejected');
     const unfreeze = await proposeUnfreeze(w);
     await w.ops.call('pause_tenant', ['the merchant reported a stolen session']);
     const resumal = await proposeResume(w);

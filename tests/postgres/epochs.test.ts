@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, approveUnfreeze, assertBookIntegrity, behindTheTriggers, bound, collectedAmount, creditedTotal, feeConsumed, financeFor, invoiceState, limitsOf, limitsWorld,
+  admin, approveUnfreeze, askAll, assertBookIntegrity, behindTheTriggers, bound, collectedAmount, creditedTotal,
+  feeConsumed, financeFor, invoiceState, limitsOf, limitsWorld,
   nonZero, PAYOUT_LIMITS, person, platformWorld, prefund, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
   orderState, proposeDebitCorrection, proposeFeeCorrection,
   proposeLimits, proposePaymentReversal, proposeResume, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, returnedAmount, scalar,
@@ -54,7 +55,10 @@ async function worlds() {
     { action: 'DEBIT_CORRECTION', tenant: w.tenant, propose: () => proposeDebitCorrection(w, f.makerA),
       checker: f.checkerB, command: 'approve_debit_correction',
       // The disputed debit freezes the perimeter.
-      reopen: async () => approveUnfreeze(f.checkerB, await proposeUnfreeze(w)) },
+      reopen: async () => {
+        await askAll(w);
+        await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
+      } },
   ];
   return { w, f, pw, kinds };
 }

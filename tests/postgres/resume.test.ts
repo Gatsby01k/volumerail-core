@@ -3,18 +3,20 @@
 // approves that exact proposal while what it describes still holds: the control version, the
 // exposure (pause, epoch, incidents, disputed debit, deficit, unresolved instructions, held
 // principal; since 0031 also the settlement destination, the payout limits and the approved batches;
-// since 0033 the party roles and, for a tenant, its api logins and notification channels) and no open
-// recovery. A deficit and a gap found by a recovery are not lifted by an approval.
+// since 0033 the party roles and, for a tenant, its api logins and notification channels; since 0057 the
+// evidence that the books do not hold) and no open recovery. A deficit, a gap found by a recovery and
+// evidence that the kernel was never asked about are not lifted by an approval.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, apiKey, approveBatch, approveDestination, approveResume, approveUnfreeze, assertBookIntegrity, bound,
-  copyDatabase, dropDatabase, executed, financeFor, GUARANTEES, INTEGRATION, limitsOf, limitsWorld, lowerLimits, merchantWorld,
-  nonZero, notificationChannel, outboxTypes, payout, PAYOUT_LIMITS, prefund, proposeBatch, proposeResume, proposeUnfreeze,
-  provisioner, rejectsWith, row, scalar, SERVICE_SCOPES, sleep, stopsAtCommit, uid, uuid, type ControlProposal,
-  waitsForLock, type MerchantWorld, type TenantExposure,
+  copyDatabase, dropDatabase, executed, executedPayout, financeFor, GUARANTEES, INTEGRATION, limitsOf, limitsWorld, lowerLimits,
+  merchantWorld, nonZero, notificationChannel, observe, outboxTypes, payout, PAYOUT_LIMITS, prefund, proposeBatch, proposeResume,
+  proposeUnfreeze, provisioner, recognize, rejectsWith, releaseEvidence, row, scalar, SERVICE_SCOPES, sleep, stopsAtCommit, uid,
+  uuid, waitsForLock, type BookOfWork, type ControlProposal, type MerchantWorld,
+  type TenantExposure,
 } from './harness.ts';
 
 const REASON = 'the incident is resolved; exposure reviewed';
@@ -41,7 +43,7 @@ const standing = async (w: MerchantWorld) => {
                         versions: [await roleVersion(w.processorParty, 'FUND_HOLDER', 1)] },
     integration: { fund_holder_party_id: w.processorParty, asset_id: w.asset, version: 1, integration: INTEGRATION,
                    status: 'IN_FORCE', guarantees: Object.fromEntries(GUARANTEES.map((g) => [g, 'YES'])), resend_seconds: 86400 },
-    settlement_destination: null, payout_limits: { ...limits, version }, approved_batches: [],
+    settlement_destination: null, payout_limits: { ...limits, version }, approved_batches: [], evidence: [],
     statements: { matched_until: null, open: [], complete_until: null, stops_at: await scalar<string | null>(
       `SELECT vr.utc_text(min(recorded_at) + interval '96 hours') FROM vr.external_movement WHERE perimeter_id = $1`, [w.perimeter]) },
   };
@@ -376,6 +378,50 @@ describe('two-person resume and unfreeze', () => {
     await approveUnfreeze(f.checkerB, unfreezeDuring);
     assert.equal((await payout(w, { amount: '10' })).state, 'RESERVED');
     await dropDatabase(db);
+  });
+
+  test('whoever lifts a stop sees what was said and the books do not hold, also what one person has closed, and the kernel was '
+     + 'asked about all of it', async () => {
+    const w = await merchantWorld();
+    const f = await financeFor(w.tenant);
+    await prefund(w, '1000');
+    const p = await executedPayout(w, '100');
+    assert.equal((await executed(w, uuid(), '50')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
+
+    // The processor says that the same debit took more. The kernel refuses that, and it is no incident.
+    const more = await observe(w, { assertion: 'EXECUTED', amount: '700', movementRef: p.debit,
+                                    providerExecutionId: p.provider_execution_id });
+    const unheard = /the kernel was never asked about evidence of this funding perimeter \(observations: 1\)/;
+    await rejectsWith(proposeUnfreeze(w), 'VR423', unheard);
+    const { books: [queue] } = await w.ops.call<{ books: BookOfWork[] }>('work_queue', []);
+    assert.match(String(queue!.items.find((i) => i.queue === 'STOPPED')!.facts.blocked_by), unheard, 'operations sees what is in the way');
+    assert.equal((await recognize(w, more)).outcome, 'REFUSED');
+    const said = { observation_id: more, assertion: 'EXECUTED', movement_ref: p.debit, amount: '700', code: 'VR409',
+                   closed_reason: null };
+    const first = await proposeUnfreeze(w);
+    assert.deepEqual(first.exposure.evidence, [said]);
+
+    // Something else is said before the second person looks: asked about or not, it was not in the proposal.
+    const early = await releaseEvidence(w, `credit-${uid()}`, '5');
+    await rejectsWith(approveUnfreeze(f.checkerB, first), 'VR423', unheard);
+    assert.equal((await recognize(w, early)).outcome, 'WAITS');
+    await rejectsWith(approveUnfreeze(f.checkerB, first), 'VR412', /exposure changed/);
+
+    // One person can close evidence. Whoever approves sees that too, until the book is open again.
+    const second = await proposeUnfreeze(w);
+    const reason = 'the processor took it back on the telephone';
+    await w.ops.call('close_observation', [more, reason]);
+    await rejectsWith(approveUnfreeze(f.checkerB, second), 'VR412', /exposure changed/);
+    const waits = { observation_id: early, assertion: 'COLLECTION_RELEASE', movement_ref: null, amount: '5', code: 'VR412',
+                    closed_reason: null };
+    await w.ops.call('pause_tenant', ['incident 21: the processor contradicts itself']);
+    assert.deepEqual((await proposeResume(w)).exposure.books[0]!.evidence, [{ ...said, closed_reason: reason }, waits]);
+    const third = await proposeUnfreeze(w);
+    assert.deepEqual(third.exposure.evidence, [{ ...said, closed_reason: reason }, waits]);
+    assert.equal((await approveUnfreeze(f.checkerB, third)).restriction_state, 'OPEN');
+    assert.equal((await executed(w, uuid(), '50')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
+    assert.deepEqual((await proposeUnfreeze(w)).exposure.evidence, [waits]);
+    await assertBookIntegrity(w.book);
   });
 
   test('a resume or an unfreeze and a recovery declared at the same time cannot miss each other', async () => {

@@ -20,7 +20,8 @@ import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kerne
 import { moment, repeat, type Span } from './history.ts';
 import { Reads } from './reads.ts';
 import {
-  admin, adminFor, approveBatch, approveResume, approveUnfreeze, assertComparisons, assertProgress, beneficiary, bound, collect, collectionFee,
+  admin, adminFor, approveBatch, approveResume, approveUnfreeze, assertComparisons, assertProgress, askAll, beneficiary,
+  bound, collect, collectionFee,
   commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout, exportStatement, fee, lowerLimits, merchantWorld,
   notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund, proposeBatch, proposeCollectionCorrection,
   proposeCorrection, proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal,
@@ -158,6 +159,8 @@ async function correct(m: Merchant): Promise<void> {
   await approve(m, 'approve_fee_correction', await proposeFeeCorrection(w, maker));
   await approve(m, 'approve_payment_reversal', await proposePaymentReversal(w, maker));
   await approve(m, 'approve_debit_correction', await proposeDebitCorrection(w, maker));
+  // The books hold what the corrections were made from, and nobody lifts a stop before the kernel has said so (0057).
+  assert.deepEqual(await askAll(w), Array(4).fill('ACTED'));
   await approveUnfreeze(m.checker, await proposeUnfreeze(w));
 }
 
@@ -226,7 +229,7 @@ async function hear(m: Merchant): Promise<void> {
   await dispatch(w, paid.instruction_id);
   assert.equal(await says({ assertion: 'EXECUTED', amount: '80', movementRef: `exec-${uid()}`, providerExecutionId: paid.provider_execution_id }), 'ACTED');
   assert.equal(await says({ assertion: 'FEE', amount: '1', movementRef: `fee-${uid()}`, providerExecutionId: paid.provider_execution_id }), 'ACTED');
-  // What the corrections were made from agrees with the books now, and the release has its credit.
+  // The release has its credit now.
   const { observations: open } = await w.recon.call<{ observations: { observation_id: string }[] }>('open_observations', [w.perimeter, true]);
   const wrong = open.pop()!;
   for (const x of open) assert.equal((await recognize(w, x.observation_id)).outcome, 'ACTED');

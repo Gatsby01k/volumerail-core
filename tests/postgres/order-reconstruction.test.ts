@@ -13,7 +13,7 @@ import { describe, test } from 'node:test';
 import type pg from 'pg';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, behindTheTriggers, beneficiary,
+  adminFor, approveReconstruction, approveResume, approveUnfreeze, askAll, assertBookIntegrity, behindTheTriggers, beneficiary,
   collect, copyDatabase, dispatch, dispatchReceipt, dropDatabase, executed, fee, financeFor, limitsOf, lowerLimits,
   merchantWorld, nonZero,
   notExecuted, observe, openEvidence, orderFacts, orderStates, payout, person, prefund, proposeReconstruction, proposeResume,
@@ -529,6 +529,7 @@ describe('reconstruction of an order the backup lacks', () => {
     const free = await observe(w, { assertion: 'FEE', amount: '0', providerExecutionId: lost.receipt.p_provider_execution_id });
     await rejectsWith(w.recon.call('recognize_fee', [free]), 'VR412', /unknown execution identity/);
     await rejectsWith(notExecuted(w, lost.receipt.p_provider_execution_id), 'VR412', /unknown execution identity/);
+    assert.deepEqual(await askAll(w), Array(5).fill('WAITS'), 'nothing is refused for good while the payment may come back');
 
     // --- The inventory is complete: a debit that no receipt names waits no longer ------------------------------------------------
     const receipt = await missing(r, lost);

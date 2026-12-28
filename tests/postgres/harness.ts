@@ -614,6 +614,10 @@ export interface BookExposure {
     open: { statement_id: string; version: number; period_from: string; period_to: string; state: string; gaps: string[];
             breaks: number }[];
   } | null;
+  /** Since 0057: what was said about the account and the books do not hold, and what one person has closed since the book was
+   *  last opened. */
+  evidence: { observation_id: string; assertion: string; movement_ref: string | null; amount: string | null; code: string | null;
+              closed_reason: string | null }[] | null;
   committed_unresolved: { instruction_id: string; order_id: string; state: string; amount: string }[];
   held_principal: string;
   unfrozen_before: number;
@@ -1264,6 +1268,15 @@ export interface Recognized {
 }
 export const recognize = (w: MerchantWorld, observation: string, k = w.recon): Promise<Recognized> =>
   k.call<Recognized>('recognize_observation', [observation]);
+
+/** Asks the kernel about everything that is open about an account, as the evidence worker does before a statement, and before
+ *  anybody lifts a stop (0057). What it answered, in the order in which it came. */
+export async function askAll(w: MerchantWorld): Promise<string[]> {
+  const { observations } = await w.recon.call<{ observations: { observation_id: string }[] }>('open_observations', [w.perimeter, true]);
+  const answers: string[] = [];
+  for (const x of observations) answers.push((await recognize(w, x.observation_id)).outcome);
+  return answers;
+}
 
 /** What is open about an account, in the order in which it came, and why. */
 export const openEvidence = async (w: MerchantWorld, db: pg.Pool = admin): Promise<string[]> => (await db.query<{ x: string }>(

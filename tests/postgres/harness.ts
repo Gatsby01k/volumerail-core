@@ -1213,6 +1213,7 @@ async function assertSettlements(book: string, db: pg.Pool): Promise<void> {
  *  - what is said to have become of the evidence is what the books show (0056);
  *  - whatever waits too long is told, once for each step, with what it all comes to (0065);
  *  - the merchant is told what the books hold, and that the book is closed exactly when nothing goes out (0059);
+ *  - a gateway is told of exactly those payments that its commands take, and the queue leaves the same ones to it (0068);
  *  - what the merchant is told of its fees, its payments and its settlements, and of how many payments succeeded, is what the books,
  *    the evidence and the statements come to (0061 to 0064).
  */
@@ -1263,6 +1264,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertLate(book, db);
   await assertPosition(book, db);
   await assertMerchantWork(book, db);
+  await assertGatewayWork(book, db);
   await assertFees(book, db);
   await assertLists(book, db);
   await assertFigures(book, db);
@@ -1387,6 +1389,82 @@ export async function assertMerchantWork(book: string, db: pg.Pool = admin): Pro
       assert.equal(BigInt(s.outstanding), BigInt(s.total) - BigInt(s.arrived) - BigInt(s.returned), 'what is outstanding has arrived or come back');
     }
     assert.equal(String(mine.settlements.reduce((sum, s) => sum + BigInt(s.outstanding), 0n)), settling, 'what has not arrived is not what is settling');
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
+}
+
+/** What a gateway is told to do in one account, as dispatch_work shows it (0068). */
+export type GatewayStep = 'SEND' | 'SEND_AGAIN' | 'REPORT' | 'RELEASE_HOLD';
+export interface GatewayWork {
+  as_of: string; book_id: string; closed_by: string[]; more: GatewayStep[];
+  payments: { instruction_id: string; provider_execution_id: string; next_action: GatewayStep; until: string | null }[];
+}
+/** What a command of the gateway says to a payment, in a part of the transaction that is undone: null if it takes it. */
+const TRIED = `
+  CREATE FUNCTION pg_temp.tried(p_step text, p_instruction uuid) RETURNS text LANGUAGE plpgsql AS $f$
+  BEGIN
+    CASE p_step WHEN 'SEND' THEN PERFORM vr_api.commit_dispatch(p_instruction, 'tried-' || gen_random_uuid());
+                WHEN 'SEND_AGAIN' THEN PERFORM vr_api.authorize_send(p_instruction, 'tried-' || gen_random_uuid());
+                WHEN 'REPORT' THEN PERFORM vr_api.record_dispatch_outcome(p_instruction, 'UNKNOWN');
+                WHEN 'RELEASE_HOLD' THEN PERFORM vr_api.expire_hold(p_instruction); END CASE;
+    RAISE EXCEPTION USING ERRCODE = 'UNDO1';
+  EXCEPTION WHEN SQLSTATE 'UNDO1' THEN RETURN NULL; WHEN OTHERS THEN RETURN SQLSTATE || ' ' || SQLERRM;
+  END $f$`;
+
+/** What a gateway is told to do (0068), against its own commands: each of the payments that it is told of is taken by the command of its
+ *  step, and each other one that has not ended is refused. The queue of operations leaves the same ones to the gateway, but for those that
+ *  wait until the account is open again. Of the payments that wait it tries the first `n` in each state. */
+export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 40): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.dispatch_work') IS NOT NULL`, [], db)) return; // a database before 0068
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN');
+    const { rows: [r] } = await c.query<{ perimeter: string; gateway: string | null }>(`
+      SELECT b.perimeter_id AS perimeter, (SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
+                                            WHERE l.tenant_id = b.tenant_id AND l.purpose = 'gateway') AS gateway
+        FROM vr.book b WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
+    if (!r?.gateway) return;
+    await c.query(TRIED);
+    const { rows: open } = await c.query<{ id: string; steps: GatewayStep[] }>(`
+      SELECT id, steps FROM (
+        SELECT i.instruction_id AS id, row_number() OVER (PARTITION BY i.state ORDER BY i.created_at, i.instruction_id) AS place,
+               CASE WHEN i.state = 'PREPARED' THEN ARRAY['SEND', 'RELEASE_HOLD'] WHEN i.state = 'UNKNOWN' THEN ARRAY['SEND_AGAIN']
+                    WHEN a.instruction_id IS NULL THEN ARRAY['SEND', 'REPORT'] ELSE ARRAY['REPORT'] END AS steps
+          FROM vr.execution_instruction i LEFT JOIN vr.send_authorization a USING (instruction_id)
+         WHERE i.book_id = $1 AND i.state IN ('PREPARED', 'DISPATCH_COMMITTED', 'UNKNOWN')) x WHERE place <= $2`, [book, n]);
+    const { rows: queue } = await c.query<{ id: string; step: string }>(`
+      SELECT i.instruction_id AS id, q->>'next_action' AS step
+        FROM vr.book b JOIN vr.tenant t USING (tenant_id),
+             jsonb_array_elements(vr.work_of_book(t, b, clock_timestamp(), '7 days', '7 days', 100000)->'items') q
+             JOIN vr.execution_instruction i ON i.order_id = (q->>'subject_id')::uuid
+       WHERE b.book_id = $1 AND q->>'owner' = 'gateway'`, [book]);
+    await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(r.gateway)}`);
+    const told = (await c.query<{ a: GatewayWork }>(`SELECT vr_api.dispatch_work($1, '{}', 0, 1000) AS a`, [r.perimeter])).rows[0]!.a;
+    const tried = new Map<string, string | null>();
+    for (const { id, steps } of open) {
+      for (const step of steps) {
+        tried.set(`${step} ${id}`, (await c.query<{ said: string | null }>('SELECT pg_temp.tried($1, $2) AS said', [step, id])).rows[0]!.said);
+      }
+    }
+    await c.query('SET LOCAL SESSION AUTHORIZATION DEFAULT');
+    // The clock went on: a command knows the time at which its transaction began, and what ends in between is one thing now and another then.
+    const { rows: ending } = await c.query<{ id: string }>(`
+      SELECT i.instruction_id AS id FROM vr.execution_instruction i JOIN vr.reservation r USING (reservation_id)
+        LEFT JOIN vr.send_authorization a USING (instruction_id), vr.integration_in_force(i.perimeter_id) v
+       WHERE i.book_id = $1 AND (r.expires_at BETWEEN now() AND clock_timestamp()
+                                 OR a.authorized_at + make_interval(secs => v.resend_seconds) BETWEEN now() AND clock_timestamp())`, [book]);
+    const still = (x: string) => !ending.some(({ id }) => x.endsWith(id));
+    const named = told.payments.map((p) => `${p.next_action} ${p.instruction_id}`).filter(still);
+    const taken = [...tried].filter(([x, said]) => said === null && still(x)).map(([x]) => x);
+    for (const x of named) assert.ok(!tried.get(x), `a gateway is told to ${x}, and the command says: ${tried.get(x)}`);
+    const all = open.length < n && told.more.length === 0;
+    if (all) assert.deepEqual([...named].sort(), taken.sort(), 'a gateway is not told of everything that its commands take');
+    const inQueue = queue.map((q) => `${q.step === 'AWAIT_DISPATCH' ? 'SEND' : q.step} ${q.id}`).filter(still)
+      .filter((x) => told.closed_by.length === 0 || !x.startsWith('SEND '));
+    const waiting = new Set(open.filter((x) => x.steps.includes('RELEASE_HOLD')).map((x) => x.id));
+    if (all) assert.deepEqual(named.filter((x) => waiting.has(x.split(' ')[1]!)).sort(), inQueue.sort(), 'the queue leaves other payments to the gateway');
   } finally {
     await c.query('ROLLBACK');
     c.release();

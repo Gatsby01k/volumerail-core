@@ -11,7 +11,8 @@
 //
 // Two more are about statements. In one an account has fifteen hundred periods behind it, and a thousand others have statements of
 // the same days, when a statement is compared and when a payment is made. In the other the processor gives the lines of five
-// hundred accounts the same names. And in one PostgreSQL last looked at the payments when none was open.
+// hundred accounts the same names. In one PostgreSQL last looked at the payments when none was open. And in one eleven hundred payments
+// wait for each step of a gateway, which is told of sixteen of them, behind three hundred that it has to wait for.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -20,12 +21,12 @@ import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kerne
 import { moment, repeat, type Span } from './history.ts';
 import { Reads } from './reads.ts';
 import {
-  admin, adminFor, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, beneficiary, bound,
+  admin, adminFor, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary, bound,
   collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout,
   exportStatement, fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS,
   person, prefund, proposeBatch, proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, recognize,
-  recordGroup, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, type Accepted, type Compared,
+  recordGroup, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, type Accepted, type Compared, type GatewayWork,
   type MerchantWorld, type Page, type Proposed, type StatementLine,
 } from './harness.ts';
 
@@ -249,6 +250,8 @@ async function work(m: Merchant, payments: number): Promise<void> {
   await hear(m);
   await show(m);
   await expired;
+  const waiting = await m.w.gateway.call<GatewayWork>('dispatch_work', [m.w.perimeter]);
+  assert.ok(waiting.payments.some((p) => p.next_action === 'RELEASE_HOLD' && p.instruction_id === late.instruction_id));
   await m.w.gateway.call('expire_hold', [late.instruction_id]);
 }
 
@@ -594,6 +597,43 @@ describe('what a command reads', () => {
     const most = [...m.reads.most].filter(([what]) => what.startsWith('accept_payout ')).sort((x, y) => y[1] - x[1]);
     t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [], 'an acceptance reads more than a thousand rows');
+  });
+
+  test('a gateway is told what ends first, and not by looking at all that waits', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    await prefund(m.w, '1000100');
+    // Before the others there are three hundred that wait for a person, and three hundred that are in doubt although the processor says that
+    // they were executed. Each of them is passed over with a look, and not with all the questions that its command would ask.
+    const first = await moment(db);
+    await payout(m.w, { amount: '1000000', holdSeconds: 600 });
+    const reported = await payout(m.w, { amount: '10' });
+    await dispatch(m.w, reported.instruction_id, 'UNKNOWN');
+    await observe(m.w, { assertion: 'EXECUTED', amount: '10', providerExecutionId: reported.provider_execution_id, movementRef: `exec-${uid()}` });
+    await repeat(db, [[first, await moment(db)]], 300);
+    const since = await moment(db);
+    const [, late, doubt] = [await payout(m.w, { amount: '10' }), await payout(m.w, { amount: '10' }), await payout(m.w, { amount: '10' })];
+    await behindTheTriggers('UPDATE vr.reservation SET expires_at = clock_timestamp() WHERE order_id = $1', [late.order_id], db);
+    await dispatch(m.w, doubt.instruction_id, 'UNKNOWN');
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    await db.query('VACUUM ANALYZE');
+    const { rows: [asked] } = await db.query<{ id: string }>(
+      `SELECT instruction_id AS id FROM vr.execution_instruction WHERE book_id = $1 AND state = 'UNKNOWN'
+        ORDER BY dispatch_committed_at DESC, instruction_id DESC OFFSET 5 LIMIT 1`, [m.w.book]);
+
+    m.reads.counting = true;
+    for (let i = 0; i < 6; i++) {
+      const { payments, more } = await m.w.gateway.call<GatewayWork>('dispatch_work', [m.w.perimeter]);
+      assert.deepEqual([payments.length, more], [48, ['RELEASE_HOLD', 'SEND', 'SEND_AGAIN']]);
+      // One that has asked about nearly all of those in doubt goes on behind them.
+      const last = await m.w.gateway.call<GatewayWork>('dispatch_work', { p_perimeter_id: m.w.perimeter, p_again_after: asked!.id });
+      assert.deepEqual([last.payments.length, last.more], [37, ['RELEASE_HOLD', 'SEND']]);
+    }
+    m.reads.counting = false;
+    const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [], 'a gateway that is told of sixteen reads them all');
   });
 
   test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT, and no server '

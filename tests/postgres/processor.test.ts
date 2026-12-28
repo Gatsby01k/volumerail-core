@@ -20,7 +20,7 @@ import {
   admin, adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, beneficiary, commitSettlement, copyDatabase,
   dropDatabase, financeFor, GUARANTEES, integrate, merchantWorld, nonZero, observe, openEvidence, orderFacts, orderState, orderStates,
   proposeReconstruction, proposeResume, proposeUnfreeze, provisioner, rejectsWith, scalar, sleep, STATEMENTS_BEGIN, uid, waitsForLock, worldIn,
-  type Accepted, type FinancePair, type MerchantWorld, type Position, type Proposed,
+  type Accepted, type FinancePair, type GatewayWork, type MerchantWorld, type Position, type Proposed,
 } from './harness.ts';
 
 const ALL = GUARANTEES as Guarantee[];
@@ -839,6 +839,11 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
     const states = await Promise.all(debts.map(async (d) => ({ p: d.at(-1)!, state: await orderState(d.at(-1)!.order_id) })));
     return states.filter((x) => x.state !== 'EXECUTED' && x.state !== 'NOT_EXECUTED').map((x) => x.p);
   };
+  /** Those that the kernel names to the gateway, also what a sender has only just left behind. */
+  const named = async (): Promise<Accepted[]> => {
+    const { payments } = await c.w.gateway.call<GatewayWork>('dispatch_work', { p_perimeter_id: c.w.perimeter, p_left_after_seconds: 0, p_limit: 1000 });
+    return payments.map((x) => debts.flat().find((p) => p.instruction_id === x.instruction_id)!);
+  };
   // A worker that ends after it has recorded something and before it has asked the kernel about it. The next one goes on.
   const dying = new EvidenceWorker(c.w.evidence, { call: () => Promise.reject(new Error('died')) } as unknown as Kernel,
     { perimeter_id: c.w.perimeter, account_ref: c.processor.account });
@@ -914,7 +919,7 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
         seen.add(what);
       }
     } else if (what === 'resend') {
-      const ps = await open();
+      const ps = rnd() < 0.5 ? await open() : await named();
       if (ps.length) await sendOne(pick(ps), rnd() < 0.2 ? pick(['key used', 'submitted']) : null);
     } else if (what === 'paid again') {
       for (const d of debts) {
@@ -971,11 +976,11 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
     await check(what);
   }
 
-  // Everything ends: what is in doubt is sent again, asked about and heard, until nothing is open.
+  // Everything ends: what the kernel names to the gateway is taken to the processor, asked about and heard, until nothing is open.
   c.processor.usual = () => ({ ...course(), request: 'arrives', answer: 'arrives' });
   for (let i = 0; (await open()).length > 0; i++) {
     assert.ok(i < 20, `these never end: ${JSON.stringify(await open())}`);
-    for (const p of await open()) await sendOne(p, null);
+    for (const p of await named()) await sendOne(p, null);
     c.processor.later();
     await ask(c);
     await check('the end');

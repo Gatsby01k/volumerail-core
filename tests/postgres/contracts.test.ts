@@ -196,6 +196,23 @@ describe('contracts', () => {
                      commands(Object.values(queues).flatMap((q) => Object.entries(q.steps)).filter(([, s]) => s.owner === 'merchant')));
   });
 
+  test('what dispatch_work may answer equals contracts/dispatch-work.json, its steps take every command of the gateway, and among them are '
+     + 'those that the queue leaves to the gateway', async () => {
+    type Steps = Record<string, { owner?: string; commands: string[] }>;
+    const c = readJson<Record<'answer' | 'payment', object> & { next_action: Steps }>('contracts/dispatch-work.json');
+    const { list, granted } = await row<{ list: string; granted: string[] }>(`
+      SELECT pg_get_functiondef('vr.dispatch_work_of_book(vr.tenant,vr.book,timestamptz,timestamptz,uuid[],timestamptz,uuid,integer)'::regprocedure) AS list,
+             ARRAY(SELECT p.proname::text FROM pg_proc p
+                    WHERE p.pronamespace = 'vr_api'::regnamespace AND has_function_privilege('vr_rt_gateway', p.oid, 'EXECUTE') ORDER BY 1) AS granted`);
+    const names = [...list.slice(list.indexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
+    assert.deepEqual(['as_of', ...names].sort(), [...Object.keys(c.answer), ...Object.keys(c.payment)].sort());
+    assert.deepEqual([...new Set([...list.matchAll(/\(SELECT '([A-Z_]+)'/g)].map((m) => m[1]!))].sort(), Object.keys(c.next_action).sort());
+    assert.deepEqual([...Object.values(c.next_action).flatMap((s) => s.commands), 'dispatch_work'].sort(), granted);
+    const { queues } = readJson<{ queues: Record<string, { steps: Steps }> }>('contracts/work-queue.json');
+    const left = Object.values(queues).flatMap((q) => Object.values(q.steps)).filter((s) => s.owner === 'gateway').flatMap((s) => s.commands);
+    assert.deepEqual(left.sort(), [...c.next_action.SEND!.commands, ...c.next_action.RELEASE_HOLD!.commands].sort());
+  });
+
   test('what an adapter has to know and to say equals contracts/integration.json', async () => {
     const c = readJson<Integration>('contracts/integration.json');
     const values = async (table: string, constraint: string) => [...(await admin.query<{ d: string }>(

@@ -155,6 +155,7 @@ const T = {
   figures: 'tests/postgres/payment-figures.test.ts',
   late: 'tests/postgres/late-work.test.ts',
   setAside: 'tests/postgres/set-aside.test.ts',
+  dispatchWork: 'tests/postgres/dispatch-work.test.ts',
   settlementReturns: 'tests/postgres/settlement-returns.test.ts',
   lists: 'tests/postgres/merchant-lists.test.ts',
 } as const;
@@ -937,6 +938,22 @@ const SET_ASIDE_CLAIMS = 'vr.set_aside_claims(vr.execution_instruction,uuid,time
 const SET_ASIDE_IN = 'vr.set_aside_in(vr.book,timestamp with time zone,vr.statement_comparison)';
 const PAYMENTS_NAMED = 'vr.payments_named(uuid,text[])';
 const NUMBER_FAILURE = 'vr.number_failure()';
+// What waits for a gateway (0068).
+const GATEWAY_WORK =
+  'vr.dispatch_work_of_book(vr.tenant,vr.book,timestamp with time zone,timestamp with time zone,uuid[],timestamp with time zone,uuid,integer)';
+const DISPATCH_MIGRATION = 'db/migrations/0068_dispatch_work.sql';
+const DISPATCH_WORK = 'vr_api.dispatch_work(uuid,uuid[],integer,integer,uuid)';
+const NO_BLIND_REPLAY = 'Network boundary: "non-idempotent POSTs have no blind automatic replay"';
+const FROM_READY_TO_ARRIVED = { file: T.dispatchWork, test: 'from the moment it may go out until its request has arrived' };
+const WAITS_FOR_A_PERSON = { file: T.dispatchWork, test: 'a payment that waits for a person does not wait for the gateway' };
+const ENDS_FIRST = { file: T.dispatchWork, test: 'what ends first comes first' };
+const CLOSED_FOR_NOW = { file: T.dispatchWork, test: 'while the account is closed nothing goes out' };
+const WHILE_IT_IS_TAKEN_ONCE = { file: T.dispatchWork, test: 'only while the processor takes the same request once' };
+const NEVER_HANDED_OUT = { file: T.dispatchWork, test: 'a payment that was committed and never handed out has not left' };
+const ITS_OWN_ACCOUNT = { file: T.dispatchWork, test: 'a gateway asks about one account of its own merchant' };
+const SENT_BY_THE_LOST = { file: T.dispatchWork, test: 'the lost database may have sent it' };
+const FROM_BEFORE_0048 = { file: T.migrations, test: '0048 applies over payments in every state' };
+const TOLD_OF_SIXTEEN = { file: T.boundedReads, test: 'a gateway is told what ends first, and not by looking at all that waits' };
 const ASIDE_FOR_NOW = { file: T.setAside, test: 'for a payment on its way it is explained and nothing is posted' };
 const ONE_DEBIT = { file: T.setAside, test: 'the execution names the line that took the money: they are one debit' };
 const COMES_BACK = { file: T.setAside, test: 'money that comes back ends the payment' };
@@ -14034,6 +14051,506 @@ const LISTED: UnsafeVariant[] = [
       replace: ' -- UNSAFE: the server knows best what to compile\n',
     }],
     probes: [ONE_PLAN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1043',
+    title: 'What waits for a person\'s approval is not passed over',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: MAKER_CHECKER,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'AND NOT EXISTS (SELECT 1 FROM vr.payout_review w WHERE w.order_id = r.order_id AND w.approved_at IS NULL OFFSET 0)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [WAITS_FOR_A_PERSON],
+    expect: 'held',
+    heldBy: 'the step that the queue and the status give the payment is asked as well, and that is APPROVE',
+  },
+  {
+    id: 'U1044',
+    title: 'A gateway is told to send what a person has not approved',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: MAKER_CHECKER,
+    edits: [
+      {
+        kind: 'function', fn: GATEWAY_WORK,
+        find: 'AND NOT EXISTS (SELECT 1 FROM vr.payout_review w WHERE w.order_id = r.order_id AND w.approved_at IS NULL OFFSET 0)',
+        replace: '/* UNSAFE */',
+      },
+      {
+        kind: 'function', fn: GATEWAY_WORK,
+        find: `WHERE vr.next_step(o.o, h.i, h.r, b, v.integration, p_at) = 'AWAIT_DISPATCH'`,
+        replace: 'WHERE true /* UNSAFE */',
+      },
+    ],
+    probes: [WAITS_FOR_A_PERSON],
+    expect: 'killed',
+  },
+  {
+    id: 'U1045',
+    title: 'The step that the queue gives a payment is not asked before a gateway is told to send it',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `WHERE vr.next_step(o.o, h.i, h.r, b, v.integration, p_at) = 'AWAIT_DISPATCH'`,
+      replace: 'WHERE true /* UNSAFE */',
+    }],
+    probes: [HAS_MOVED, SAID_TO_MOVE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1046',
+    title: 'A gateway is told to send from an account that is closed',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{ kind: 'function', fn: GATEWAY_WORK, find: 'WHERE v_open AND r.tenant_id', replace: 'WHERE /* UNSAFE */ r.tenant_id' }],
+    probes: [CLOSED_FOR_NOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U1047',
+    title: 'A gateway is told to send what it had committed before the account was closed',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `WHERE v_open AND i.tenant_id = b.tenant_id AND i.book_id = b.book_id AND i.state = 'DISPATCH_COMMITTED'`,
+      replace: `WHERE /* UNSAFE */ i.tenant_id = b.tenant_id AND i.book_id = b.book_id AND i.state = 'DISPATCH_COMMITTED'`,
+    }],
+    probes: [CLOSED_FOR_NOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U1048',
+    title: 'A gateway is told to send again from an account that is closed',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{ kind: 'function', fn: GATEWAY_WORK, find: 'WHERE v_open AND v.guarantees', replace: 'WHERE /* UNSAFE */ v.guarantees' }],
+    probes: [CLOSED_FOR_NOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U1049',
+    title: 'A gateway is told to send again without a look at what the processor guarantees',
+    property: 'A request goes out again only if the processor is known to take the same one once, and while it does',
+    foundation: NO_BLIND_REPLAY,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `WHERE v_open AND v.guarantees->>'SAME_REQUEST_ONCE' = 'YES'`,
+      replace: 'WHERE v_open /* UNSAFE */',
+    }],
+    probes: [WHILE_IT_IS_TAKEN_ONCE],
+    expect: 'held',
+    heldBy: 'an integration has a time in which the same request is taken once only together with a YES, and without that time nothing is named',
+  },
+  {
+    id: 'U1050',
+    title: 'A gateway is told to send again for a day, whatever the processor guarantees',
+    property: 'A request goes out again only if the processor is known to take the same one once, and while it does',
+    foundation: NO_BLIND_REPLAY,
+    edits: [
+      {
+        kind: 'function', fn: GATEWAY_WORK,
+        find: `WHERE v_open AND v.guarantees->>'SAME_REQUEST_ONCE' = 'YES'`,
+        replace: 'WHERE v_open /* UNSAFE */',
+      },
+      {
+        kind: 'function', fn: GATEWAY_WORK,
+        find: 'make_interval(secs => v.resend_seconds) AS until',
+        replace: 'make_interval(secs => coalesce(v.resend_seconds, 86400)) /* UNSAFE */ AS until',
+      },
+    ],
+    probes: [WHILE_IT_IS_TAKEN_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1051',
+    title: 'A gateway is told to send again when the processor no longer knows the first request',
+    property: 'A request goes out again only if the processor is known to take the same one once, and while it does',
+    foundation: NO_BLIND_REPLAY,
+    edits: [{ kind: 'function', fn: GATEWAY_WORK, find: ' AND p_at < a.until', replace: ' /* UNSAFE */' }],
+    probes: [WHILE_IT_IS_TAKEN_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1052',
+    title: 'After a restore a gateway is told to send what one had committed before',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `AND i.authorization_epoch = v_epoch AND coalesce(i.integration = v.integration, true)
+                  AND NOT EXISTS (SELECT 1 FROM vr.send_authorization`,
+      replace: `AND true /* UNSAFE */ AND coalesce(i.integration = v.integration, true)
+                  AND NOT EXISTS (SELECT 1 FROM vr.send_authorization`,
+    }],
+    probes: [SENT_BY_THE_LOST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1053',
+    title: 'After a restore a gateway is told to send again what was in doubt before',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `AND i.authorization_epoch = v_epoch AND coalesce(i.integration = v.integration, true)
+                  -- The processor says`,
+      replace: `AND true /* UNSAFE */ AND coalesce(i.integration = v.integration, true)
+                  -- The processor says`,
+    }],
+    probes: [SENT_BY_THE_LOST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1054',
+    title: 'A gateway is told to send what was committed for another integration',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `AND i.authorization_epoch = v_epoch AND coalesce(i.integration = v.integration, true)
+                  AND NOT EXISTS (SELECT 1 FROM vr.send_authorization`,
+      replace: `AND i.authorization_epoch = v_epoch AND true /* UNSAFE */
+                  AND NOT EXISTS (SELECT 1 FROM vr.send_authorization`,
+    }],
+    probes: [NO_OTHER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1055',
+    title: 'A gateway is told to send again, through one integration, what went out through another',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `AND i.authorization_epoch = v_epoch AND coalesce(i.integration = v.integration, true)
+                  -- The processor says`,
+      replace: `AND i.authorization_epoch = v_epoch AND true /* UNSAFE */
+                  -- The processor says`,
+    }],
+    probes: [NO_OTHER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1056',
+    title: 'What waits since before 0048 and names no integration is forgotten',
+    property: 'Whatever a command of the gateway would take is named',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'source', file: DISPATCH_MIGRATION,
+      find: 'coalesce(i.integration = v.integration, true) OFFSET 0) x',
+      replace: 'i.integration = v.integration /* UNSAFE */ OFFSET 0) x',
+    }],
+    probes: [FROM_BEFORE_0048],
+    expect: 'killed',
+  },
+  {
+    id: 'U1057',
+    title: 'What was committed before 0048 and names no integration is forgotten',
+    property: 'Whatever a command of the gateway would take is named',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'source', file: DISPATCH_MIGRATION,
+      find: `AND i.authorization_epoch = v_epoch AND coalesce(i.integration = v.integration, true)
+                  AND NOT EXISTS (SELECT 1 FROM vr.send_authorization`,
+      replace: `AND i.authorization_epoch = v_epoch AND i.integration = v.integration /* UNSAFE */
+                  AND NOT EXISTS (SELECT 1 FROM vr.send_authorization`,
+    }],
+    probes: [FROM_BEFORE_0048],
+    expect: 'killed',
+  },
+  {
+    id: 'U1058',
+    title: 'What is in doubt since before 0048 and names no integration is forgotten',
+    property: 'Whatever a command of the gateway would take is named',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'source', file: DISPATCH_MIGRATION,
+      find: `AND i.authorization_epoch = v_epoch AND coalesce(i.integration = v.integration, true)
+                  -- The processor says`,
+      replace: `AND i.authorization_epoch = v_epoch AND i.integration = v.integration /* UNSAFE */
+                  -- The processor says`,
+    }],
+    probes: [FROM_BEFORE_0048],
+    expect: 'killed',
+  },
+  {
+    id: 'U1059',
+    title: 'A gateway is told to send what it had committed although the money has moved',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `WHERE NOT vr.payment_moved(c.i) AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
+      UNION ALL`,
+      replace: `WHERE true /* UNSAFE */ AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
+      UNION ALL`,
+    }],
+    probes: [HAS_MOVED, SAID_TO_MOVE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1060',
+    title: 'A gateway is told to send again although the money has moved',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `WHERE NOT vr.payment_moved(c.i) AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)) x) y;`,
+      replace: `WHERE true /* UNSAFE */ AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)) x) y;`,
+    }],
+    probes: [HAS_MOVED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1061',
+    title: 'A gateway is told to send what it had committed although another attempt may have been paid',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `WHERE NOT vr.payment_moved(c.i) AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
+      UNION ALL`,
+      replace: `WHERE NOT vr.payment_moved(c.i) AND true /* UNSAFE */
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
+      UNION ALL`,
+    }],
+    probes: [OVERTAKEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1062',
+    title: 'A gateway is told to send again although another attempt may have been paid',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `WHERE NOT vr.payment_moved(c.i) AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)) x) y;`,
+      replace: `WHERE NOT vr.payment_moved(c.i) AND true /* UNSAFE */
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)) x) y;`,
+    }],
+    probes: [IN_HAND],
+    expect: 'killed',
+  },
+  {
+    id: 'U1063',
+    title: 'What the processor has reported once stops a payment for good, also when a complete statement does not show it',
+    property: 'Whatever a command of the gateway would take is named',
+    foundation: NEXT_STEP,
+    edits: [{ kind: 'function', fn: GATEWAY_WORK, find: 'AND coalesce(x.received_at >= v_shown, true)', replace: '/* UNSAFE */' }],
+    probes: [SAID_TO_MOVE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1064',
+    title: 'A request that a gateway has in its hands counts as left behind',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: NO_BLIND_REPLAY,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `AND i.dispatch_committed_at <= p_left_until AND i.instruction_id <> ALL (p_leave)
+                ORDER BY`,
+      replace: `AND i.dispatch_committed_at <= p_at /* UNSAFE */ AND i.instruction_id <> ALL (p_leave)
+                ORDER BY`,
+    }],
+    probes: [FROM_READY_TO_ARRIVED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1065',
+    title: 'A payment that a gateway has just committed counts as left behind',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: NO_BLIND_REPLAY,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `AND i.dispatch_committed_at <= p_left_until AND i.instruction_id <> ALL (p_leave)
+                  AND i.auth`,
+      replace: `AND i.dispatch_committed_at <= p_at /* UNSAFE */ AND i.instruction_id <> ALL (p_leave)
+                  AND i.auth`,
+    }],
+    probes: [NEVER_HANDED_OUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1066',
+    title: 'A request that was handed out counts as one that never left',
+    property: 'A request goes out again only if the processor is known to take the same one once, and while it does',
+    foundation: NO_BLIND_REPLAY,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'AND NOT EXISTS (SELECT 1 FROM vr.send_authorization a WHERE a.instruction_id = i.instruction_id OFFSET 0)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [CLOSED_FOR_NOW, NEVER_HANDED_OUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1067',
+    title: 'A payment whose gateway died before the request was handed to it is named to nobody',
+    property: 'Whatever a command of the gateway would take is named',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `WHERE NOT vr.payment_moved(c.i) AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
+      UNION ALL`,
+      replace: `WHERE false /* UNSAFE */
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
+      UNION ALL`,
+    }],
+    probes: [NEVER_HANDED_OUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1068',
+    title: 'A gateway is told to give back a hold for a payment that the lost database may have sent',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'AND coalesce(x.authorization_epoch >= v_lost, true) OFFSET 0) i',
+      replace: '/* UNSAFE */ OFFSET 0) i',
+    }],
+    probes: [SENT_BY_THE_LOST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1069',
+    title: 'What a gateway has in its hands is named to it again',
+    property: 'A gateway with many payments in its hands is told of the others',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'WHERE i.order_id = r.order_id AND i.instruction_id <> ALL (p_leave) AND',
+      replace: 'WHERE i.order_id = r.order_id /* UNSAFE */ AND',
+    }],
+    probes: [ENDS_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1070',
+    title: 'What ends last comes first',
+    property: 'What ends first is named first, and whoever is told of a part learns that there is more',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'ORDER BY x.due, x.instruction_id)',
+      replace: 'ORDER BY x.due DESC /* UNSAFE */, x.instruction_id)',
+    }],
+    probes: [ENDS_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1071',
+    title: 'The answer does not say that more waits',
+    property: 'What ends first is named first, and whoever is told of a part learns that there is more',
+    foundation: NEXT_STEP,
+    edits: [{ kind: 'function', fn: GATEWAY_WORK, find: 'FILTER (WHERE y.place > p_limit)', replace: 'FILTER (WHERE false /* UNSAFE */)' }],
+    probes: [ENDS_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1072',
+    title: 'A gateway may ask about an account of any merchant',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: DISPATCH_WORK,
+      find: `AND x.tenant_id = c.tenant_id AND x.book_class = 'SERVICING'`,
+      replace: `/* UNSAFE */ AND x.book_class = 'SERVICING'`,
+    }],
+    probes: [ITS_OWN_ACCOUNT],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U1073',
+    title: 'A gateway may ask about an account of any merchant, and row-level security does not hide it',
+    property: 'Nobody learns anything about another merchant',
+    edits: [
+      {
+        kind: 'function', fn: DISPATCH_WORK,
+        find: `AND x.tenant_id = c.tenant_id AND x.book_class = 'SERVICING'`,
+        replace: `/* UNSAFE */ AND x.book_class = 'SERVICING'`,
+      },
+      { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' },
+    ],
+    probes: [ITS_OWN_ACCOUNT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1074',
+    title: 'What is held is found without an order',
+    property: 'What a command reads does not grow with what waits',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'index', index: 'vr.reservation_held',
+      instead: `CREATE INDEX reservation_held ON vr.reservation (tenant_id, book_id) WHERE principal_state = 'HELD'`,
+    }],
+    probes: [TOLD_OF_SIXTEEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1075',
+    title: 'What was sent and has no end is found without an order',
+    property: 'What a command reads does not grow with what waits',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'index', index: 'vr.execution_instruction_open',
+      instead: 'CREATE INDEX execution_instruction_open ON vr.execution_instruction (tenant_id, book_id) '
+             + 'WHERE state IN (\'DISPATCH_COMMITTED\', \'ACKNOWLEDGED\', \'UNKNOWN\')',
+    }],
+    probes: [TOLD_OF_SIXTEEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1076',
+    title: 'What waits for a person is asked for its step, payment by payment',
+    property: 'What a command reads does not grow with what waits',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'AND NOT EXISTS (SELECT 1 FROM vr.payout_review w WHERE w.order_id = r.order_id AND w.approved_at IS NULL OFFSET 0)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [TOLD_OF_SIXTEEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1077',
+    title: 'What the processor calls executed is asked for its money, payment by payment',
+    property: 'What a command reads does not grow with what waits',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: `AND NOT EXISTS (SELECT 1 FROM vr.observation x
+                                   WHERE x.tenant_id = i.tenant_id AND x.provider_execution_id = i.provider_execution_id
+                                     AND x.perimeter_id = i.perimeter_id AND x.assertion = 'EXECUTED'
+                                     AND coalesce(x.received_at >= v_shown, true) OFFSET 0)`,
+      replace: '/* UNSAFE */',
+    }],
+    probes: [TOLD_OF_SIXTEEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1078',
+    title: 'A gateway that goes on behind a payment in doubt is told of the ones before it again',
+    property: 'A gateway goes through all payments in doubt, and the old ones do not hide the others',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'AND (i.dispatch_committed_at, i.instruction_id) > (p_from, p_id)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [ENDS_FIRST],
     expect: 'killed',
   },
 ];

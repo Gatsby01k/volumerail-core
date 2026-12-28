@@ -7,7 +7,7 @@ import { describe, test } from 'node:test';
 import type pg from 'pg';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, anotherAccount, approveReconstruction, assertBookIntegrity, behindTheTriggers, beneficiary, bound, collect,
+  admin, adminFor, anotherAccount, approveReconstruction, assertBookIntegrity, assertGatewayWork, behindTheTriggers, beneficiary, bound, collect,
   copyDatabase, dispatch, dispatchReceipt, dropDatabase, executed, financeFor, merchantWorld, notExecuted, observe, orderFacts,
   person, prefund, proposeReconstruction, proposeReturn, provisioner, rejectsWith, resume, row, scalar, settle, stopsAtCommit,
   uid, uuid, waitsForLock, worldIn,
@@ -98,6 +98,7 @@ describe('a payment is paid again only with the permission', { concurrency: 6 },
     await heardOf(w, other, '200');
 
     await rejectsWith(w.gateway.call('commit_dispatch', [second.instruction_id]), 'VR412', NOT_SENT);
+    await assertGatewayWork(w.book);
     assert.deepEqual([await says(w, first), await says(w, second)], ['NOT_EXECUTED: INVESTIGATE', 'RESERVED: CANCEL']);
     await cancel(w, second);
     assert.equal(await says(w, second), 'CANCELLED: INVESTIGATE', 'the debt may be paid, whichever attempt is asked about');
@@ -125,6 +126,8 @@ describe('a payment is paid again only with the permission', { concurrency: 6 },
     assert.deepEqual([again.replayed, again.payload.reissue_of_order_id], [true, first.order_id]);
     await heardOf(w, first);
     await rejectsWith(send(), 'VR412', NOT_SENT);
+    await w.gateway.call('record_dispatch_outcome', [second.instruction_id, 'UNKNOWN']);
+    await assertGatewayWork(w.book); // in doubt, and not to be sent again
   });
 
   test('the attempts are one debt, whichever of them is named: one is open at a time, and a debit of any of them ends it', async () => {

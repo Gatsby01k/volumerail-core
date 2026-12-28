@@ -152,6 +152,7 @@ const T = {
   position: 'tests/postgres/merchant-position.test.ts',
   home: 'tests/postgres/merchant-work.test.ts',
   fees: 'tests/postgres/merchant-fees.test.ts',
+  figures: 'tests/postgres/payment-figures.test.ts',
   settlementReturns: 'tests/postgres/settlement-returns.test.ts',
   lists: 'tests/postgres/merchant-lists.test.ts',
 } as const;
@@ -880,6 +881,33 @@ const EACH_ONCE = { file: T.lists, test: 'each is shown once, the newest first' 
 const LISTS_OF_THEIR_OWN = { file: T.lists, test: 'payouts, refunds, payments of players and settlements are lists of their own' };
 const ABOUT_ITS_OWN = { file: T.lists, test: 'a merchant asks about its own, with a key that may read' };
 const LISTS_AFTER_RESTORE = { file: T.lists, test: 'nobody knows what became of a payment before the merchant has resumed' };
+// How many payments succeed, and of how many (0064).
+const COUNTS_AS = 'vr.counts_as(vr.payment_order)';
+const COUNT_ORDER = 'vr.count_order()';
+const MARK_EXECUTION = 'vr.mark_execution()';
+const COMPARED_UNTIL = 'vr.compared_until(uuid)';
+const CONTRADICTED = 'vr.contradicted_executions(vr.book,uuid,date,date)';
+const FIGURES_OF_BOOK = 'vr.figures_of_book(vr.book,date,date)';
+const FIGURES_ANSWER = 'vr.payment_figures_answer(uuid,timestamp with time zone,date,date)';
+const PAYMENT_FIGURES = 'vr_api.payment_figures(date,date)';
+const FIGURES_MIGRATION = 'db/migrations/0064_payment_figures.sql';
+const DECLARED = 'Product architecture: "The metric \'payment success\' uses a declared denominator: eligible submitted orders, financial '
+  + 'execution confirmed, and separately reconciled/settled orders"';
+const NOTHING_REMOVED = 'Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a '
+  + 'marketing percentage"';
+const EVERY_PAYOUT = { file: T.figures, test: 'of every payout that was accepted the merchant is told what became of it' };
+const ITS_DAY = { file: T.figures, test: 'a payment belongs to the day on which it was accepted' };
+const REFUNDS_APART = { file: T.figures, test: 'refunds are told apart from payouts, and each account of the merchant for itself' };
+const CAME_BACK_BESIDE = { file: T.figures, test: 'what came back is told beside the executed ones and is not taken off' };
+const TAKEN_BACK = { file: T.figures, test: 'an execution that two people took back is unclear again' };
+const SHOWN_OR_NOT = { file: T.figures, test: 'they show them as the books have them, or show another amount, or leave them out' };
+const WHOLE_DAY = { file: T.figures, test: 'a day counts as a whole' };
+const AFTER_COMPARISON = { file: T.figures, test: 'an execution that was recorded after the comparison is not compared' };
+const IN_AGAIN = { file: T.figures, test: 'a statement that comes in again takes back what was compared with it' };
+const CORRECTED_SINCE = { file: T.figures, test: 'a debit that two people corrected afterwards is asked about as it stands now' };
+const FIGURES_KEY = { file: T.figures, test: 'a key of the merchant that may read, and nobody else' };
+const FIGURES_AFTER_RESTORE = { file: T.figures, test: 'nobody knows how many were sent and executed before the merchant has resumed' };
+const UPGRADED_FIGURES = { file: T.migrations, test: '0064 applies over payments in every state' };
 
 // The report about one month of a merchant's payments. It reads files and no database.
 const MONTH = {
@@ -12777,6 +12805,304 @@ const LISTED: UnsafeVariant[] = [
     foundation: NOT_IN_TIME,
     edits: [{ kind: 'index', index: 'vr.payment_order_page' }],
     probes: [BOUNDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U947',
+    title: 'A payment that the merchant withdrew is taken out of what was accepted',
+    property: 'Whatever was accepted stays in the denominator',
+    foundation: NOTHING_REMOVED,
+    edits: [{ kind: 'function', fn: COUNTS_AS, find: `(o).state IS NOT NULL`, replace: `(o).state <> 'CANCELLED' /* UNSAFE */` }],
+    probes: [EVERY_PAYOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U948',
+    title: 'A payment that the processor never answered is told as not sent yet',
+    property: 'An outage of the processor is seen in the figures',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNTS_AS,
+      find: `(o).state NOT IN ('RESERVED', 'CANCELLED')`,
+      replace: `(o).state IN ('EXECUTED', 'NOT_EXECUTED') /* UNSAFE */`,
+    }],
+    probes: [EVERY_PAYOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U949',
+    title: 'A payment that the processor proved not to be executed has no result',
+    property: 'What was sent was executed, or not executed, or is unclear',
+    foundation: DECLARED,
+    edits: [{ kind: 'function', fn: COUNTS_AS, find: `(o).state = 'NOT_EXECUTED'`, replace: `false /* UNSAFE */` }],
+    probes: [EVERY_PAYOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U950',
+    title: 'A payment counts as executed once it was sent',
+    property: 'Executed is what the processor has shown to be paid',
+    foundation: DECLARED,
+    edits: [{
+      kind: 'function', fn: COUNTS_AS,
+      find: `(o).state = 'EXECUTED'`,
+      replace: `(o).state IN ('DISPATCH_COMMITTED', 'PROCESSING', 'UNKNOWN', 'EXECUTED') /* UNSAFE */`,
+    }],
+    probes: [EVERY_PAYOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U951',
+    title: 'What becomes of a payment counts on the day on which it happens',
+    property: 'A payment belongs to the day on which it was accepted, for ever',
+    foundation: DECLARED,
+    edits: [{
+      kind: 'function', fn: COUNT_ORDER,
+      find: `NEW.book_id, vr.utc_day(NEW.created_at), NEW.direction`,
+      replace: `NEW.book_id, vr.utc_day(clock_timestamp()) /* UNSAFE */, NEW.direction`,
+    }],
+    probes: [ITS_DAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U952',
+    title: 'Refunds are counted among the payouts',
+    property: 'What a merchant pays out and what it gives back are told apart',
+    foundation: DECLARED,
+    edits: [{
+      kind: 'function', fn: FIGURES_OF_BOOK,
+      find: `SELECT x.day, x.direction, x.counted_as, x.orders, x.amount,`,
+      replace: `SELECT x.day, 'PAYOUT' /* UNSAFE */ AS direction, x.counted_as, x.orders, x.amount,`,
+    }],
+    probes: [REFUNDS_APART],
+    expect: 'killed',
+  },
+  {
+    id: 'U953',
+    title: 'What came back is taken off what was paid',
+    property: 'A payment that came back had been paid, and is told as that',
+    foundation: DECLARED,
+    edits: [{
+      kind: 'function', fn: COUNTS_AS,
+      find: `('EXECUTED',     (o).amount,         `,
+      replace: `('EXECUTED',     (o).amount - (o).returned_amount /* UNSAFE */,`,
+    }],
+    probes: [CAME_BACK_BESIDE],
+    expect: 'killed',
+  },
+  {
+    id: 'U954',
+    title: 'A payment that comes back in two parts counts as two',
+    property: 'Each payment counts once in each figure',
+    foundation: DECLARED,
+    edits: [{
+      kind: 'function', fn: COUNT_ORDER,
+      find: `SET orders = d.orders - 1, amount = d.amount - x.amount`,
+      replace: `SET orders = d.orders - 0 /* UNSAFE */, amount = d.amount - x.amount`,
+    }],
+    probes: [CAME_BACK_BESIDE],
+    expect: 'killed',
+  },
+  {
+    id: 'U955',
+    title: 'An execution that two people took back stays in the figures',
+    property: 'Executed is what the books show as paid now',
+    foundation: DECLARED,
+    edits: [{
+      kind: 'function', fn: COUNT_ORDER,
+      find: `AND d.counted_as = x.counted_as;`,
+      replace: `AND d.counted_as = x.counted_as AND x.counted_as <> 'EXECUTED' /* UNSAFE */;`,
+    }],
+    probes: [TAKEN_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U956',
+    title: 'What a statement shows with another amount is told as confirmed',
+    property: 'Matched is only what a complete statement shows as the books have it',
+    foundation: ONE_GREEN,
+    edits: [{ kind: 'function', fn: CONTRADICTED, find: `m.movement_ref) <> 'SHOWN'`, replace: `m.movement_ref) = 'MISSING' /* UNSAFE */` }],
+    probes: [SHOWN_OR_NOT],
+    expect: 'killed',
+  },
+  {
+    id: 'U957',
+    title: 'What a complete statement leaves out is told as confirmed',
+    property: 'A complete statement that leaves something out contradicts the books',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: CONTRADICTED,
+      find: `x.comparison_id = p_comparison AND x.kind = 'MISSING'`,
+      replace: `x.comparison_id = p_comparison AND false /* UNSAFE */`,
+    }],
+    probes: [SHOWN_OR_NOT],
+    expect: 'killed',
+  },
+  {
+    id: 'U958',
+    title: 'What only an earlier comparison found is forgotten',
+    property: 'What a statement contradicts stays contradicted until it is put right',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: CONTRADICTED,
+      find: `WHERE c.book_id = (b).book_id AND c.break_count > 0`,
+      replace: `WHERE c.comparison_id = p_comparison /* UNSAFE */`,
+    }],
+    probes: [SHOWN_OR_NOT],
+    expect: 'killed',
+  },
+  {
+    id: 'U959',
+    title: 'A debit that two people corrected is not asked about again',
+    property: 'What the statements say is asked about the books as they are now',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: CONTRADICTED,
+      find: `FROM vr.debit_correction k WHERE k.perimeter_id = (b).perimeter_id`,
+      replace: `FROM vr.debit_correction k WHERE false /* UNSAFE */`,
+    }],
+    probes: [CORRECTED_SINCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U960',
+    title: 'An execution that no comparison has seen is told as confirmed',
+    property: 'Only what was there when the statements were compared was compared',
+    foundation: ONE_GREEN,
+    edits: [{ kind: 'function', fn: FIGURES_OF_BOOK, find: `x.last_seq <= (SELECT k.seen_until FROM k) AND `, replace: `/* UNSAFE */ ` }],
+    probes: [AFTER_COMPARISON],
+    expect: 'killed',
+  },
+  {
+    id: 'U961',
+    title: 'An execution that no statement reaches yet is told as confirmed',
+    property: 'Only what the complete statements reach was compared',
+    foundation: ONE_GREEN,
+    edits: [{ kind: 'function', fn: FIGURES_OF_BOOK, find: ` AND x.heard_until < (SELECT k.until FROM k)`, replace: ` /* UNSAFE */` }],
+    probes: [WHOLE_DAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U962',
+    title: 'A comparison counts although a statement before it has come in again',
+    property: 'What was compared with a version that is gone is compared again',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: COMPARED_UNTIL,
+      find: `LATERAL vr.comparison_that_holds(y.s) k`,
+      replace: `LATERAL (SELECT * FROM vr.statement_comparison x WHERE x.statement_id = (y.s).statement_id /* UNSAFE */
+                                                             ORDER BY x.run_no DESC LIMIT 1) k`,
+    }],
+    probes: [IN_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U963',
+    title: 'The comparison of an older statement stands for the last one',
+    property: 'What was compared with a version that is gone is compared again',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: COMPARED_UNTIL,
+      find: `WHERE k.statement_id = (y.s).statement_id`,
+      replace: `WHERE k.comparison_id IS NOT NULL /* UNSAFE */`,
+    }],
+    probes: [IN_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U964',
+    title: 'After a restore a merchant is told how many of its payments were executed as if the backup were all',
+    property: 'After a restore nobody is told anything about the books before the merchant has resumed',
+    edits: [{
+      kind: 'function', fn: FIGURES_ANSWER,
+      find: `PERFORM vr.require_resumed(p_tenant, 'how many payments were sent and executed');`,
+      replace: `-- UNSAFE: nobody asks whether the merchant has resumed`,
+    }],
+    probes: [FIGURES_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U965',
+    title: 'A key that may only pay reads how many payments succeed',
+    property: 'A key does only what its scopes name',
+    edits: [{ kind: 'function', fn: PAYMENT_FIGURES, find: `vr.require_api_scope('read')`, replace: `vr.require_api_scope('payout') /* UNSAFE */` }],
+    probes: [FIGURES_KEY],
+    expect: 'killed',
+  },
+  {
+    id: 'U966',
+    title: 'A merchant asks about as many days as it likes',
+    property: 'One answer is about at most 366 days',
+    edits: [{ kind: 'function', fn: PAYMENT_FIGURES, find: ` OR p_to - p_from >= 366`, replace: ` /* UNSAFE */` }],
+    probes: [FIGURES_KEY],
+    expect: 'killed',
+  },
+  {
+    id: 'U967',
+    title: 'The figures are those of every merchant',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{ kind: 'function', fn: FIGURES_ANSWER, find: `b.tenant_id = p_tenant AND `, replace: `/* UNSAFE */ ` }],
+    probes: [REFUNDS_APART],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U968',
+    title: 'The figures are those of every merchant, and row-level security does not hide their accounts',
+    property: 'Nobody learns anything about another merchant',
+    edits: [
+      { kind: 'function', fn: FIGURES_ANSWER, find: `b.tenant_id = p_tenant AND `, replace: `/* UNSAFE */ ` },
+      { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' },
+    ],
+    probes: [REFUNDS_APART],
+    expect: 'killed',
+  },
+  {
+    id: 'U969',
+    title: 'The payments of before are not counted',
+    property: 'Whoever asks about a day before the upgrade is told of all its payments',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'source', file: FIGURES_MIGRATION,
+      find: `FROM vr.payment_order o, vr.counts_as(o) x GROUP BY`,
+      replace: `FROM vr.payment_order o, vr.counts_as(o) x WHERE o.state <> 'CANCELLED' /* UNSAFE */ GROUP BY`,
+    }],
+    probes: [UPGRADED_FIGURES],
+    expect: 'killed',
+  },
+  {
+    id: 'U970',
+    title: 'The executions of before do not say until when the statements have to reach',
+    property: 'A day before the upgrade is compared as any other',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'source', file: FIGURES_MIGRATION,
+      find: `WHERE m.classification = 'EXECUTION' OR EXISTS (`,
+      replace: `WHERE false /* UNSAFE */ OR EXISTS (`,
+    }],
+    probes: [UPGRADED_FIGURES],
+    expect: 'killed',
+  },
+  {
+    id: 'U971',
+    title: 'Only the first execution of a day says how far the statements have to reach',
+    property: 'A day is compared once the statements reach its last execution',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: MARK_EXECUTION,
+      find: `SET last_seq = greatest(d.last_seq, m.db_seq), heard_until = greatest(d.heard_until, v_heard)`,
+      replace: `SET last_seq = coalesce(d.last_seq, m.db_seq), heard_until = coalesce(d.heard_until, v_heard) /* UNSAFE */`,
+    }],
+    probes: [WHOLE_DAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U972',
+    title: 'What the statements contradict is found by reading every comparison of the account',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.statement_comparison_breaks' }],
+    probes: [ONE_PERIOD],
     expect: 'killed',
   },
 ];

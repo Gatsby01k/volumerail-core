@@ -240,6 +240,7 @@ export async function load(e: Environment): Promise<Outcome> {
       await b.w.api.call('merchant_work', []);
       const today = new Date().toISOString().slice(0, 10);
       await b.w.api.call('merchant_fees', [`${today.slice(0, 8)}01`, today]);
+      await b.w.api.call('payment_figures', [`${today.slice(0, 8)}01`, today]);
       await b.w.api.call('merchant_payments', [b.w.book, 'PAYOUT']);
     }),
   ];

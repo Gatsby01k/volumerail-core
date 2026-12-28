@@ -1,6 +1,6 @@
 {
   "$comment": "What vr_api.merchant_fees (migration 0061) answers a merchant about a period of at most 366 days: one entry in books for each of its accounts at a processor, all of one moment (as_of). These are the fees that the processor took from the merchant's money, as the books hold them. A fee counts on the day (UTC) on which the books took it, and not on the day of the payment, so that what was said of a day that has passed does not change. (A command that is at work at midnight counts on the day on which it booked the fee. The day is complete when it has ended.) What a correction gives back is taken off on the day of the correction, so an amount can be below zero. Not included: what the processor took above the cap of a payment or above what was available, which nobody has attributed yet (merchant_position shows it as missing), and what VolumeRail charges, which it invoices. Amounts are strings of minor units. After a restore there is no answer before the merchant has resumed (VR423); what came after the backup counts on the day on which the books got it again. Source: Master Foundation v1.2.0, product, operations and security, \"Product architecture\".",
-  "version": "p0-2026-12-28.8",
+  "version": "p0-2026-12-28.9",
   "answer": {
     "as_of": "the moment of the answer",
     "from": "the first day of the period",

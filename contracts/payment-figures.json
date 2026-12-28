@@ -1,0 +1,40 @@
+{
+  "$comment": "What vr_api.payment_figures (migration 0064) answers a merchant about the payouts and refunds of a period of at most 366 days: one entry in books for each of its accounts at a processor, all of one moment (as_of). Every figure has a number of payments and their amount, a string of minor units of the account's currency. Of 'accepted' nothing is left out: accepted = cancelled + not_sent + sent, and sent = executed + not_executed + unclear, and executed = matched + contradicted + not_compared. Whoever speaks of a share of payments that succeed says of which of them: executed of accepted, executed of sent, or matched of accepted. The kernel tells no percentage. A payment belongs to the day (UTC) on which these books accepted it, whenever it was executed, so the figures of a past day can change and the number of those accepted cannot. A payment that two people put back after a restore (0035) belongs to the day on which they did. Not included: requests that the kernel refused, which never were payments and of which nothing is kept, so a figure of the requests that a merchant sent has to be made where they are sent; and what players paid, because the kernel hears of a collection once it is there, and of none that failed. After a restore there is no answer before the tenant has resumed (VR423).",
+  "version": "p0-2026-12-28.9",
+  "answer": {
+    "as_of": "the moment of the answer",
+    "from": "the first day of the period",
+    "to": "its last day; a day that is not over yet can still grow",
+    "books": "one entry for each account"
+  },
+  "book": {
+    "book_id": "the book of this account, as the commands name it",
+    "asset_id": "its currency",
+    "statements_until": "how far the processor's complete statements reach, or null if there is none",
+    "payouts": "the figures of all payouts of the period",
+    "refunds": "the figures of all refunds of the period",
+    "days": "the days on which a payment was accepted, the first one first"
+  },
+  "day": {
+    "day": "the day",
+    "payouts": "the figures of the payouts that were accepted on it",
+    "refunds": "the figures of the refunds that were accepted on it"
+  },
+  "figures": {
+    "accepted": "what the kernel accepted: the denominator. It had an account that may pay, enough money, and a payee that may be paid",
+    "cancelled": "of those: never sent, because the merchant withdrew it, a second person declined it, or its time ran out",
+    "not_sent": "of those: not sent yet. It waits for its turn or for a second person",
+    "sent": "of those: handed over to the processor, or about to be, so that it may have been paid",
+    "executed": "of the sent ones: the processor has shown that it was paid",
+    "not_executed": "of the sent ones: the processor has shown that it was not paid and will not be. If it shows the opposite later, the payment stays here, and payment_status tells of the conflict",
+    "unclear": "of the sent ones: neither has been shown, or what was shown does not fit the payment, for example another amount. An outage of the processor is seen here",
+    "returned": "of what was paid: how many payments came back, wholly or in part, and how much of them. It is not taken off 'executed'",
+    "matched": "of the executed ones: the processor's complete statements show the payment as the books have it. Its fee and what came back of it are not asked about here; payment_status does",
+    "contradicted": "of the executed ones: complete statements show it differently, or should show it and do not",
+    "not_compared": "of the executed ones: the complete statements do not reach every execution of that day yet, or nobody has compared them since the last of these was recorded. A day is compared as a whole, so none of it counts as compared before"
+  },
+  "figure": {
+    "orders": "how many payments",
+    "amount": "what they come to; of 'returned', what came back"
+  }
+}

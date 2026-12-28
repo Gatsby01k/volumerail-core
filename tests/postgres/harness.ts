@@ -20,7 +20,7 @@ import { loadMigrations, migrate } from '../../db/migrate.ts';
 import { scramVerifier } from '../../db/scram.ts';
 import { type Command, Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
-import { COMPLETE_STATEMENTS, FEE_DAYS } from './history.ts';
+import { COMPLETE_STATEMENTS, EXECUTION_DAYS, FEE_DAYS, ORDER_DAYS } from './history.ts';
 import { cutShort } from './shown.ts';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -1167,20 +1167,6 @@ export async function outboxTypes(tenant: string, aggregateId?: string): Promise
   return r.rows.map((x) => x.event_type);
 }
 
-/**
- * Global ledger invariants for one book, recomputed from entries:
- *  - every journal has >= 2 lines and balances;
- *  - every balance projection equals the recomputation from its entries;
- *  - no protected (NONNEGATIVE) balance is negative;
- *  - debit-normal balances equal credit-normal balances in total (the book balances);
- *  - each instruction is as far as its payment;
- *  - what payouts have taken of the velocity limits is their sum, wherever the window begins (0051);
- *  - the last `statements` find in a comparison what the whole account shows (0052);
- *  - its statements are complete as far as each of them says (0053);
- *  - evidence of what is recorded already is answered without the book as it is by whoever holds it (0053);
- *  - what is said to have become of the evidence is what the books show (0056);
- *  - the merchant is told what the books hold, and that the book is closed exactly when nothing goes out (0059).
- */
 /** The totals of a line of a settlement, and of its batch, are what the receipts and the returns of the line come to, and the states follow
  *  from them. What has neither arrived nor come back is what M240 and P140 hold (0062). */
 async function assertSettlements(book: string, db: pg.Pool): Promise<void> {
@@ -1210,6 +1196,22 @@ async function assertSettlements(book: string, db: pg.Pool): Promise<void> {
   assert.deepEqual(rows, [], 'settlements that are not what arrived of them and what came back');
 }
 
+/**
+ * Global ledger invariants for one book, recomputed from entries:
+ *  - every journal has >= 2 lines and balances;
+ *  - every balance projection equals the recomputation from its entries;
+ *  - no protected (NONNEGATIVE) balance is negative;
+ *  - debit-normal balances equal credit-normal balances in total (the book balances);
+ *  - each instruction is as far as its payment;
+ *  - what payouts have taken of the velocity limits is their sum, wherever the window begins (0051);
+ *  - the last `statements` find in a comparison what the whole account shows (0052);
+ *  - its statements are complete as far as each of them says (0053);
+ *  - evidence of what is recorded already is answered without the book as it is by whoever holds it (0053);
+ *  - what is said to have become of the evidence is what the books show (0056);
+ *  - the merchant is told what the books hold, and that the book is closed exactly when nothing goes out (0059);
+ *  - what the merchant is told of its fees, its payments and its settlements, and of how many payments succeeded, is what the books,
+ *    the evidence and the statements come to (0061 to 0064).
+ */
 export async function assertBookIntegrity(book: string, db: pg.Pool = admin, statements = 1_000): Promise<void> {
   const unbalanced = await db.query(
     `SELECT j.journal_id FROM vr.journal j LEFT JOIN vr.entry e USING (journal_id) WHERE j.book_id = $1
@@ -1258,6 +1260,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertMerchantWork(book, db);
   await assertFees(book, db);
   await assertLists(book, db);
+  await assertFigures(book, db);
 }
 
 /** One account of a merchant at a processor, as merchant_position shows it (0059). */
@@ -1538,6 +1541,99 @@ export async function assertLists(book: string, db: pg.Pool = admin): Promise<vo
         'a list says something else of a payment than payment_status');
       assert.ok(!has_financial_exception || x.has_financial_exception, 'a list knows of a dispute that payment_status does not');
     }
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
+}
+
+/** What a merchant is told of the payments of a day or of a period (0064). */
+export const FIGURES = ['accepted', 'cancelled', 'not_sent', 'sent', 'executed', 'not_executed', 'unclear', 'returned', 'matched', 'contradicted',
+  'not_compared'] as const;
+export type Figure = typeof FIGURES[number];
+export type Figures = Record<Figure, { orders: number; amount: string }>;
+export interface BookFigures {
+  book_id: string; asset_id: string; statements_until: string | null; payouts: Figures; refunds: Figures;
+  days: { day: string; payouts: Figures; refunds: Figures }[];
+}
+/** Every payment that a book accepted since a day ($2): what became of it, whether the last comparison of the last complete statement had
+ *  each debit that ever executed it, and whether the statements show the one that executed it as the books have it. */
+const PAYMENTS_OF_DAYS = `
+  WITH ${SHOWN_TO},
+  k AS MATERIALIZED (  -- none, if a statement of its period or of one before it has come in since
+    SELECT x.seen_until, s.until FROM s, LATERAL (
+             SELECT c.seen_until FROM vr.statement y JOIN vr.statement_comparison c USING (statement_id)
+              WHERE y.perimeter_id = s.perimeter_id AND y.period_from = s.last_from ORDER BY y.version DESC, c.run_no DESC LIMIT 1) x
+     WHERE NOT EXISTS (SELECT 1 FROM vr.statement z
+                        WHERE z.perimeter_id = s.perimeter_id AND z.period_from <= s.last_from AND z.db_seq > x.seen_until))
+  SELECT to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, o.direction, o.state, o.amount::text AS amount,
+         o.returned_amount::text AS back, coalesce(e.reached, true) AS reached, coalesce(e.shown, false) AS shown
+    FROM vr.payment_order o, LATERAL (
+           SELECT bool_and(coalesce(m.db_seq <= k.seen_until AND r.received_at < k.until, false)) AS reached,
+                  bool_or(coalesce(c.classes[1], m.classification) = 'EXECUTION' AND y.shown) AS shown
+             FROM vr.execution_instruction i JOIN vr.external_movement m USING (instruction_id)
+             JOIN vr.observation r ON r.observation_id = m.first_observation_id LEFT JOIN k ON true,
+                  LATERAL (SELECT array_agg(x.corrected_class ORDER BY x.version DESC) AS classes FROM vr.debit_correction x
+                            WHERE x.perimeter_id = m.perimeter_id AND x.movement_ref = m.movement_ref) c,
+                  LATERAL (SELECT bool_and((l.event_type, l.direction, l.amount) = ('EXECUTED', 'DEBIT', o.amount)
+                                           AND coalesce(l.related_ref = i.provider_execution_id::text, true)) AS shown
+                             FROM l WHERE l.movement_ref = m.movement_ref) y
+            WHERE i.order_id = o.order_id AND 'EXECUTION' = ANY (m.classification || c.classes)) e
+   WHERE o.book_id = $1 AND (o.created_at AT TIME ZONE 'UTC')::date >= $2`;
+
+/** How many payments of each day became what, against the payments themselves, the debits and the statements (0064). */
+export async function assertFigures(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.payment_figures') IS NOT NULL`, [], db)) return; // a database before 0064
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const { rows: [r] } = await c.query<{ apart: string[] | null; first: string; last: string; key: string | null }>(`
+      WITH t AS (SELECT day, direction, counted_as, orders, amount, last_seq, heard_until FROM vr.order_day WHERE book_id = $1),
+           o AS (SELECT x.day, x.direction, x.counted_as, x.orders, x.amount FROM (${ORDER_DAYS}) x WHERE x.book_id = $1),
+           e AS (SELECT x.day, x.direction, 'EXECUTED' AS counted_as, x.last_seq, x.heard_until FROM (${EXECUTION_DAYS}) x WHERE x.book_id = $1),
+           p AS (SELECT (statement_timestamp() AT TIME ZONE 'UTC')::date AS today)
+      SELECT (SELECT array_agg(format('%s days ago, %s %s: %s of %s and not %s of %s%s', today - day, direction, counted_as, coalesce(t.orders, 0),
+                                      coalesce(t.amount, 0), coalesce(o.orders, 0), coalesce(o.amount, 0),
+                                      CASE WHEN (t.last_seq, t.heard_until) IS DISTINCT FROM (e.last_seq, e.heard_until)
+                                           THEN ', and another last debit' END) ORDER BY day, direction, counted_as)
+                FROM p, t FULL JOIN o USING (day, direction, counted_as) FULL JOIN e USING (day, direction, counted_as)
+               WHERE (coalesce(t.orders, 0), coalesce(t.amount, 0), t.last_seq, t.heard_until)
+                       IS DISTINCT FROM (coalesce(o.orders, 0), coalesce(o.amount, 0), e.last_seq, e.heard_until)) AS apart,
+             (SELECT to_char(today - 365, 'YYYY-MM-DD') FROM p) AS first, (SELECT to_char(today, 'YYYY-MM-DD') FROM p) AS last,
+             (SELECT ${READER} FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING') AS key`, [book]);
+    assert.equal(r!.apart, null, 'the payments of a day are not those that the book accepted on it');
+    if (!r!.key) return;
+    const paid = (await c.query<{ day: string; direction: string; state: string; amount: string; back: string; reached: boolean; shown: boolean }>(
+      PAYMENTS_OF_DAYS, [book, r!.first])).rows;
+    type Sums = Record<Figure, { orders: number; amount: bigint }>;
+    const none = () => Object.fromEntries(FIGURES.map((f) => [f, { orders: 0, amount: 0n }])) as Sums;
+    const days = new Map<string, Record<'payouts' | 'refunds', Sums>>();
+    const period = { payouts: none(), refunds: none() };
+    const which = (x: { direction: string }) => (x.direction === 'PAYOUT' ? 'payouts' : 'refunds');
+    const late = new Set(paid.filter((x) => !x.reached).map((x) => `${x.day} ${x.direction}`));
+    for (const x of paid) {
+      if (!days.has(x.day)) days.set(x.day, { payouts: none(), refunds: none() });
+      const does: [Figure, boolean, string?][] = [
+        ['accepted', true], ['cancelled', x.state === 'CANCELLED'], ['not_sent', x.state === 'RESERVED'],
+        ['sent', !['RESERVED', 'CANCELLED'].includes(x.state)], ['executed', x.state === 'EXECUTED'], ['not_executed', x.state === 'NOT_EXECUTED'],
+        ['unclear', ['DISPATCH_COMMITTED', 'PROCESSING', 'UNKNOWN'].includes(x.state)], ['returned', x.back !== '0', x.back],
+        [late.has(`${x.day} ${x.direction}`) ? 'not_compared' : x.shown ? 'matched' : 'contradicted', x.state === 'EXECUTED'],
+      ];
+      for (const [f, counts, amount = x.amount] of does) {
+        if (!counts) continue;
+        for (const sums of [days.get(x.day)![which(x)], period[which(x)]]) {
+          sums[f].orders += 1;
+          sums[f].amount += BigInt(amount);
+        }
+      }
+    }
+    const told = (s: Sums): Figures => Object.fromEntries(FIGURES.map((f) => [f, { orders: s[f].orders, amount: String(s[f].amount) }])) as Figures;
+    const { books } = await toldTo<{ books: BookFigures[] }>(c, r!.key, `payment_figures('${r!.first}', '${r!.last}')`);
+    const { payouts, refunds, days: each } = books.find((b) => b.book_id === book)!;
+    assert.deepEqual({ payouts, refunds, days: each }, {
+      payouts: told(period.payouts), refunds: told(period.refunds),
+      days: [...days].sort(([a], [b]) => (a < b ? -1 : 1)).map(([day, x]) => ({ day, payouts: told(x.payouts), refunds: told(x.refunds) })),
+    }, 'the merchant is told other figures than its payments come to');
   } finally {
     await c.query('ROLLBACK');
     c.release();
@@ -1905,7 +2001,6 @@ export async function assertAnswers(book: string, db: pg.Pool = admin, n = 1_000
   }
 }
 
-/** Run promises concurrently and split outcomes. */
 /** The time of the database, as the kernel stamps what it records, to the microsecond. */
 export const dbTime = (db: pg.Pool = admin): Promise<string> =>
   scalar<string>(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, [], db);
@@ -1957,6 +2052,7 @@ export interface Compared {
 export const compareStatement = (w: MerchantWorld, s: Pick<Exported, 'statement_id'>, k = w.recon): Promise<Compared> =>
   k.call<Compared>('compare_statement', [s.statement_id]);
 
+/** Run promises concurrently and split outcomes. */
 export async function settle<T>(tasks: Promise<T>[]): Promise<{ ok: T[]; errors: (Error & { code?: string })[] }> {
   const r = await Promise.allSettled(tasks);
   return {

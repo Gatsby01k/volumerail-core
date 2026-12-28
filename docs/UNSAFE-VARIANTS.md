@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 890 killed, 56 held, 946 in total.**
+**Result: every variant behaved as expected — 915 killed, 57 held, 972 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -961,6 +961,32 @@ These variants show that these particular defects are detected. They do not show
 | U944 | A merchant names the account of another one and is shown a list | Nobody learns anything about another merchant | HELD | **HELD** |
 | U945 | A merchant names the account of another one and is shown a list, and row-level security does not hide the account | Nobody learns anything about another merchant | KILLED | **KILLED** |
 | U946 | A page is found by reading every payment of the account | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
+| U947 | A payment that the merchant withdrew is taken out of what was accepted | Whatever was accepted stays in the denominator | KILLED | **KILLED** |
+| U948 | A payment that the processor never answered is told as not sent yet | An outage of the processor is seen in the figures | KILLED | **KILLED** |
+| U949 | A payment that the processor proved not to be executed has no result | What was sent was executed, or not executed, or is unclear | KILLED | **KILLED** |
+| U950 | A payment counts as executed once it was sent | Executed is what the processor has shown to be paid | KILLED | **KILLED** |
+| U951 | What becomes of a payment counts on the day on which it happens | A payment belongs to the day on which it was accepted, for ever | KILLED | **KILLED** |
+| U952 | Refunds are counted among the payouts | What a merchant pays out and what it gives back are told apart | KILLED | **KILLED** |
+| U953 | What came back is taken off what was paid | A payment that came back had been paid, and is told as that | KILLED | **KILLED** |
+| U954 | A payment that comes back in two parts counts as two | Each payment counts once in each figure | KILLED | **KILLED** |
+| U955 | An execution that two people took back stays in the figures | Executed is what the books show as paid now | KILLED | **KILLED** |
+| U956 | What a statement shows with another amount is told as confirmed | Matched is only what a complete statement shows as the books have it | KILLED | **KILLED** |
+| U957 | What a complete statement leaves out is told as confirmed | A complete statement that leaves something out contradicts the books | KILLED | **KILLED** |
+| U958 | What only an earlier comparison found is forgotten | What a statement contradicts stays contradicted until it is put right | KILLED | **KILLED** |
+| U959 | A debit that two people corrected is not asked about again | What the statements say is asked about the books as they are now | KILLED | **KILLED** |
+| U960 | An execution that no comparison has seen is told as confirmed | Only what was there when the statements were compared was compared | KILLED | **KILLED** |
+| U961 | An execution that no statement reaches yet is told as confirmed | Only what the complete statements reach was compared | KILLED | **KILLED** |
+| U962 | A comparison counts although a statement before it has come in again | What was compared with a version that is gone is compared again | KILLED | **KILLED** |
+| U963 | The comparison of an older statement stands for the last one | What was compared with a version that is gone is compared again | KILLED | **KILLED** |
+| U964 | After a restore a merchant is told how many of its payments were executed as if the backup were all | After a restore nobody is told anything about the books before the merchant has resumed | KILLED | **KILLED** |
+| U965 | A key that may only pay reads how many payments succeed | A key does only what its scopes name | KILLED | **KILLED** |
+| U966 | A merchant asks about as many days as it likes | One answer is about at most 366 days | KILLED | **KILLED** |
+| U967 | The figures are those of every merchant | Nobody learns anything about another merchant | HELD | **HELD** |
+| U968 | The figures are those of every merchant, and row-level security does not hide their accounts | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U969 | The payments of before are not counted | Whoever asks about a day before the upgrade is told of all its payments | KILLED | **KILLED** |
+| U970 | The executions of before do not say until when the statements have to reach | A day before the upgrade is compared as any other | KILLED | **KILLED** |
+| U971 | Only the first execution of a day says how far the statements have to reach | A day is compared once the statements reach its last execution | KILLED | **KILLED** |
+| U972 | What the statements contradict is found by reading every comparison of the account | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -19068,4 +19094,540 @@ AssertionError [ERR_ASSERTION]: the big merchant's commands read more than 1000 
 +   'payment_order'
 + ]
 - []
+```
+
+## U947 — A payment that the merchant withdrew is taken out of what was accepted
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.counts_as: (o).state <> 'CANCELLED' /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › of every payout that was accepted the merchant is told what became of it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   accepted: '8: 639',
+-   accepted: '11: 2047',
+    cancelled: '3: 1408',
+    executed: '2: 3',
+    not_compared: '2: 3',
+    not_executed: '1: 4',
++   not_sent: '-1: -832',
+-   not_sent: '2: 576',
+    sent: '6: 63',
+    unclear: '3: 56'
+```
+
+## U948 — A payment that the processor never answered is told as not sent yet
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.counts_as: (o).state IN ('EXECUTED', 'NOT_EXECUTED') /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › of every payout that was accepted the merchant is told what became of it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    accepted: '11: 2047',
++   not_sent: '11: 2047'
+-   not_sent: '5: 1984',
+-   sent: '6: 63',
+-   unclear: '6: 63'
+  }
+```
+
+## U949 — A payment that the processor proved not to be executed has no result
+
+Mirrors the foundation's control: Product architecture: "The metric 'payment success' uses a declared denominator: eligible submitted orders, financial execution confirmed, and separately reconciled/settled orders".
+
+Edits:
+
+- `vr.counts_as: false /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › of every payout that was accepted the merchant is told what became of it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    accepted: '11: 2047',
+    cancelled: '3: 1408',
+    executed: '2: 3',
+    not_compared: '2: 3',
+-   not_executed: '1: 4',
+    not_sent: '2: 576',
+    sent: '6: 63',
++   unclear: '4: 60'
+-   unclear: '3: 56'
+  }
+```
+
+## U950 — A payment counts as executed once it was sent
+
+Mirrors the foundation's control: Product architecture: "The metric 'payment success' uses a declared denominator: eligible submitted orders, financial execution confirmed, and separately reconciled/settled orders".
+
+Edits:
+
+- `vr.counts_as: (o).state IN ('DISPATCH_COMMITTED', 'PROCESSING', 'UNKNOWN', 'EXECUTED') /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › of every payout that was accepted the merchant is told what became of it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    accepted: '11: 2047',
++   executed: '6: 63',
++   not_compared: '6: 63',
+    not_sent: '5: 1984',
+    sent: '6: 63',
+-   unclear: '6: 63'
+  }
+```
+
+## U951 — What becomes of a payment counts on the day on which it happens
+
+Mirrors the foundation's control: Product architecture: "The metric 'payment success' uses a declared denominator: eligible submitted orders, financial execution confirmed, and separately reconciled/settled orders".
+
+Edits:
+
+- `vr.count_order: NEW.book_id, vr.utc_day(clock_timestamp()) /* UNSAFE */, NEW.direction`
+
+Probe `tests/postgres/payment-figures.test.ts` › a payment belongs to the day on which it was accepted: **failed**
+
+```text
+Error [KernelError]: recognize_execution: VR500 an execution belongs to no day of its book
+```
+
+## U952 — Refunds are counted among the payouts
+
+Mirrors the foundation's control: Product architecture: "The metric 'payment success' uses a declared denominator: eligible submitted orders, financial execution confirmed, and separately reconciled/settled orders".
+
+Edits:
+
+- `vr.figures_of_book: SELECT x.day, 'PAYOUT' /* UNSAFE */ AS direction, x.counted_as, x.orders, x.amount,`
+
+Probe `tests/postgres/payment-figures.test.ts` › refunds are told apart from payouts, and each account of the merchant for itself: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      {
++       accepted: '3: 357',
++       executed: '2: 307',
++       not_compared: '2: 307',
+-       accepted: '1: 7',
+-       executed: '1: 7',
+-       not_compared: '1: 7',
+-       sent: '1: 7'
+-     },
+```
+
+## U953 — What came back is taken off what was paid
+
+Mirrors the foundation's control: Product architecture: "The metric 'payment success' uses a declared denominator: eligible submitted orders, financial execution confirmed, and separately reconciled/settled orders".
+
+Edits:
+
+- `vr.counts_as: ('EXECUTED',     (o).amount - (o).returned_amount /* UNSAFE */,`
+
+Probe `tests/postgres/payment-figures.test.ts` › what came back is told beside the executed ones and is not taken off: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    accepted: '2: 110',
++   executed: '2: 80',
++   not_compared: '2: 80',
+-   executed: '2: 110',
+-   not_compared: '2: 110',
+    returned: '1: 30',
+    sent: '2: 110',
++   unclear: '0: 30'
+  }
+```
+
+## U954 — A payment that comes back in two parts counts as two
+
+Mirrors the foundation's control: Product architecture: "The metric 'payment success' uses a declared denominator: eligible submitted orders, financial execution confirmed, and separately reconciled/settled orders".
+
+Edits:
+
+- `vr.count_order: SET orders = d.orders - 0 /* UNSAFE */, amount = d.amount - x.amount`
+
+Probe `tests/postgres/payment-figures.test.ts` › what came back is told beside the executed ones and is not taken off: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    accepted: '2: 110',
+    executed: '2: 110',
+    not_compared: '2: 110',
++   returned: '2: 100',
+-   returned: '1: 100',
+    sent: '2: 110'
+  }
+```
+
+## U955 — An execution that two people took back stays in the figures
+
+Mirrors the foundation's control: Product architecture: "The metric 'payment success' uses a declared denominator: eligible submitted orders, financial execution confirmed, and separately reconciled/settled orders".
+
+Edits:
+
+- `vr.count_order: AND d.counted_as = x.counted_as AND x.counted_as <> 'EXECUTED' /* UNSAFE */;`
+
+Probe `tests/postgres/payment-figures.test.ts` › an execution that two people took back is unclear again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    accepted: '1: 100',
++   executed: '1: 100',
++   not_compared: '1: 100',
+    sent: '1: 100',
+-   unclear: '1: 100'
+  }
+```
+
+## U956 — What a statement shows with another amount is told as confirmed
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.contradicted_executions: m.movement_ref) = 'MISSING' /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › they show them as the books have them, or show another amount, or leave them out: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
++     contradicted: '1: 4',
++     matched: '3: 11'
+-     contradicted: '2: 6',
+-     matched: '2: 9'
+    },
+    '<time>'
+  ]
+```
+
+## U957 — What a complete statement leaves out is told as confirmed
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.contradicted_executions: x.comparison_id = p_comparison AND false /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › they show them as the books have them, or show another amount, or leave them out: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
++     contradicted: '1: 2',
++     matched: '3: 13'
+-     contradicted: '2: 6',
+-     matched: '2: 9'
+    },
+    '<time>'
+  ]
+```
+
+## U958 — What only an earlier comparison found is forgotten
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.contradicted_executions: WHERE c.comparison_id = p_comparison /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › they show them as the books have them, or show another amount, or leave them out: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   matched: '4: 15'
+-   contradicted: '1: 2',
+-   matched: '3: 13'
+  }
+```
+
+## U959 — A debit that two people corrected is not asked about again
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.contradicted_executions: FROM vr.debit_correction k WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › a debit that two people corrected afterwards is asked about as it stands now: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   matched: '2: 101'
+-   contradicted: '1: 100',
+-   matched: '1: 1'
+  }
+```
+
+## U960 — An execution that no comparison has seen is told as confirmed
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.figures_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › an execution that was recorded after the comparison is not compared: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   matched: '2: 3'
+-   not_compared: '2: 3'
+  }
+```
+
+## U961 — An execution that no statement reaches yet is told as confirmed
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.figures_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › a day counts as a whole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   matched: '3: 7'
+-   not_compared: '3: 7'
+  }
+```
+
+## U962 — A comparison counts although a statement before it has come in again
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.compared_until: LATERAL (SELECT * FROM vr.statement_comparison x WHERE x.statement_id = (y.s).statement_id /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › a statement that comes in again takes back what was compared with it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the third one rests on the version before
++ actual - expected
+
+  {
++   matched: '1: 1'
+-   not_compared: '1: 1'
+  }
+```
+
+## U963 — The comparison of an older statement stands for the last one
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.compared_until: WHERE k.comparison_id IS NOT NULL /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › a statement that comes in again takes back what was compared with it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the third one rests on the version before
++ actual - expected
+
+  {
++   matched: '1: 1'
+-   not_compared: '1: 1'
+  }
+```
+
+## U964 — After a restore a merchant is told how many of its payments were executed as if the backup were all
+
+Edits:
+
+- `vr.payment_figures_answer: -- UNSAFE: nobody asks whether the merchant has resumed`
+
+Probe `tests/postgres/payment-figures.test.ts` › nobody knows how many were sent and executed before the merchant has resumed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery/, but the command succeeded: [{"days":[],"book_id":"<uuid>","payouts":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders"
+```
+
+## U965 — A key that may only pay reads how many payments succeed
+
+Edits:
+
+- `vr_api.payment_figures: vr.require_api_scope('payout') /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › a key of the merchant that may read, and nobody else: **failed**
+
+```text
+Error [KernelError]: payment_figures: VR403 this login's scopes do not include payout
+```
+
+## U966 — A merchant asks about as many days as it likes
+
+Edits:
+
+- `vr_api.payment_figures: /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › a key of the merchant that may read, and nobody else: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /at most 366 days/, but the command succeeded: {"to":"2028-01-02","from":"2027-01-01","as_of":"<time>","books":[{"days":[],"book_id":"<uuid>","payouts":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orde
+```
+
+## U967 — The figures are those of every merchant
+
+Edits:
+
+- `vr.payment_figures_answer: /* UNSAFE */`
+
+Held: row-level security on vr.book, forced on the kernel's owner, still shows a login only its own tenant's books.
+
+Probe `tests/postgres/payment-figures.test.ts` › refunds are told apart from payouts, and each account of the merchant for itself: **passed**
+
+## U968 — The figures are those of every merchant, and row-level security does not hide their accounts
+
+Edits:
+
+- `vr.payment_figures_answer: /* UNSAFE */`
+- `policy tenant_scope on vr.book: USING (true)`
+
+Probe `tests/postgres/payment-figures.test.ts` › refunds are told apart from payouts, and each account of the merchant for itself: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: accounts of somebody else are in the answer
+
+3 !== 2
+```
+
+## U969 — The payments of before are not counted
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `db/migrations/0064_payment_figures.sql: FROM vr.payment_order o, vr.counts_as(o) x WHERE o.state <> 'CANCELLED' /* UNSAFE */ GROUP BY`
+
+Probe `tests/postgres/migrations.test.ts` › 0064 applies over payments in every state: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'accepted 6: 125',
+-   'accepted 7: 127',
+-   'cancelled 1: 2',
+    'not_sent 1: 1',
+    'sent 5: 124',
+    'executed 2: 48',
+    'not_executed 1: 8',
+    'unclear 2: 68',
+```
+
+## U970 — The executions of before do not say until when the statements have to reach
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `db/migrations/0064_payment_figures.sql: WHERE false /* UNSAFE */ OR EXISTS (`
+
+Probe `tests/postgres/migrations.test.ts` › 0064 applies over payments in every state: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the payments of a day are not those that the book accepted on it
++ actual - expected
+
++ [
++   '0 days ago, PAYOUT EXECUTED: 2 of 48 and not 2 of 48, and another last debit'
++ ]
+- null
+```
+
+## U971 — Only the first execution of a day says how far the statements have to reach
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.mark_execution: SET last_seq = coalesce(d.last_seq, m.db_seq), heard_until = coalesce(d.heard_until, v_heard) /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › a day counts as a whole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   matched: '2: 3'
+-   not_compared: '2: 3'
+  }
+```
+
+## U972 — What the statements contradict is found by reading every comparison of the account
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.statement_comparison_breaks`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, and a payment the statements around it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: these commands of the big merchant read more than a thousand rows of these tables
++ actual - expected
+
+  [
+    'approve_unfreeze statement',
+    'approve_unfreeze statement_comparison',
++   'payment_figures statement_comparison',
+    'propose_unfreeze statement',
+    'propose_unfreeze statement_comparison'
+  ]
 ```

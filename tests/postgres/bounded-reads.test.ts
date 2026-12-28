@@ -106,6 +106,9 @@ async function quietMoment(db: pg.Pool): Promise<void> {
   await column('tenant_id', `'correlation', 0::real`);
 }
 
+/** The longest period that a merchant may ask about. */
+const lastYear = () => [new Date(Date.now() - 365 * 86_400_000), new Date()].map((x) => x.toISOString().slice(0, 10));
+
 /** Payouts that go through, one that is cancelled, one that the processor did not make, and a refund. */
 async function pay(m: Merchant): Promise<void> {
   const { w } = m;
@@ -129,7 +132,8 @@ async function pay(m: Merchant): Promise<void> {
   await w.api.call('payout_headroom', [w.book, to]);
   await w.api.call('merchant_position', []);
   await w.api.call('merchant_work', []);
-  await w.api.call('merchant_fees', [new Date(Date.now() - 365 * 86_400_000), new Date()].map((x) => x.toISOString().slice(0, 10)));
+  await w.api.call('merchant_fees', lastYear());
+  await w.api.call('payment_figures', lastYear());
   const c = await collect(w, '1000');
   await collectionFee(w, c, '5');
   const refund = await w.api.call<Accepted>('accept_refund', [`idem-${uid()}`, `refund-${uid()}`, c.collectionId, '300', '0']);
@@ -443,7 +447,7 @@ describe('what a command reads', () => {
         await x.w.recon.call('check_statement_coverage', []);
       }));
       await small.w.recon.call('check_overdue_work', []);
-      await Promise.all(both.map((x) => x.w.ops.call('work_queue', [])));
+      await Promise.all(both.flatMap((x) => [x.w.ops.call('work_queue', []), x.w.api.call('payment_figures', lastYear())]));
       for (const hours of [1_400, 100]) {
         const { rows: [old] } = await db.query<{ order_id: string; beneficiary: string }>(
           `SELECT o.order_id, o.beneficiary_version_id AS beneficiary FROM vr.payment_order o
@@ -600,7 +604,7 @@ describe('what a command reads', () => {
         WHERE c.relnamespace = 'vr'::regnamespace AND c.relkind = 'r' ORDER BY c.relname`)).rows;
     assert.deepEqual(tables.filter((x) => !x.expected).map((x) => x.name), [
       'account', 'account_balance', 'book', 'channel_backlog_change', 'control_change', 'fee_day', 'funding_perimeter', 'login_binding',
-      'notification_channel', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
+      'notification_channel', 'order_day', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
       'statement_progress', 'tenant',
     ]);
     // The indexes hold the deliveries of a channel, and the statements and the evidence of an account, in the order in which they are

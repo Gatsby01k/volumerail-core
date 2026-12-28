@@ -17,7 +17,7 @@ import type { Pool, PoolClient, PoolConfig } from 'pg';
 export const COMMANDS = [
   // api
   'register_beneficiary', 'accept_payout', 'accept_refund', 'cancel_order', 'approve_payout', 'reject_payout',
-  'payout_headroom', 'payment_status', 'merchant_position', 'merchant_work',
+  'payout_headroom', 'payment_status', 'merchant_position', 'merchant_work', 'merchant_fees',
   // gateway
   'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold',
   // evidence

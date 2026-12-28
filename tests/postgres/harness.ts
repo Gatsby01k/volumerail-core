@@ -20,7 +20,7 @@ import { loadMigrations, migrate } from '../../db/migrate.ts';
 import { scramVerifier } from '../../db/scram.ts';
 import { type Command, Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
-import { COMPLETE_STATEMENTS } from './history.ts';
+import { COMPLETE_STATEMENTS, FEE_DAYS } from './history.ts';
 import { cutShort } from './shown.ts';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -1207,6 +1207,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertQueue(book, db);
   await assertPosition(book, db);
   await assertMerchantWork(book, db);
+  await assertFees(book, db);
 }
 
 /** One account of a merchant at a processor, as merchant_position shows it (0059). */
@@ -1312,6 +1313,37 @@ export async function assertMerchantWork(book: string, db: pg.Pool = admin): Pro
       ({ order_id, next_action, instruction_id, payload_digest }))), inOrder(rows), 'the merchant and operations are told different things');
     const settling = (await c.query<{ m: string }>(`SELECT coalesce(vr.balance_of($1, 'M240'), 0)::text AS m`, [book])).rows[0]!.m;
     assert.equal(String(mine.settlements.reduce((sum, s) => sum + BigInt(s.outstanding), 0n)), settling, 'what has not arrived is not what is settling');
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
+}
+
+/** What the processor took as fees (0061): as the kernel adds it up for each day, against the journals of that day, against what each payment
+ *  has consumed of its cap, and against what the merchant's own key is told of the last year. */
+export async function assertFees(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.merchant_fees') IS NOT NULL`, [], db)) return; // a database before 0061
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const { rows: [r] } = await c.query<{ apart: string[] | null; capped: string; consumed: string; year: string; first: string; last: string;
+                                          key: string | null }>(`
+      WITH d AS (SELECT day, fee_of, f.amount AS told, x.amount AS taken
+                   FROM (SELECT day, fee_of, amount FROM vr.fee_day WHERE book_id = $1) f
+                   FULL JOIN (SELECT day, fee_of, amount FROM (${FEE_DAYS}) y WHERE y.book_id = $1) x USING (day, fee_of)),
+           p AS (SELECT (statement_timestamp() AT TIME ZONE 'UTC')::date AS today)
+      SELECT (SELECT array_agg(format('%s days ago, %s: %s and not %s', today - day, fee_of, told, taken) ORDER BY day, fee_of)
+                FROM d, p WHERE told IS DISTINCT FROM taken) AS apart,
+             (SELECT coalesce(sum(taken), 0)::text FROM d WHERE fee_of <> 'COLLECTION') AS capped,
+             (SELECT coalesce(sum(fee_consumed), 0)::text FROM vr.reservation WHERE book_id = $1) AS consumed,
+             (SELECT coalesce(sum(taken), 0)::text FROM d, p WHERE day BETWEEN today - 365 AND today) AS year,
+             (SELECT to_char(today - 365, 'YYYY-MM-DD') FROM p) AS first, (SELECT to_char(today, 'YYYY-MM-DD') FROM p) AS last,
+             (SELECT ${READER} FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING') AS key`, [book]);
+    assert.equal(r!.apart, null, 'the fees of a day are not what the books took on it');
+    assert.equal(r!.capped, r!.consumed, 'the fees of payments are not what they have consumed of their caps');
+    if (!r!.key) return;
+    const { books } = await toldTo<{ books: { book_id: string; total: string }[] }>(c, r!.key, `merchant_fees('${r!.first}', '${r!.last}')`);
+    assert.equal(books.find((b) => b.book_id === book)!.total, r!.year, 'the merchant is told other fees than the books took');
   } finally {
     await c.query('ROLLBACK');
     c.release();

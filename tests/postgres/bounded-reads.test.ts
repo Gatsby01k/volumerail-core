@@ -129,6 +129,7 @@ async function pay(m: Merchant): Promise<void> {
   await w.api.call('payout_headroom', [w.book, to]);
   await w.api.call('merchant_position', []);
   await w.api.call('merchant_work', []);
+  await w.api.call('merchant_fees', [new Date(Date.now() - 365 * 86_400_000), new Date()].map((x) => x.toISOString().slice(0, 10)));
   const c = await collect(w, '1000');
   await collectionFee(w, c, '5');
   const refund = await w.api.call<Accepted>('accept_refund', [`idem-${uid()}`, `refund-${uid()}`, c.collectionId, '300', '0']);
@@ -580,7 +581,7 @@ describe('what a command reads', () => {
          FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
         WHERE c.relnamespace = 'vr'::regnamespace AND c.relkind = 'r' ORDER BY c.relname`)).rows;
     assert.deepEqual(tables.filter((x) => !x.expected).map((x) => x.name), [
-      'account', 'account_balance', 'book', 'channel_backlog_change', 'control_change', 'funding_perimeter', 'login_binding',
+      'account', 'account_balance', 'book', 'channel_backlog_change', 'control_change', 'fee_day', 'funding_perimeter', 'login_binding',
       'notification_channel', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
       'statement_progress', 'tenant',
     ]);

@@ -23,7 +23,7 @@ import {
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReturn, proposeReversal,
   proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, returnedAmount, reviewOf, row, scalar, SERVICE_SCOPES,
   settlementReceipt, sha, sleep, state, uid, uuid, worldIn, type Accepted, type Collected,
-  type ExportInput, type MerchantWorld, type ObservationInput, type Proposed, type RecordedFee, type StatementLine,
+  type ExportInput, type FeeProposal, type MerchantWorld, type ObservationInput, type Proposed, type RecordedFee, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -1150,6 +1150,42 @@ describe('migrations', () => {
       await assertBookIntegrity(x.book, db);
     }
     assert.equal((await nonZero(w.book, db)).M210, undefined, 'the release that came before its credit is not forgotten');
+  });
+
+  test('0061 applies over the fees of every merchant: each day has what the processor took on it, less what a correction gave back, and '
+     + 'the next fee is added to it', async () => {
+    const DAY = 86_400_000;
+    if (DAY - Date.now() % DAY < 30_000) await sleep(DAY - Date.now() % DAY); // what follows is one day
+    const database = await databaseAt('vr_upgrade', '0060');
+    const db = adminFor(database);
+    const worlds = await Promise.all([1, 2].map(() => merchantWorld({ database })));
+    const daysAgo = (n: number) => new Date(Date.now() - n * DAY).toISOString().slice(0, 10);
+    for (const [n, w] of worlds.entries()) {
+      const f = await financeFor(w.tenant, database);
+      await prefund(w, '1000');
+      const early = await payoutFee(w, { amount: '100', feeCap: '50', fee: String(40 + n) });
+      const c = await collect(w, '500', false);
+      await collectionFee(w, c, '9');
+      await behindTheTriggers(`UPDATE vr.journal SET occurred_at = occurred_at - interval '3 days', recorded_at = recorded_at - interval '3 days'
+                                WHERE book_id = $1`, [w.book], db);
+      await w.recon.call('release_collection', [await releaseEvidence(w, c.movementRef, '500')]);
+      const p = await f.makerA.call<FeeProposal>('propose_fee_correction',
+        [await feeStatement(w, early, '30'), 'the statement shows another fee', 600]);
+      await f.checkerB.call('approve_fee_correction', [p.proposal_id, p.payload_digest]);
+    }
+    const journals = async () => (await db.query('SELECT to_jsonb(x) AS x FROM vr.journal x ORDER BY x.journal_id')).rows;
+    const before = await journals();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0061_merchant_fees');
+    assert.deepEqual(await journals(), before);
+    for (const [n, w] of worlds.entries()) {
+      const told = async () => (await w.api.call<{ books: { days: Record<string, string>[] }[] }>('merchant_fees', [daysAgo(3), daysAgo(0)]))
+        .books[0]!.days.map((d) => [d.day, d.payouts, d.collections]);
+      assert.deepEqual(await told(), [[daysAgo(3), String(40 + n), '9'], [daysAgo(0), String(-10 - n), '0']]);
+      await payoutFee(w, { amount: '100', feeCap: '50', fee: '4' });
+      assert.deepEqual(await told(), [[daysAgo(3), String(40 + n), '9'], [daysAgo(0), String(-6 - n), '0']]);
+      await assertBookIntegrity(w.book, db);
+    }
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

@@ -13,11 +13,11 @@ import { describe, test } from 'node:test';
 import type pg from 'pg';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, behindTheTriggers, beneficiary,
+  adminFor, approveReconstruction, approveResume, approveUnfreeze, askAll, assertBookIntegrity, behindTheTriggers, beneficiary,
   collect, copyDatabase, dispatch, dispatchReceipt, dropDatabase, executed, fee, financeFor, limitsOf, lowerLimits,
   merchantWorld, nonZero,
-  notExecuted, observe, orderFacts, orderStates, payout, person, prefund, proposeReconstruction, proposeResume,
-  proposeUnfreeze, provisioner, rejectsWith, row, scalar, settle, sha, sleep, stopsAtCommit, uid, uuid, waitsForLock,
+  notExecuted, observe, openEvidence, orderFacts, orderStates, payout, person, prefund, proposeReconstruction, proposeResume,
+  proposeUnfreeze, provisioner, recognize, rejectsWith, row, scalar, settle, sha, sleep, stopsAtCommit, uid, uuid, waitsForLock,
   worldIn, type DispatchReceipt, type FinancePair, type MerchantWorld, type OrderFacts, type ReconstructionProposal,
 } from './harness.ts';
 
@@ -517,12 +517,19 @@ describe('reconstruction of an order the backup lacks', () => {
       .map(([observation_id, amount]) => ({ observation_id, amount, journal_id: null }));
     assert.deepEqual([await waiting(), await told()], [incidents, 3]);
     assert.deepEqual(await nonZero(w.book, db), untouched, 'a waiting debit is not in the ledger');
+    // Each of them stays open, and nobody can end it: it moved money.
+    const again = await recognize(w, paidOut);
+    assert.deepEqual([again.outcome, again.result!.outcome, again.refused], ['WAITS', 'PENDING_RECONSTRUCTION', undefined]);
+    assert.deepEqual(await openEvidence(w, db),
+      ['EXECUTED PENDING_RECONSTRUCTION', 'FEE PENDING_RECONSTRUCTION', 'EXECUTED PENDING_RECONSTRUCTION']);
+    await rejectsWith(w.ops.call('close_observation', [paidOut, 'nobody knows it']), 'VR412', /waits for its payment to be reconstructed/);
     assert.equal(await scalar('SELECT count(*)::int FROM vr.external_movement WHERE perimeter_id = $1 AND direction = $2',
                               [w.perimeter, 'DEBIT'], db), 0);
     // Evidence that moves nothing has nothing to wait with.
     const free = await observe(w, { assertion: 'FEE', amount: '0', providerExecutionId: lost.receipt.p_provider_execution_id });
     await rejectsWith(w.recon.call('recognize_fee', [free]), 'VR412', /unknown execution identity/);
     await rejectsWith(notExecuted(w, lost.receipt.p_provider_execution_id), 'VR412', /unknown execution identity/);
+    assert.deepEqual(await askAll(w), Array(5).fill('WAITS'), 'nothing is refused for good while the payment may come back');
 
     // --- The inventory is complete: a debit that no receipt names waits no longer ------------------------------------------------
     const receipt = await missing(r, lost);
@@ -546,6 +553,7 @@ describe('reconstruction of an order the backup lacks', () => {
     assert.deepEqual([await recognise(paidOut), await recognise(charged, 'recognize_fee')],
       [['ALREADY_RECORDED', true], ['ALREADY_RECORDED', true]]);
     assert.deepEqual(await nonZero(w.book, db), { P100: 8408n, M200: 8488n, X900: 80n }, 'each debit is counted once');
+    assert.deepEqual((await openEvidence(w, db)).filter((x) => x.includes('PENDING')), [], 'nothing waits for a payment any more');
     await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
     assert.deepEqual([await waiting(), await told()], [incidents, 3], 'the incidents stay on record');
     await payout(w, { amount: '100' });

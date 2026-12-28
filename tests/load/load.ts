@@ -172,7 +172,9 @@ export async function load(e: Environment): Promise<Outcome> {
     k.call = async <T>(command: Command, args?: Parameters<Kernel['call']>[1]): Promise<T> => {
       const from = performance.now();
       try {
-        return await call<T>(command, args);
+        const answer = await call<T>(command, args);
+        if (command === 'recognize_observation') took(`${command} of ${(answer as { assertion: string }).assertion}`, performance.now() - from);
+        return answer;
       } finally {
         took(command, performance.now() - from);
       }
@@ -216,7 +218,7 @@ export async function load(e: Environment): Promise<Outcome> {
       }
       return d !== undefined;
     })),
-    loop(100, async () => { await b.worker.retry(); }),
+    loop(1_000, async () => { await b.worker.retry(); }),
     loop(1_000, async () => b.processor.later()),
     loop(5_000, async () => { await b.worker.ask(b.adapter); }),
     loop(20, async () => (await deliverOnce(b.notifier, { send: async () => ({ status: 200 }) }, SECRETS, { limit: 100 })).length > 0),

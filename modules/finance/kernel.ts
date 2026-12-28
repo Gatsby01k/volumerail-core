@@ -27,10 +27,11 @@ export const COMMANDS = [
   'recognize_execution', 'recognize_no_execution', 'recognize_fee', 'register_bank_receipt', 'allocate_receipt',
   'reconstruct_dispatch', 'reconstruct_settlement', 'claim_notifications', 'report_notification',
   'report_payment_reversal', 'compare_statement', 'check_statement_coverage', 'check_overdue_work',
+  'recognize_observation', 'open_observations',
   // operations
   'pause_tenant', 'commit_settlement', 'apply_freeze', 'revoke_settlement_destination', 'propose_resume',
   'propose_unfreeze', 'propose_payout_limits', 'lower_payout_limits', 'disable_notification_channel',
-  'withdraw_operations_proposal', 'work_queue',
+  'withdraw_operations_proposal', 'work_queue', 'close_observation',
   // finance
   'record_founder_funding', 'issue_service_invoice', 'record_invoice_payment', 'propose_invoice_reversal',
   'approve_invoice_reversal', 'propose_prefund_correction', 'approve_prefund_correction',

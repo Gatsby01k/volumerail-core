@@ -128,23 +128,24 @@ describe('contracts', () => {
 
   test('what work_queue may show equals contracts/work-queue.json', async () => {
     const c = readJson<WorkContract>('contracts/work-queue.json');
-    const steps = Object.values(c.queues).flatMap((q) => Object.entries(q.steps));
-    assert.deepEqual(new Set(steps.map(([step]) => step)), new Set(Object.keys(c.next_action)), 'each step has a meaning');
-    assert.deepEqual(new Set(steps.map(([, { owner }]) => owner)), new Set(Object.keys(c.owners)), 'each owner is somebody');
-    // Whoever is told to take a step may call each of its commands. Only where a person has to look, or to ask somebody, is there none.
-    for (const [step, { owner, commands }] of steps) {
+    const steps = Object.entries(c.queues).flatMap(([queue, q]) => Object.entries(q.steps).map(([step, s]) => ({ queue, step, ...s })));
+    assert.deepEqual(new Set(steps.map((s) => s.step)), new Set(Object.keys(c.next_action)), 'each step has a meaning');
+    assert.deepEqual(new Set(steps.map((s) => s.owner)), new Set(Object.keys(c.owners)), 'each owner is somebody');
+    // Whoever is told to take a step may call each of its commands. Only where a person has to look, or to ask somebody, is there none,
+    // except that a person may end evidence.
+    for (const { queue, step, owner, commands } of steps) {
       const may = (await admin.query<{ name: string }>(
         `SELECT p.proname AS name FROM pg_proc p WHERE p.pronamespace = 'vr_api'::regnamespace AND p.proname = ANY ($1)
             AND has_function_privilege($2, p.oid, 'EXECUTE')`, [commands, owner === 'merchant' ? 'vr_rt_api' : `vr_rt_${owner}`])).rows.map((r) => r.name);
       assert.deepEqual(may.sort(), [...commands].sort(), `${owner} ${step}`);
-      assert.equal(commands.length === 0, ['INVESTIGATE', 'QUERY_RESULT', 'REPAIR'].includes(step), `${owner} ${step}`);
+      assert.equal(commands.length === 0, ['INVESTIGATE', 'QUERY_RESULT', 'REPAIR'].includes(step) && queue !== 'EVIDENCE', `${owner} ${step}`);
     }
     const bodies = (await admin.query<{ d: string }>(
       `SELECT pg_get_functiondef(oid) AS d FROM pg_proc WHERE pronamespace = 'vr'::regnamespace AND proname LIKE 'waiting\\_%'`))
       .rows.map((r) => r.d.replace(/--.*$/gm, '')).join('\n');
     // Every word in capitals is said, or it is a state, a kind or an action that these functions look for.
     const LOOKED_FOR = ['APPROVED', 'BEHIND', 'BOOK_UNFREEZE', 'BOOK_UNFROZEN', 'COMMITTED', 'CONSUMED', 'CURRENT', 'DEAD', 'DISPATCH_COMMITTED',
-      'EXECUTION', 'FROZEN', 'HELD', 'INCOMPLETE', 'MISSING_IDENTITY', 'PARTIAL', 'PAUSED', 'PROCESSING', 'PROVISIONAL',
+      'EXECUTION', 'FROZEN', 'HELD', 'INCOMPLETE', 'MISSING_IDENTITY', 'OPEN', 'PARTIAL', 'PAUSED', 'PROCESSING', 'PROVISIONAL',
       'RECOVERY_MISSING_IDENTITY', 'RELEASED', 'REPORTED', 'RESERVED', 'SERVICING', 'TENANT_RESUME', 'UNKNOWN', 'VALIDATING', 'VERIFIED'];
     const words = [...new Set([...bodies.matchAll(/'([A-Z][A-Z_]+)'/g)].map((m) => m[1]!))].filter((x) => !LOOKED_FOR.includes(x));
     assert.deepEqual(words.sort(), [...new Set([...Object.keys(c.queues), ...Object.keys(c.next_action)])].sort());

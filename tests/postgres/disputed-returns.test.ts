@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, approveUnfreeze, assertBookIntegrity, collect, dispatch, executed, executedPayout, fee, financeFor, journals, lines,
+  admin, approveUnfreeze, askAll, assertBookIntegrity, collect, dispatch, executed, executedPayout, fee, financeFor,
+  journals, lines,
   merchantWorld, nonZero, notExecuted, observe, outboxTypes, payout, person, prefund, proposeReturn, proposeUnfreeze,
   rejectsWith, reportReturn, returnedAmount, row, scalar, settle, stopsAtCommit, uid, uuid, waitsForLock,
   type Debited, type FinancePair, type MerchantWorld, type Proposed, type ReversalCase, type ReversalProposal,
@@ -105,6 +106,7 @@ describe('the return of a disputed debit', () => {
     assert.deepEqual(await nonZero(w.book), { M200: 1500n, P100: 1500n });
     // The freeze stays until two people lift it.
     await rejectsWith(payout(w, { amount: '1' }), 'VR423', /frozen/);
+    assert.deepEqual(await askAll(w), ['WAITS'], 'the return of more than the debit took');
     const unfreeze = await proposeUnfreeze(w);
     assert.deepEqual([unfreeze.exposure.disputed, unfreeze.exposure.deficit], ['0', '0']);
     assert.equal((await approveUnfreeze(f.checkerB, unfreeze)).restriction_state, 'OPEN');

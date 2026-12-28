@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0053).
+// rows written before them (0030 to 0056).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -9,10 +9,12 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
+import { EvidenceWorker } from '../../modules/execution/evidence.ts';
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
-  approveUnfreeze, assertBookIntegrity, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount, collectionFee,
+  approveUnfreeze, askAll, assertBookIntegrity, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount,
+  collectionFee,
   collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement,
   dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, financeFor,
   IDENTITY_COLUMNS_SQL, integrate, integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted,
@@ -20,8 +22,8 @@ import {
   proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReturn, proposeReversal,
   proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, returnedAmount, reviewOf, row, scalar, SERVICE_SCOPES,
-  settlementReceipt, sleep, state, uid, uuid, worldIn, type Accepted, type Collected,
-  type ExportInput, type MerchantWorld, type Proposed, type RecordedFee, type StatementLine,
+  settlementReceipt, sha, sleep, state, uid, uuid, worldIn, type Accepted, type Collected,
+  type ExportInput, type MerchantWorld, type ObservationInput, type Proposed, type RecordedFee, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -857,6 +859,7 @@ describe('migrations', () => {
 
     await rejectsWith(proposeUnfreeze(stopped), 'VR423', /deficit of 30/);
     assert.equal(await kind((await approve(g.checkerB, await propose(g.makerA, stopped, refused, '25'))).corrected_fee_journal_id), 'J18');
+    assert.deepEqual(await askAll(stopped), ['ACTED']);
     await approveUnfreeze(g.checkerB, await proposeUnfreeze(stopped));
     await release(stopped, early, '500');
     assert.deepEqual(await nonZero(stopped.book, db), { P100: 475n, M200: 475n });
@@ -1056,6 +1059,97 @@ describe('migrations', () => {
     await show(w, [1, 2]);
     await assertBookIntegrity(w.book, db);
     assert.equal(shownUntil((await said())[3]!), days[3]!.slice(0, 19));
+  });
+
+  test('0056 applies over evidence in every state: what the books have is done, whoever said it, and all the rest is open: a program '
+     + 'that knows nothing of it finishes it', async () => {
+    const database = await databaseAt('vr_upgrade', '0055');
+    const db = adminFor(database);
+    const prov = await provisioner(database);
+    const [w, doubted] = [await merchantWorld({ database }), await merchantWorld({ database })];
+    await integrate(prov, doubted.processorParty, doubted.asset, { answers: { REJECTION_IS_FINAL: 'NO' } });
+    const [done, open]: [Record<string, string>, Record<string, string>] = [{}, {}];
+    const said = (o: ObservationInput, x: MerchantWorld) => observe(x, { ...o, messageId: `msg-${uid()}` });
+    /** The command acts on the first message. Another one says the same, and nobody has asked about the third. */
+    const acts = async (command: Command, o: ObservationInput, third = done, x = w) => {
+      for (const n of [1, 2]) {
+        const id = await said(o, x);
+        await x.recon.call(command, [id]);
+        done[id] = `${o.assertion} ${n}`;
+      }
+      third[await said(o, x)] = `${o.assertion} 3`;
+    };
+    const refuses = async (command: Command, o: ObservationInput, code: string, x = w) => {
+      const id = await said(o, x);
+      await rejectsWith(x.recon.call(command, [id]), code);
+      open[id] = `${o.assertion} ${code}`;
+    };
+    const money: ObservationInput = { assertion: 'PREFUND_RECEIPT', amount: '10000', movementRef: `prefund-${uid()}` };
+    await acts('recognize_prefund', money);
+    await refuses('recognize_prefund', { ...money, source: 'STATEMENT', amount: '10001' }, 'VR409');
+    const [credit, late] = [`credit-${uid()}`, `credit-${uid()}`];
+    await refuses('release_collection', { assertion: 'COLLECTION_RELEASE', amount: '90', relatedMovementRef: late }, 'VR412');
+    for (const [movementRef, amount] of [[credit, '700'], [late, '90']] as const) {
+      await acts('recognize_collection', { assertion: 'COLLECTION_CREDIT', amount, movementRef, payerRef: sha(uid()) });
+    }
+    await acts('recognize_collection_fee', { assertion: 'COLLECTION_FEE', amount: '5', relatedMovementRef: credit, movementRef: `fee-${uid()}` });
+    await refuses('release_collection', { assertion: 'COLLECTION_RELEASE', amount: '699', relatedMovementRef: credit }, 'VR422');
+    await acts('release_collection', { assertion: 'COLLECTION_RELEASE', amount: '700', relatedMovementRef: credit });
+    await acts('register_bank_receipt', { assertion: 'BANK_CREDIT', source: 'BANK', amount: '50', movementRef: `bank-${uid()}` });
+    const sent = async (x = w) => {
+      const p = await payout(x, { amount: '100', feeCap: '10' });
+      await dispatch(x, p.instruction_id, 'UNKNOWN');
+      return { providerExecutionId: p.provider_execution_id };
+    };
+    const [paid, free, failed] = [await sent(), await sent(), await sent()];
+    const debit = `exec-${uid()}`;
+    await acts('recognize_execution', { assertion: 'EXECUTED', amount: '100', movementRef: debit, ...paid });
+    await acts('recognize_fee', { assertion: 'FEE', amount: '3', movementRef: `fee-${uid()}`, ...paid });
+    await acts('recognize_execution', { assertion: 'EXECUTED', amount: '100', movementRef: `exec-${uid()}`, ...free });
+    await acts('recognize_fee', { assertion: 'FEE', amount: '0', movementRef: null, ...free });
+    await acts('recognize_no_execution', { assertion: 'NO_EXECUTION', source: 'STATUS_QUERY', ...failed });
+    // Each report that a payment came back is evidence of its own in the case, so the third is still to be asked about.
+    await acts('report_payment_reversal',
+      { assertion: 'EXECUTION_REVERSAL', amount: '100', relatedMovementRef: debit, movementRef: `return-${uid()}`, ...paid }, open);
+    // A rejection that was not final, before the debit; and one after a debit, which stopped the account.
+    await prefund(doubted, '1000');
+    const interim = await sent(doubted);
+    await refuses('recognize_no_execution', { assertion: 'NO_EXECUTION', source: 'STATUS_QUERY', ...interim }, 'VR412', doubted);
+    await acts('recognize_execution', { assertion: 'EXECUTED', source: 'STATEMENT', amount: '100', movementRef: `exec-${uid()}`, ...interim }, done, doubted);
+    await acts('recognize_no_execution', { assertion: 'NO_EXECUTION', source: 'STATUS_QUERY', ...paid }, open);
+    // A debit whose payment a restored database lacks.
+    await prov.call('prov_begin_recovery', ['restore drill']);
+    const lost: ObservationInput = { assertion: 'EXECUTED', amount: '40', movementRef: `exec-${uid()}`, providerExecutionId: uuid() };
+    const waits = await said(lost, w);
+    assert.equal((await w.recon.call<{ outcome: string }>('recognize_execution', [waits])).outcome, 'PENDING_RECONSTRUCTION');
+    open[waits] = 'EXECUTED PENDING_RECONSTRUCTION';
+    await said({ ...money, authenticity: 'UNVERIFIED' }, w);
+    const books = async () => Promise.all([w, doubted].map((x) => nonZero(x.book, db)));
+    const before = await books();
+
+    assert.deepEqual((await migrate({ ...migrator, database })).applied.slice(0, 1), ['0056_inbox']);
+    const rows = (await db.query<{ observation_id: string; state: string; attempts: number; code: string | null }>(
+      `SELECT observation_id, state, attempts, code FROM vr.inbox
+        WHERE perimeter_id = ANY($1) AND state <> 'DONE' OR observation_id = ANY($2)`,
+      [[w.perimeter, doubted.perimeter], Object.keys(done)])).rows;
+    const names = (x: Record<string, string>) => Object.values(x).sort();
+    const of = (state: string) => rows.filter((r) => r.state === state).map((r) => done[r.observation_id] ?? open[r.observation_id]!).sort();
+    assert.deepEqual([of('DONE'), of('OPEN'), of('CLOSED')], [names(done), names(open), []]);
+    assert.ok(rows.every((r) => r.attempts === 0 && r.code === null), 'nobody has asked the new kernel yet');
+    assert.deepEqual(await books(), before);
+    for (const x of [w, doubted]) await assertBookIntegrity(x.book, db);
+
+    for (const [x, outcomes] of [
+      [w, ['COLLECTION_RELEASE ACTED', 'COLLECTION_RELEASE REFUSED VR422', 'EXECUTED WAITS PENDING_RECONSTRUCTION', 'EXECUTION_REVERSAL ACTED',
+           'NO_EXECUTION ACTED CONTRADICTS_EXECUTION', 'PREFUND_RECEIPT REFUSED VR409']],
+      [doubted, ['NO_EXECUTION ACTED OVERTAKEN']],
+    ] as const) {
+      const worker = new EvidenceWorker(x.evidence, x.recon, { perimeter_id: x.perimeter, account_ref: 'unused' });
+      const taken = await worker.retry({ all: true });
+      assert.deepEqual(taken.map((t) => [t.assertion, t.outcome, t.refused?.code ?? t.result?.outcome].filter(Boolean).join(' ')).sort(), outcomes);
+      await assertBookIntegrity(x.book, db);
+    }
+    assert.equal((await nonZero(w.book, db)).M210, undefined, 'the release that came before its credit is not forgotten');
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

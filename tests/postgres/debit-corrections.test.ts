@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
-  admin, approveUnfreeze, assertBookIntegrity, behindTheTriggers, collect, collectionFee, debitStatement, dispatch, executed,
+  admin, approveUnfreeze, askAll, assertBookIntegrity, behindTheTriggers, collect, collectionFee, debitStatement, dispatch,
+  executed,
   executedPayout, fee, financeFor, journals, lines, merchantWorld, nonZero, notExecuted, observe, orderState,
   outboxTypes, payout, payoutFee, person, prefund, proposeCorrection, proposeReturn, proposeUnfreeze, rejectsWith, reportReturn,
   row, scalar, settle, sleep, stopsAtCommit, uid, uuid, waitsForLock, type CorrectedDebit, type Debited, type DebitProposal,
@@ -129,6 +130,7 @@ describe('corrections of a debit', () => {
     assert.deepEqual(await nonZero(w.book), { P100: 30n, M200: 30n });
     assert.deepEqual((await outboxTypes(w.tenant, p.order_id)).slice(-2), ['order.executed', 'order.debit_corrected']);
     assert.equal(await frozen(w.book), 'FROZEN', 'a correction lifts no freeze');
+    assert.deepEqual(await askAll(w), ['ACTED'], 'the books hold what the statement shows');
     await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
     assert.equal((await payout(w, { amount: '30' })).state, 'RESERVED');
     // Its fee and a second debit are recognised as those of any executed payment.
@@ -387,6 +389,8 @@ describe('corrections of a debit', () => {
     // A payment that a correction executed comes back as a payment.
     const q = await debited(w, '200', '150').catch(() => null);
     assert.equal(q, null, 'the perimeter is frozen');
+    // The statement that the correction was made from, the return of 91, and a statement of 100 for a debit that came back.
+    assert.deepEqual(await askAll(w), ['ACTED', 'WAITS', 'REFUSED']);
     await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
     const late = await debited(w, '200', '150');
     const fixed = await correct(w, f, late, '200');

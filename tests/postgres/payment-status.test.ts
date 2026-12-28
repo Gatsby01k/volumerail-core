@@ -11,7 +11,7 @@ import {
   admin, adminFor, anotherAccount, apiKey, approveReconstruction, approveUnfreeze, assertBookIntegrity, behindTheTriggers,
   bound, collect, compareStatement, copyDatabase, dbTime, debitStatement, dispatch, dispatchReceipt, dropDatabase, executed,
   executedPayout, exportStatement, fee, feeStatement, financeFor, merchantWorld, notExecuted, observe, orderFacts, payout,
-  payoutFee, person, prefund, proposeReconstruction, proposeReturn, proposeUnfreeze, provisioner, readJson, rejectsWith,
+  payoutFee, person, prefund, proposeReconstruction, proposeReturn, proposeUnfreeze, provisioner, readJson, recognize, rejectsWith,
   reportReturn, resume, scalar, sleep, stopsAtCommit, uid, uuid, waitsForLock, worldIn, type Accepted, type Compared,
   type Debited, type DispatchReceipt, type Exported, type FinancePair, type MerchantWorld, type Proposed, type StatementLine,
 } from './harness.ts';
@@ -447,8 +447,11 @@ describe('what a merchant may know about a payment', { concurrency: 9 }, () => {
     assert.deepEqual(await every(), ['EXECUTED, PENDING: NONE', FREE, FREE, 'EXECUTED, PENDING: NEW_PAYMENT'],
       'the same facts again are no news');
 
-    const refused = (observation: string) =>
-      rejectsWith(w.recon.call('recognize_execution', [observation]), 'VR409', /recorded with different facts/);
+    const refused = async (observation: string) => {
+      const a = await recognize(w, observation);
+      assert.deepEqual([a.outcome, a.refused?.code], ['REFUSED', 'VR409']);
+      assert.match(a.refused!.message, /recorded with different facts/);
+    };
     await refused(await hears(failed, taker.debit, '200'));
     await hears(doubted, taker.debit, '200', 'UNVERIFIED');
     await refused(await hears(back, back.debit, '400'));

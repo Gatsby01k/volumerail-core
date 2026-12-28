@@ -1,39 +1,23 @@
 // The evidence worker: writes down what an adapter brings and asks the kernel to act on it. Two logins, as the
 // kernel separates them: the evidence login records, and the reconciliation login recognises.
 //
-// Every report is recorded before anything follows from it, so a worker that dies in between loses nothing: the
-// same message again is the same observation. What the kernel cannot act on yet waits here and is asked for
-// again: a fee that came before its payment, a rejection through an integration that is not known to be final, or, after
-// a restore, a debit of a payment that the backup did not have. So does evidence whose command failed or got no answer: only
-// the kernel can refuse it.
-// A worker that starts anew has an empty list, and the processor's next answer or statement brings the facts again.
+// Every report is recorded before anything follows from it, and the kernel keeps what became of it (0056). So this
+// worker remembers nothing. What came too early, what a command that failed has left, and what another program had
+// recorded before it ended, the kernel lists as open: a fee before its collection, a rejection through an integration
+// that is not known to be final or, after a restore, a debit of a payment that the backup did not have.
+//
+// Whether evidence is refused is the kernel's answer. An error of a command says that it failed, or that nobody knows what
+// became of it, and nothing about the evidence, which stays open.
 
-import { KernelError, OutcomeUnknownError, type Command, type Kernel } from '../finance/kernel.ts';
+import { KernelError, OutcomeUnknownError, type Kernel } from '../finance/kernel.ts';
 import type { Adapter, Answer, Assertion, Observation, StatementExport } from './adapter.ts';
-
-const RECOGNISES: Record<Assertion, Command> = {
-  PREFUND_RECEIPT: 'recognize_prefund',
-  COLLECTION_CREDIT: 'recognize_collection',
-  COLLECTION_RELEASE: 'release_collection',
-  COLLECTION_FEE: 'recognize_collection_fee',
-  EXECUTED: 'recognize_execution',
-  NO_EXECUTION: 'recognize_no_execution',
-  FEE: 'recognize_fee',
-  BANK_CREDIT: 'register_bank_receipt',
-  EXECUTION_REVERSAL: 'report_payment_reversal',
-};
-/** The kernel's own words. Any other error says that a command failed, or that nobody knows, and nothing about the evidence. */
-const REFUSES = /^VR\d{3}$/;
-/** The state does not allow it yet, or a stop holds: asked for again later. */
-const LATER = new Set(['VR412', 'VR423']);
-/** After a restore: the debit belongs to a payment that is not in the database again yet. */
-const NOT_BACK = 'PENDING_RECONSTRUCTION';
 
 export interface Taken {
   observation_id: string;
   assertion: Assertion;
-  /** ACTED: the kernel answered. WAITS: not yet. REFUSED: it contradicts what is recorded. KEPT: nobody proved who said it. */
-  outcome: 'ACTED' | 'WAITS' | 'REFUSED' | 'KEPT';
+  /** ACTED: the kernel acted on it. WAITS: not yet. REFUSED: it contradicts what is recorded. CLOSED: a person has decided that
+   *  nobody acts on it. KEPT: nobody proved who said it. */
+  outcome: 'ACTED' | 'WAITS' | 'REFUSED' | 'CLOSED' | 'KEPT';
   result?: Record<string, unknown>;
   refused?: { code: string; message: string };
   /** It waits because the command failed, or because nobody knows what became of it. */
@@ -55,9 +39,6 @@ export interface Compared {
 }
 
 export class EvidenceWorker {
-  /** What the kernel would not act on yet, in the order it came. */
-  readonly waiting = new Map<string, Assertion>();
-
   private readonly evidence: Kernel;
   private readonly recon: Kernel;
   private readonly perimeterId: string;
@@ -110,16 +91,26 @@ export class EvidenceWorker {
     return asked;
   }
 
-  /** Asks the kernel again for everything that waits. */
-  async retry(): Promise<Taken[]> {
+  /**
+   * Asks the kernel about what is open, in the order in which it came: what is due, or all of it. It does not matter which
+   * program had recorded it. What fails stays open and does not hold up the others.
+   */
+  async retry(o: { all?: boolean } = {}): Promise<Taken[]> {
     const taken: Taken[] = [];
-    for (const [id, assertion] of [...this.waiting]) taken.push(await this.act(id, assertion));
+    let after: string | null = null;
+    for (let more = true; more;) {
+      const page: { observations: { observation_id: string; assertion: Assertion }[]; more: boolean } =
+        await this.recon.call('open_observations', [this.perimeterId, o.all ?? false, after]);
+      for (const x of page.observations) taken.push(await this.act(x.observation_id, x.assertion));
+      after = page.observations.at(-1)?.observation_id ?? null;
+      more = page.more;
+    }
     return taken;
   }
 
   /**
    * The lines as evidence first: a movement that nobody reported is recorded from the statement, and then they are compared.
-   * It fails while a command for something that waits fails. The same statement again goes on from there.
+   * It fails while a command for something that is open fails. The same statement again goes on from there.
    */
   async statement(s: StatementExport): Promise<{ taken: Taken[]; compared: Compared }> {
     if (s.account_ref !== this.accountRef) throw new Error('a statement of another account than the one this worker serves');
@@ -131,9 +122,10 @@ export class EvidenceWorker {
       p_page_count: s.page_count, p_page_hashes: s.page_hashes, p_collected_at: s.collected_at,
       p_authenticity: s.authenticity, p_lines: JSON.stringify(s.lines),
     });
-    const again = await this.retry();
+    const again = await this.retry({ all: true });
     taken.push(...again);
-    // A line whose command failed would look like a break. The same statement again asks for it once more.
+    // A line whose command failed would look like a break. The kernel does not compare what it was never asked about; here it may
+    // have been asked before. The same statement again asks once more.
     const failed = again.find((t) => t.failed);
     if (failed) throw new Error(`the statement is not compared yet: ${failed.failed}`);
     const c = await this.recon.call<Omit<Compared, 'statement_id'>>('compare_statement', [statement_id]);
@@ -142,23 +134,12 @@ export class EvidenceWorker {
 
   private async act(observation_id: string, assertion: Assertion): Promise<Taken> {
     try {
-      const result = await this.recon.call(RECOGNISES[assertion], [observation_id]);
-      if (result.outcome === NOT_BACK) this.waiting.set(observation_id, assertion);
-      else this.waiting.delete(observation_id);
-      return { observation_id, assertion, outcome: result.outcome === NOT_BACK ? 'WAITS' : 'ACTED', result };
+      const { outcome, result, refused } =
+        await this.recon.call<Pick<Taken, 'outcome' | 'result' | 'refused'>>('recognize_observation', [observation_id]);
+      return { observation_id, assertion, outcome, ...(result && { result }), ...(refused && { refused }) };
     } catch (err) {
       if (!(err instanceof KernelError || err instanceof OutcomeUnknownError)) throw err;
-      if (!(err instanceof KernelError && REFUSES.test(err.code))) {
-        this.waiting.set(observation_id, assertion);
-        return { observation_id, assertion, outcome: 'WAITS', failed: err.message };
-      }
-      const refused = { code: err.code, message: err.message };
-      if (LATER.has(err.code)) {
-        this.waiting.set(observation_id, assertion);
-        return { observation_id, assertion, outcome: 'WAITS', refused };
-      }
-      this.waiting.delete(observation_id);
-      return { observation_id, assertion, outcome: 'REFUSED', refused };
+      return { observation_id, assertion, outcome: 'WAITS', failed: err.message };
     }
   }
 }

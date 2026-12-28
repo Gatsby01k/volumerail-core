@@ -772,6 +772,12 @@ const FAILURE_SAYS_NOTHING = { file: T.inbox, test: 'a command that fails says n
 const LISTED_IN_ORDER = { file: T.inbox, test: 'the list has what is open about one account' };
 const CLOSED_BY_A_PERSON = { file: T.inbox, test: 'a person ends evidence that the kernel refused' };
 const STILL_SAID = { file: T.inbox, test: 'closing what was said against a payment does not allow it to be paid again' };
+const USABLE = 'Flows, pay-in: "Execution evidence creates provisional claim; statement/contractual accessibility releases usable '
+             + 'position"';
+const NOBODY_HEARD = { file: T.processor, test: 'money of a payer that can be used is released although nobody heard that it can' };
+const A_FEW_CREDITS = { file: T.processor, test: 'the worker asks about a few credits at a time' };
+const RELEASED_AGAIN = { file: T.processor, test: 'money of a payer that could be used after the backup, and was paid out then, is there again' };
+const ONLY_RELEASED = { file: T.adapter, test: 'RELEASED is the only word that says that the money of a payer can be used' };
 const SAID_IS_SHOWN = { file: T.resume, test: 'whoever lifts a stop sees what was said and the books do not hold' };
 const EVIDENCE_ONCE = { file: T.inbox, test: 'the same evidence at the same time is acted on once' };
 const CORRECTED_MEANWHILE = { file: T.inbox, test: 'two people correct the books from evidence while the kernel is asked about it' };
@@ -10850,6 +10856,58 @@ const LISTED: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: somebody will ask',
     }],
     probes: [SAID_IS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U797',
+    title: 'Nobody asks when the money of a payer can be used',
+    property: 'Money that can be used is released, also if the message that said so was lost',
+    foundation: USABLE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: '...open.rows, ...await this.pending()',
+      replace: '...open.rows /* UNSAFE: the processor says when it can be used */, ...([] as { movement_ref: string }[])',
+    }],
+    probes: [NOBODY_HEARD, RELEASED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U798',
+    title: 'What the processor says of a credit is taken for a release',
+    property: 'Only the processor\'s own word releases the money of a payer',
+    foundation: USABLE,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: "if (said.status !== 'RELEASED') return { found: true, observations: [] };",
+      replace: "if (said.status === undefined) return { found: true, observations: [] }; // UNSAFE: it is on the account",
+    }],
+    probes: [ONLY_RELEASED, NOBODY_HEARD],
+    expect: 'killed',
+  },
+  {
+    id: 'U799',
+    title: 'Every round asks about the oldest credits',
+    property: 'A credit that stays pending does not keep the worker from asking about the others',
+    foundation: USABLE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'this.last = rows.length < this.credits ? OLDEST : rows.at(-1)!;',
+      replace: 'this.last = OLDEST; // UNSAFE: the oldest are the most urgent',
+    }],
+    probes: [A_FEW_CREDITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U800',
+    title: 'Each credit is asked about once',
+    property: 'The worker asks about a credit until its money can be used',
+    foundation: USABLE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'this.last = rows.length < this.credits ? OLDEST : rows.at(-1)!;',
+      replace: 'this.last = rows.at(-1) ?? this.last; // UNSAFE: the answer is known',
+    }],
+    probes: [A_FEW_CREDITS, NOBODY_HEARD],
     expect: 'killed',
   },
 ];

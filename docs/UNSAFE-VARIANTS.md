@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 745 killed, 51 held, 796 in total.**
+**Result: every variant behaved as expected — 749 killed, 51 held, 800 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -811,6 +811,10 @@ These variants show that these particular defects are detected. They do not show
 | U794 | Whoever lifts a stop is not told what the kernel has refused | Two people who lift a stop see everything that was said and the books do not hold | KILLED | **KILLED** |
 | U795 | One person closes evidence, and whoever approves is not told | Two people who lift a stop see what one of them has closed | KILLED | **KILLED** |
 | U796 | Two people open a book although nobody asked the kernel about a report | A stopped book stays stopped until the kernel was asked about all evidence of its account | KILLED | **KILLED** |
+| U797 | Nobody asks when the money of a payer can be used | Money that can be used is released, also if the message that said so was lost | KILLED | **KILLED** |
+| U798 | What the processor says of a credit is taken for a release | Only the processor's own word releases the money of a payer | KILLED | **KILLED** |
+| U799 | Every round asks about the oldest credits | A credit that stays pending does not keep the worker from asking about the others | KILLED | **KILLED** |
+| U800 | Each credit is asked about once | The worker asks about a credit until its money can be used | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -15879,4 +15883,134 @@ Probe `tests/postgres/resume.test.ts` › whoever lifts a stop sees what was sai
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR423 /the kernel was never asked about evidence of this funding perimeter \(observations: 1\)/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"50","evidence":[{"code":null,"amount":"700","assertion":"EXECUTED","movement_ref":"exec-<id>","closed_reason":null,"observation_id":"<uuid>"}],"incidents":[{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"50","order_id":null,"incident_id":"<uuid>
+```
+
+## U797 — Nobody asks when the money of a payer can be used
+
+Mirrors the foundation's control: Flows, pay-in: "Execution evidence creates provisional claim; statement/contractual accessibility releases usable position".
+
+Edits:
+
+- `modules/execution/evidence.ts: ...open.rows /* UNSAFE: the processor says when it can be used */, ...([] as { movement_ref: string }[])`
+
+Probe `tests/postgres/processor.test.ts` › money of a payer that can be used is released although nobody heard that it can: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'COLLECTION_FEE ACTED',
+-   'COLLECTION_RELEASE ACTED'
+- ]
+```
+
+Probe `tests/postgres/processor.test.ts` › money of a payer that could be used after the backup, and was paid out then, is there again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'COLLECTION_FEE ACTED',
+-   'COLLECTION_RELEASE ACTED'
+- ]
+```
+
+## U798 — What the processor says of a credit is taken for a release
+
+Mirrors the foundation's control: Flows, pay-in: "Execution evidence creates provisional claim; statement/contractual accessibility releases usable position".
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: if (said.status === undefined) return { found: true, observations: [] }; // UNSAFE: it is on the account`
+
+Probe `tests/contract/adapter.test.ts` › RELEASED is the only word that says that the money of a payer can be used: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: PENDING
++ actual - expected
+
+  [
+    true,
++   [
++     'STATUS_QUERY',
++     'COLLECTION_FEE',
++     '30',
++     'm-2',
++     'm-1'
++   ],
++   [
++     'STATUS_QUERY',
+```
+
+Probe `tests/postgres/processor.test.ts` › money of a payer that can be used is released although nobody heard that it can: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'COLLECTION_FEE ACTED',
+    'COLLECTION_RELEASE ACTED',
++   'COLLECTION_RELEASE ACTED'
+  ]
+```
+
+## U799 — Every round asks about the oldest credits
+
+Mirrors the foundation's control: Flows, pay-in: "Execution evidence creates provisional claim; statement/contractual accessibility releases usable position".
+
+Edits:
+
+- `modules/execution/evidence.ts: this.last = OLDEST; // UNSAFE: the oldest are the most urgent`
+
+Probe `tests/postgres/processor.test.ts` › the worker asks about a few credits at a time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   0,
++   1
+-   2,
+-   3
+  ]
+```
+
+## U800 — Each credit is asked about once
+
+Mirrors the foundation's control: Flows, pay-in: "Execution evidence creates provisional claim; statement/contractual accessibility releases usable position".
+
+Edits:
+
+- `modules/execution/evidence.ts: this.last = rows.at(-1) ?? this.last; // UNSAFE: the answer is known`
+
+Probe `tests/postgres/processor.test.ts` › the worker asks about a few credits at a time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   0,
+-   1
+- ]
+```
+
+Probe `tests/postgres/processor.test.ts` › money of a payer that can be used is released although nobody heard that it can: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'COLLECTION_FEE ACTED',
+-   'COLLECTION_RELEASE ACTED'
+- ]
 ```

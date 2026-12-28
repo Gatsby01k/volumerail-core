@@ -109,6 +109,25 @@ describe('the adapter of the fake processor', () => {
     await assert.rejects(asked(says(200, { ...about, status: 'COMPLETED', currency: 'KES' })), /in another currency/);
   });
 
+  test('RELEASED is the only word that says that the money of a payer can be used, and it brings the fee along', async () => {
+    const about = { movementId: 'm-1', account: 'wallet-1', currency: 'GHS', amount: '10.00', fee: '0.30', feeMovementId: 'm-2' };
+    const asked = async (answer: HttpAnswer) => {
+      const r = await adapter(() => answer).a.queryCollection('m-1');
+      return [r.found, ...r.observations.map((o) => [o.source, o.assertion, o.amount, o.movement_ref, o.related_movement_ref])];
+    };
+    for (const status of ['PENDING', 'CREDITED', 'released', 'RELEASED ', '', null, undefined]) {
+      assert.deepEqual(await asked(says(200, { ...about, status })), [true], String(status));
+    }
+    assert.deepEqual(await asked(says(200, { ...about, status: 'RELEASED' })),
+      [true, ['STATUS_QUERY', 'COLLECTION_FEE', '30', 'm-2', 'm-1'], ['STATUS_QUERY', 'COLLECTION_RELEASE', '1000', null, 'm-1']]);
+    for (const answer of [says(404, { error: 'NOT_FOUND' }), says(404, { ...about, status: 'RELEASED' }), says(500, ''),
+                          says(200, { ...about, movementId: 'm-9', status: 'RELEASED' }), says(200, '[]')]) {
+      assert.deepEqual(await asked(answer), [false], JSON.stringify(answer));
+    }
+    await assert.rejects(asked(says(200, { ...about, status: 'RELEASED', feeMovementId: undefined })), /left out a field/);
+    await assert.rejects(asked(says(200, { ...about, status: 'RELEASED', currency: 'KES' })), /in another currency/);
+  });
+
   test('a callback says what it says only with a signature; an event that nobody knows says nothing', () => {
     const { a } = adapter();
     const about = { account: 'wallet-1', currency: 'GHS' };

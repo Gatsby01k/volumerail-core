@@ -84,7 +84,7 @@ export class FakeProcessor implements Http {
   /** The courses of the next payment requests, one each; `usual` is the course of all others. */
   readonly courses: Course[] = [];
   usual: (payoutId: string) => Course = () => ({});
-  /** Payments about which a query gets no answer. */
+  /** Payments and credits about which a query gets no answer. */
   readonly silent = new Set<string>();
   /** Signs every callback; two keys while they are changed. */
   keys: SigningKey[] = [['k-1', randomBytes(32)]];
@@ -94,6 +94,8 @@ export class FakeProcessor implements Http {
   private numbered = 0;
   private readonly exports = new Map<string, string[]>();
   private readonly hidden = new Set<Movement>();
+  /** Credits whose money cannot be used until time passes, and how it says that it can. */
+  private readonly pending = new Map<string, () => void>();
 
   constructor(account: string, o: { breaks?: Guarantee[] } = {}) {
     this.account = account;
@@ -137,13 +139,14 @@ export class FakeProcessor implements Http {
     return m;
   }
 
-  /** A payer pays, the processor takes its fee, and the money can be used. */
-  collect(amount: bigint, fee = 0n, callbacks = 1): Movement {
+  /** A payer pays and the processor takes its fee. The money can be used at once, or when time passes. */
+  collect(amount: bigint, fee = 0n, callbacks = 1, o: { pending?: boolean } = {}): Movement {
     const m = this.move('COLLECTION', amount, { payer: id('payer') });
     const f = fee > 0n ? this.move('COLLECTION_FEE', -fee, { relatedId: m.id }) : null;
     this.tell({ type: 'collection', movementId: m.id, amount: major(amount), payer: m.payer }, callbacks);
-    this.tell({ type: 'collection.released', movementId: m.id, amount: major(amount), fee: major(fee),
-                ...(f ? { feeMovementId: f.id } : {}) }, callbacks);
+    const release = (): void => this.tell({ type: 'collection.released', ...this.credit(m) }, callbacks);
+    if (o.pending) this.pending.set(m.id, release);
+    else release();
     if (f) {
       this.tell({ type: 'collection.fee', movementId: f.id, relatedId: m.id, amount: major(fee) }, callbacks);
     }
@@ -166,6 +169,8 @@ export class FakeProcessor implements Http {
       else if (p.later === 'execute') this.execute(p, true);
       else if (p.later === 'fail') this.fail(p);
     }
+    for (const release of this.pending.values()) release();
+    this.pending.clear();
     const late = this.late;
     this.late = [];
     for (const { body, course } of late) this.arrive(body, course);
@@ -231,6 +236,12 @@ export class FakeProcessor implements Http {
     };
   }
 
+  /** A credit, with what was taken for it. */
+  private credit(m: Movement): Record<string, unknown> {
+    const f = this.movements.find((x) => x.type === 'COLLECTION_FEE' && x.relatedId === m.id);
+    return { movementId: m.id, amount: major(m.amount), fee: major(f ? -f.amount : 0n), ...(f ? { feeMovementId: f.id } : {}) };
+  }
+
   private tell(event: Record<string, unknown>, times: number): void {
     this.events.push({ body: JSON.stringify({ eventId: id('ev'), account: this.account, currency: this.currency, ...event }), times });
   }
@@ -271,6 +282,15 @@ export class FakeProcessor implements Http {
         if (this.breaks.has('CANCELLATION_IS_FINAL')) p.later = 'execute';
       }
       return this.says(200, { account: this.account, currency: this.currency, ...this.about(p) });
+    }
+    const credit = /^\/v1\/collections\/([^/]+)$/.exec(url.pathname);
+    if (credit && r.method === 'GET') {
+      const ref = decodeURIComponent(credit[1]!);
+      if (this.silent.has(ref)) throw new Error('no answer');
+      const m = this.movements.find((x) => x.type === 'COLLECTION' && x.id === ref);
+      if (!m) return this.says(404, { error: 'NOT_FOUND' });
+      return this.says(200, { account: this.account, currency: this.currency, status: this.pending.has(ref) ? 'PENDING' : 'RELEASED',
+                              ...this.credit(m) });
     }
     if (r.method === 'GET' && url.pathname === '/v1/statement') return this.statement(url.searchParams);
     return this.says(404, { error: 'NOT_FOUND' });

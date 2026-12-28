@@ -2,9 +2,12 @@
 // kernel separates them: the evidence login records, and the reconciliation login recognises.
 //
 // Every report is recorded before anything follows from it, and the kernel keeps what became of it (0056). So this
-// worker remembers nothing. What came too early, what a command that failed has left, and what another program had
+// worker remembers no evidence. What came too early, what a command that failed has left, and what another program had
 // recorded before it ended, the kernel lists as open: a fee before its collection, a rejection through an integration
 // that is not known to be final or, after a restore, a debit of a payment that the backup did not have.
+//
+// A message can also be lost. A statement shows every movement, so the worker asks the processor for the rest: that a payment
+// failed or cost nothing, and that the money of a payer can be used.
 //
 // Whether evidence is refused is the kernel's answer. An error of a command says that it failed, or that nobody knows what
 // became of it, and nothing about the evidence, which stays open.
@@ -26,7 +29,8 @@ export interface Taken {
 
 export interface Asked {
   taken: Taken[];
-  unanswered: { provider_execution_id: string; why: string }[];
+  /** A payment by its provider_execution_id, a credit by its reference. */
+  unanswered: { provider_execution_id?: string; movement_ref?: string; why: string }[];
 }
 
 export interface Compared {
@@ -38,17 +42,25 @@ export interface Compared {
   waiting: number;
 }
 
+/** Before the first credit. */
+const OLDEST = { at: '-infinity', id: '00000000-0000-0000-0000-000000000000' };
+
 export class EvidenceWorker {
   private readonly evidence: Kernel;
   private readonly recon: Kernel;
   private readonly perimeterId: string;
   private readonly accountRef: string;
+  private readonly credits: number;
+  /** The last credit that was asked about. A worker that starts anew begins with the oldest and loses nothing. */
+  private last = OLDEST;
 
-  constructor(evidence: Kernel, recon: Kernel, account: { perimeter_id: string; account_ref: string }) {
+  /** `credits`: how many credits one round of questions is about. Money of payers can be pending for days, so there may be many. */
+  constructor(evidence: Kernel, recon: Kernel, account: { perimeter_id: string; account_ref: string }, o: { credits?: number } = {}) {
     this.evidence = evidence;
     this.recon = recon;
     this.perimeterId = account.perimeter_id;
     this.accountRef = account.account_ref;
+    this.credits = o.credits ?? 100;
   }
 
   async take(observations: readonly Observation[]): Promise<Taken[]> {
@@ -69,26 +81,39 @@ export class EvidenceWorker {
 
   /**
    * Asks the processor about every payment that was sent and has not ended, and about every one whose fee is not known: a
-   * payment that cost nothing has no line in a statement that says so. One that the processor does not answer about, or
-   * answers in words that the adapter cannot read, proves nothing and does not hold up the others.
+   * payment that cost nothing has no line in a statement that says so. Then about credits whose money cannot be used yet, because
+   * no statement shows when it can: the next ones after the last round, and after the newest the oldest again. One that the
+   * processor does not answer about, or answers in words that the adapter cannot read, proves nothing and does not hold up the
+   * others.
    */
   async ask(adapter: Adapter): Promise<Asked> {
-    const open = await this.recon.pool.query<{ id: string }>(
-      `SELECT i.provider_execution_id AS id FROM vr.execution_instruction i JOIN vr.reservation r USING (reservation_id)
+    const open = await this.recon.pool.query<{ provider_execution_id: string }>(
+      `SELECT i.provider_execution_id FROM vr.execution_instruction i JOIN vr.reservation r USING (reservation_id)
         WHERE i.perimeter_id = $1 AND i.dispatch_committed_at IS NOT NULL AND (i.terminal_at IS NULL OR r.fee_state = 'HELD')
         ORDER BY i.dispatch_committed_at`, [this.perimeterId]);
+    const questions = [...open.rows, ...await this.pending()];
     const asked: Asked = { taken: [], unanswered: [] };
-    for (const { id } of open.rows) {
+    for (const about of questions) {
       let answer: Answer;
       try {
-        answer = await adapter.query(id);
+        answer = await ('movement_ref' in about ? adapter.queryCollection(about.movement_ref) : adapter.query(about.provider_execution_id));
       } catch (err) {
-        asked.unanswered.push({ provider_execution_id: id, why: (err as Error).message });
+        asked.unanswered.push({ ...about, why: (err as Error).message });
         continue;
       }
       asked.taken.push(...await this.take(answer.observations));
     }
     return asked;
+  }
+
+  /** The credits that this round is about. */
+  private async pending(): Promise<{ movement_ref: string }[]> {
+    const { rows } = await this.recon.pool.query<{ movement_ref: string; at: string; id: string }>(
+      `SELECT c.movement_ref, c.created_at::text AS at, c.collection_id::text AS id FROM vr.collection c
+        WHERE c.perimeter_id = $1 AND c.state = 'PROVISIONAL' AND (c.created_at, c.collection_id) > ($2::timestamptz, $3::uuid)
+        ORDER BY c.created_at, c.collection_id LIMIT $4`, [this.perimeterId, this.last.at, this.last.id, this.credits]);
+    this.last = rows.length < this.credits ? OLDEST : rows.at(-1)!;
+    return rows.map(({ movement_ref }) => ({ movement_ref }));
   }
 
   /**

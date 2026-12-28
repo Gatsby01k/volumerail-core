@@ -138,17 +138,22 @@ export function renderPage(r: Report): string {
   const amount = (all: readonly Item[]): bigint => sum(all, (i) => i.order.amount);
   // What needs an answer: money is at stake, and the files prove it.
   const doubtful = [...by.contradicted ?? [], ...by.open ?? []].filter((i) => i.amount > 0n);
-  const questions = doubtful.length + r.unexplained.length;
+  const idle = (by.contradicted?.length ?? 0) + (by.open?.length ?? 0) - doubtful.length;
+  const strangers = r.unexplained.length;
+  const questions = doubtful.length + strangers;
   const stake = sum(doubtful, (i) => i.amount) + sum(r.unexplained, (l) => l.amount);
   const agreed = by.agreed?.length ?? 0;
   const unproved = by.unproved?.length ?? 0;
 
-  // The first thing that is read has to be the right one, also when the files prove little.
+  // The first thing that is read has to be the right one, also when the files prove little. Its numbers add up to the payments of the month.
+  const inMonth = `ordered in ${MONTHS[start.getUTCMonth()]}`;
   const headline = [
     questions > 0 ? `<h1>${many(questions, 'payment')} ${questions === 1 ? 'needs' : 'need'} an answer</h1><p class="lead"><b>${cash(stake)}</b> is at stake.</p>`
       : agreed > 0 ? '<h1>Nothing contradicts your records</h1>' : '<h1>These files cannot prove what became of your payments</h1>',
-    agreed > 0 ? `<p>For ${count(agreed)} of the ${many(items.length, 'payment')} that were ordered in ${MONTHS[start.getUTCMonth()]}, your records and the account agree.</p>` : '',
+    strangers > 0 ? `<p>${doubtful.length > 0 ? `${count(doubtful.length)} of them ${doubtful.length === 1 ? 'was' : 'were'} ${inMonth}. ${strangers === 1 ? 'One more is' : `The other ${count(strangers)} are`}` : strangers === 1 ? 'It is' : 'They are'} on the account, and your file has no order for ${strangers === 1 ? 'it' : 'them'}.</p>` : '',
+    agreed > 0 ? `<p>For ${count(agreed)} of the ${many(items.length, 'payment')} that were ${inMonth}, your records and the account agree.</p>` : '',
     unproved > 0 ? `<p>For ${count(unproved)}, worth ${cash(amount(by.unproved!))}, these files cannot prove what became of ${unproved === 1 ? 'it' : 'them'}. We do not call ${unproved === 1 ? 'it' : 'them'} right or wrong.</p>` : '',
+    idle > 0 ? `<p>${many(idle, 'deposit')} ${idle === 1 ? 'has' : 'have'} no final answer, but no money is at stake.</p>` : '',
   ].join('');
 
   const kinds: [string, Item[]][] = [

@@ -94,9 +94,10 @@ function judge(order: Order, lines: StatementLine[], doubt: Doubt | undefined): 
   const net = total(went, (l) => l.amount) - total(back, (l) => l.amount);
   const shown: Shown = lines.length === 0 ? 'nothing' : net === 0n || went.length === 0 ? 'back' : net === order.amount ? 'once'
     : net > order.amount && net % order.amount === 0n && went.length > 1 ? 'more' : 'other';
-  const code = (order.kind === 'collection' ? IN : OUT)[order.said][shown];
+  // If more came back than went, no money of this payment left or arrived, whatever the merchant's system says of it.
+  const code = net < 0n && went.length > 0 ? 'OTHER_AMOUNT' : (order.kind === 'collection' ? IN : OUT)[order.said][shown];
   const amount = code === 'AGREED' || code === 'OPEN_NOTHING_CAME' ? 0n
-    : code === 'FAILED_BUT_LEFT' || code === 'OPEN_LEFT' || code === 'ARRIVED_UNNOTICED' ? net
+    : code === 'FAILED_BUT_LEFT' || code === 'OPEN_LEFT' || code === 'ARRIVED_UNNOTICED' ? net : order.said === 'failed' ? distance(net, 0n)
       : shown === 'more' || shown === 'other' ? distance(net, order.amount) : order.amount;
   return { code, doubt: doubt ?? (back.length > 0 && went.length === 0 ? 'half' : undefined), order, lines, net, amount, others: [] };
 }

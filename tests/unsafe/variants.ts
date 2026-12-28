@@ -812,6 +812,7 @@ const FOREIGN_FILES = { file: T.month, test: 'files that do not belong together 
 const READ_IN_TWO_WAYS = { file: T.month, test: 'an amount or a time that can be read in two ways is not read' };
 const AT_THE_BANK = { file: T.month, test: 'settlements are found at the bank by their reference or their sum' };
 const SAID_FIRST = { file: T.month, test: 'the page says first what is proved' };
+const TRUE_AND_ADDS_UP = { file: T.month, test: 'whatever went and came back, the finding is true of it' };
 const ONLY_TEXT = { file: T.month, test: 'nothing from a file can act in the page or in a spreadsheet' };
 const TIME_OF_THE_TEAM = { file: T.month, test: 'time counts as answered only where the statement had the answer' };
 const NEVER_COMMITTED = { file: T.month, test: 'a folder that git could commit is refused' };
@@ -11249,6 +11250,19 @@ const LISTED: UnsafeVariant[] = [
       replace: '  if (false) throw /* UNSAFE: the list is made by this program */',
     }],
     probes: [NOTES_STAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U825',
+    title: 'A payment that came back twice is called money that left',
+    property: 'A finding is true of what the account shows, and what is at stake is the difference between the two sides',
+    foundation: LABELLED,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: "net < 0n && went.length > 0 ? 'OTHER_AMOUNT' : (order.kind",
+      replace: '/* UNSAFE: nobody gives back more than they got */ (order.kind',
+    }],
+    probes: [TRUE_AND_ADDS_UP],
     expect: 'killed',
   },
 ];

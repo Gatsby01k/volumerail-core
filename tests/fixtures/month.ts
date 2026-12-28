@@ -247,7 +247,7 @@ export function inventMonth(seed: number, shape: Shape = {}): Month {
   const byTime = (a: string[], b: string[]): number => (a[4]! < b[4]! ? -1 : a[4]! > b[4]! ? 1 : 0);
   return {
     settings: {
-      merchant: 'Example Bet', provider: 'Example Processor', month: '2026-11', currency: 'GHS',
+      merchant: 'Example Bet (invented data)', provider: 'Example Processor', month: '2026-11', currency: 'GHS',
       orders: { file: 'orders.csv' },
       statement: { file: 'statement.csv', format: 'pawapay', to: '2026-12-02', opening: money(opening), closing: money(balance) },
       bank: { file: 'bank.csv', to: '2026-12-05' },

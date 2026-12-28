@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 773 killed, 51 held, 824 in total.**
+**Result: every variant behaved as expected — 774 killed, 51 held, 825 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -839,6 +839,7 @@ These variants show that these particular defects are detected. They do not show
 | U822 | The statement had the answer to every question of the team | Only time that the statement could have saved counts as such: not that for a payment without a final answer, or one that is not proved | KILLED | **KILLED** |
 | U823 | A merchant's files may lie in a git repository | A folder that git could commit is refused: the data of a merchant must never be published | KILLED | **KILLED** |
 | U824 | A new run writes a new list over the notes of the team | What the team has found out is never erased | KILLED | **KILLED** |
+| U825 | A payment that came back twice is called money that left | A finding is true of what the account shows, and what is at stake is the difference between the two sides | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -16475,7 +16476,7 @@ Edits:
 Probe `tests/unit/month-check.test.ts` › the page says first what is proved: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: the page does not say /31 payments need an answer GHS [\d,.]+ is at stake\. For \d+ of the 286 payments that were ordered in November, your records and the account agree/
+AssertionError [ERR_ASSERTION]: the page does not say /31 payments need an answer GHS [\d,.]+ is at stake\. .* For \d+ of the 286 payments that were ordered in November, your records and the account agree/
 ```
 
 ## U822 — The statement had the answer to every question of the team
@@ -16541,4 +16542,18 @@ Probe `tests/unit/month-check.test.ts` › a new run never erases what the team 
 
 ```text
 AssertionError [ERR_ASSERTION]: Missing expected exception.
+```
+
+## U825 — A payment that came back twice is called money that left
+
+Mirrors the foundation's control: Paid merchant experiment: "Independently label disagreements".
+
+Edits:
+
+- `modules/month-check/check.ts: /* UNSAFE: nobody gives back more than they got */ (order.kind`
+
+Probe `tests/unit/month-check.test.ts` › whatever went and came back, the finding is true of it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: out-failed-8 (10,-20): FAILED_BUT_LEFT -1000
 ```

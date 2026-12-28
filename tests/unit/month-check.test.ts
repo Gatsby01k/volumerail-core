@@ -176,6 +176,39 @@ describe('a month of payments: what the account shows', () => {
     ]);
   });
 
+  test('whatever went and came back, the finding is true of it, and what is at stake is the difference between the two sides', () => {
+    const ways: number[][] = [[]];
+    for (const way of ways) if (way.length < 3) ways.push(...[10, 20, -10, -20].map((m) => [...way, m]));
+    const orders: Parameters<typeof byHand>[0] = [], lines: Parameters<typeof byHand>[1] = [], moved = new Map<string, number[]>();
+    const pay = (id: string, said: string, way: number[]): void => {
+      for (const [side, kind, sign] of [['out', 'payout', -1], ['in', 'collection', 1]] as const) {
+        orders.push([`${side}-${id}`, `${side}-${id}`, kind, '20.00', '11-05 10:00:00', said]);
+        moved.set(`${side}-${id}`, way);
+        way.forEach((m, k) => lines.push([`11-05 1${k + 1}:00:00`, `${side}-${id}`, side === 'in' ? 'Deposit' : m > 0 ? 'Payout' : 'Failed payout refund', m * sign]));
+      }
+    };
+    ways.forEach((way, n) => ['paid', 'failed', 'open'].forEach((said) => pay(`${said}-${n}`, said, way)));
+    for (let n = 0; n < 20; n++) pay(`fine-${n}`, 'paid', [20]); // or the two files would seem not to belong together
+    const { items } = check(...byHand(orders, lines.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))));
+    assert.equal(items.length, 2 * (3 * 85 + 20));
+
+    const left = (net: number): boolean => net > 0, untouched = (_: number, way: number[]): boolean => way.length === 0, undone = (net: number, way: number[]): boolean => net === 0 && way.length > 0;
+    const TRUE: Partial<Record<Item['code'], (net: number, way: number[]) => boolean>> = {
+      AGREED: () => true, // by its sum below
+      PAID_TWICE: (net) => net >= 40, RECEIVED_TWICE: (net) => net >= 40, FAILED_BUT_LEFT: left, OPEN_LEFT: left, ARRIVED_UNNOTICED: left,
+      PAID_NOT_THERE: untouched, CREDITED_NO_MONEY: untouched, OPEN_NEVER_LEFT: untouched, PAID_CAME_BACK: undone, TAKEN_BACK: undone, OPEN_CAME_BACK: undone,
+      OPEN_NOTHING_CAME: (net) => net === 0, OTHER_AMOUNT: (net) => net !== 0 && net !== 20,
+    };
+    for (const i of items) {
+      const way = moved.get(i.order.transaction)!, net = way.reduce((sum, m) => sum + m, 0), what = `${i.order.transaction} (${way.join()}): ${i.code} ${i.amount}`;
+      if (i.doubt) assert.ok(way.length > 0 && way.every((m) => m < 0), what); // it came back, and nobody has seen it go
+      else {
+        assert.ok(TRUE[i.code]!(net, way), what);
+        if (i.order.said !== 'open') assert.equal(Number(i.amount), 100 * Math.abs(net - (i.order.said === 'paid' ? 20 : 0)), what);
+      }
+    }
+  });
+
   test('a correction by the provider that names a payment is a part of it, and a tax is not', () => {
     const orders = [['a', 'failed'], ['b', 'paid']].map(([id, said]): [string, string, string, string, string, string] => [`W-${id}`, id!, 'payout', '20.00', '11-05 10:00:00', said!]);
     const r = check(...byHand(orders, [['11-05 10:01:00', 'a', 'Payout', -20], ['11-07 10:00:00', 'A', 'Adjustment - Payouts debited in error', 20], ['11-08 10:00:00', 'b', 'Adjustment - Payouts not debited', -20],
@@ -348,7 +381,17 @@ describe('a month of payments: the report', () => {
     const says = (page: string, what: RegExp): void => assert.ok(what.test(page), `the page does not say ${what}`);
     const whole = check(m.settings, m.files);
     const asked = [...whole.items.filter((i) => !i.doubt && i.amount > 0n), ...whole.unexplained].length;
-    says(text(whole), new RegExp(`${asked} payments need an answer GHS [\\d,.]+ is at stake\\. For \\d+ of the ${whole.items.length} payments that were ordered in November, your records and the account agree`));
+    says(text(whole), new RegExp(`${asked} payments need an answer GHS [\\d,.]+ is at stake\\. .* For \\d+ of the ${whole.items.length} payments that were ordered in November, your records and the account agree`));
+    const box = [/^.*? (\d+) payments need an answer/, /(\d+) of them were ordered in November/, /The other (\d+) are on the account/, /of the (\d+) payments that were ordered/, /For (\d+) of the/, /For (\d+), worth/, /(\d+) deposits have no final answer, but no money/];
+    const boxes = [1, 2, 4, 9].map((seed) => {
+      const { settings, files } = inventMonth(seed);
+      const page = text(check(settings, files));
+      return box.map((what) => Number(what.exec(page)?.[1] ?? 0));
+    });
+    assert.deepEqual(boxes.at(-1)!.filter((n) => n === 0), [], 'a number is not in the first box');
+    for (const [asked, ordered, others, all, agreed, unproved, idle] of boxes as [number, number, number, number, number, number, number][]) {
+      assert.deepEqual([ordered + others, ordered + agreed + unproved + idle], [asked, all], 'the numbers of the first box do not add up');
+    }
     says(text(whole), /Is the statement complete\? Yes\./);
 
     const { format, opening, closing, ...plain } = m.settings.statement;

@@ -2,17 +2,18 @@
 // reserve, cancel, dispatch, execute, no-execution, fee, settle, discharge, freeze, replays) run
 // against a real book; after every step the database balances must equal the model's, every
 // refused command must be refused for the model's reason, and the ledger must stay consistent. A second set of
-// sequences also pays payments again and hears of debits after the proof (0047).
+// sequences also pays payments again and hears of debits after the proof (0047). In a third one players pay: their payments are
+// charged, released and refunded beside the payouts, everybody draws on the same money, and what was recorded wrongly is corrected.
 //
 //   VR_MODEL_SEED=<n>  reproduce a run      VR_MODEL_RUNS=<n> / VR_MODEL_STEPS=<n>  scale it
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { Kernel } from '../../modules/finance/kernel.ts';
+import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import {
-  assertBookIntegrity, beneficiary, bound, commitSettlement, executed, fee, merchantWorld, nonZero, notExecuted, observe, person,
-  prefund, reviewOf, scalar, uid,
-  type Accepted, type MerchantWorld,
+  assertBookIntegrity, beneficiary, bound, collect, collectionFee, collectionStatement, commitSettlement, executed, feeStatement,
+  financeFor, merchantWorld, nonZero, notExecuted, observe, person, releaseEvidence, reviewOf, row, scalar, uid,
+  type Accepted, type Collected, type Corrected, type FinancePair, type MerchantWorld, type Proposed, type RecordedFee,
 } from './harness.ts';
 
 const BASE_SEED = Number(process.env.VR_MODEL_SEED ?? 20261203);
@@ -50,6 +51,38 @@ interface Order {
   review?: 'WAITS' | 'APPROVED';
   /** A debit was reported after the payment had ended without one. */
   doubted?: boolean;
+  /** What a refund gives back. */
+  of?: Incoming;
+  /** The debit that the processor took for it, if any. */
+  fee?: { movementRef: string; amount: bigint };
+}
+
+/** Money that the merchant put into the account. */
+interface Deposit {
+  movementRef: string;
+  /** The journal in force. */
+  journal: string;
+  amount: bigint;
+}
+
+/** What the processor took for a payment of a player. */
+interface Charge {
+  recorded: RecordedFee;
+  amount: bigint;
+  /** It was taken from the money of that very payment, which is still pending. */
+  pending: boolean;
+}
+
+/** A payment of a player. */
+interface Incoming {
+  paid: Collected;
+  amount: bigint;
+  /** An amount that was recorded first, and corrected. */
+  wrong?: bigint;
+  released: boolean;
+  charges: Charge[];
+  /** What refunds have taken from it, unless they were cancelled or came to nothing. */
+  refunded: bigint;
 }
 
 /** What payment_status says follows, by the model's state. */
@@ -60,6 +93,8 @@ const NEXT: Record<Order['state'], string> = {
 class Model {
   readonly b = new Map<string, bigint>();
   readonly orders: Order[] = [];
+  readonly incoming: Incoming[] = [];
+  readonly deposits: Deposit[] = [];
   readonly obligations: { id: string; remaining: bigint }[] = [];
 
   post(lines: ModelLine[]): void {
@@ -92,9 +127,44 @@ class Model {
     return this.attempts(o).some((x) => x !== o && !Model.permits(x));
   }
 
-  /** An equal payout may have been paid already. */
+  /** An equal payout may have been paid already, or an equal refund has no result. */
   alike(amount: bigint): boolean {
-    return this.orders.some((x) => x.amount === amount && x.state !== 'PREPARED' && x.state !== 'EXECUTED' && !Model.permits(x));
+    return this.orders.some((x) => x.amount === amount && (x.of ? x.state === 'COMMITTED'
+      : x.state !== 'PREPARED' && x.state !== 'EXECUTED' && !Model.permits(x)));
+  }
+
+  /** What a merchant can pay a fee with. */
+  available(): bigint {
+    return this.get('P100') < this.get('M200') ? this.get('P100') : this.get('M200');
+  }
+
+  /** What the fees of a payment have taken from it while it is pending. */
+  static charged(c: Incoming): bigint {
+    return c.charges.reduce((n, f) => (f.pending ? n + f.amount : n), 0n);
+  }
+
+  static left(c: Incoming): bigint {
+    return c.released ? 0n : c.amount - Model.charged(c);
+  }
+
+  /** The most that a fee of this payment can be without stopping the book. */
+  most(c: Incoming): bigint {
+    return this.available() > Model.left(c) ? this.available() : Model.left(c);
+  }
+
+  /** Takes a fee, or with a negative sign gives it back. */
+  charge(f: Pick<Charge, 'amount' | 'pending'>, sign = 1n): void {
+    const x = sign * f.amount;
+    this.post(f.pending ? [['D', 'M210', x], ['C', 'P110', x]] : [['D', 'M200', x], ['C', 'P100', x]]);
+  }
+
+  /** What stands against a refund: any of these. */
+  refusals(c: Incoming, amount: bigint, cap: bigint): Set<string> {
+    const why = new Set<string>();
+    if (!c.released) why.add('VR412');
+    if (this.orders.some((x) => x.of === c && x.amount === amount && x.state === 'COMMITTED')) why.add('VR412'); // may have been paid
+    if (amount > c.amount - c.refunded || this.get('P100') < amount + cap) why.add('VR402');
+    return why;
   }
 
   next(o: Order): string {
@@ -107,7 +177,13 @@ class Model {
 
 const sorted = (o: Record<string, bigint>) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
 
-async function run(seed: number, reissues = false): Promise<{ steps: string[]; seen: string[] }> {
+type Kind = 'payouts' | 'reissues' | 'players';
+
+async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: string[]; seen: string[] }> {
+  const reissues = kind === 'reissues';
+  // Where players pay, the merchant puts little in and often takes out all that there is, so that fees, refunds and corrections
+  // find too little.
+  const most = kind === 'players' ? { deposit: 500, payout: 400 } : { deposit: 3000, payout: 1500 };
   const rnd = mulberry32(seed);
   const int = (lo: number, hi: number) => lo + Math.floor(rnd() * (hi - lo + 1));
   const pick = <T>(xs: T[]): T => xs[Math.floor(rnd() * xs.length)]!;
@@ -117,6 +193,13 @@ async function run(seed: number, reissues = false): Promise<{ steps: string[]; s
   const steps: string[] = [];
   const seen: string[] = [];
   let checker: Kernel | undefined;
+  let finance: FinancePair | undefined;
+  /** Two people correct what was recorded wrongly. */
+  const correct = async <T>(propose: Command, args: unknown[], approve: Command): Promise<T> => {
+    finance ??= await financeFor(w.tenant);
+    const p = await finance.makerA.call<Proposed>(propose, args);
+    return finance.checkerB.call<T>(approve, [p.proposal_id, p.payload_digest]);
+  };
   const accept = async (amount: bigint, cap: bigint, again?: Order): Promise<void> => {
     const total = amount + cap;
     const request = [`idem-${uid()}`, `ref-${uid()}`, w.book, amount.toString(), cap.toString(), ben, 900,
@@ -143,15 +226,18 @@ async function run(seed: number, reissues = false): Promise<{ steps: string[]; s
     {
       name: 'prefund', weight: 2, ready: () => true,
       run: async () => {
-        const x = BigInt(int(1, 3000));
-        await prefund(w, x.toString());
+        const x = BigInt(int(1, most.deposit));
+        const movementRef = `prefund-${uid()}`;
+        const r = await w.recon.call<{ journal_id: string }>('recognize_prefund',
+          [await observe(w, { assertion: 'PREFUND_RECEIPT', amount: x.toString(), movementRef })]);
+        m.deposits.push({ movementRef, journal: r.journal_id, amount: x });
         m.post([['D', 'P100', x], ['C', 'M200', x]]);
       },
     },
     {
       name: 'accept', weight: 5, ready: () => true,
       run: async () => {
-        const amount = reissues && m.orders.length > 0 && rnd() < 0.4 ? pick(m.orders).amount : BigInt(int(1, 1500));
+        const amount = reissues && m.orders.length > 0 && rnd() < 0.4 ? pick(m.orders).amount : BigInt(int(1, most.payout));
         await accept(amount, BigInt(int(0, 30)));
       },
     },
@@ -159,7 +245,7 @@ async function run(seed: number, reissues = false): Promise<{ steps: string[]; s
       name: 'replay-accept', weight: 1, ready: () => m.orders.length > 0,
       run: async () => {
         const o = pick(m.orders);
-        const r = await w.api.call<{ order_id: string; replayed: boolean }>('accept_payout', o.request);
+        const r = await w.api.call<{ order_id: string; replayed: boolean }>(o.of ? 'accept_refund' : 'accept_payout', o.request);
         assert.deepEqual([r.order_id, r.replayed], [o.id, true]);
       },
     },
@@ -175,6 +261,7 @@ async function run(seed: number, reissues = false): Promise<{ steps: string[]; s
         if (o.state === 'PREPARED') {
           const total = o.amount + o.cap;
           m.post([['D', 'P100', total], ['D', 'M220', total], ['C', 'P120', total], ['C', 'M200', total]]);
+          if (o.of) o.of.refunded -= o.amount;
           o.state = 'CANCELLED';
           o.feeResolved = true;
         }
@@ -236,6 +323,7 @@ async function run(seed: number, reissues = false): Promise<{ steps: string[]; s
         const r = await notExecuted(w, o.provider);
         assert.equal(r.outcome, 'NOT_EXECUTED');
         m.post([['D', 'P100', o.amount], ['D', 'M230', o.amount], ['C', 'P130', o.amount], ['C', 'M200', o.amount]]);
+        if (o.of) o.of.refunded -= o.amount;
         o.state = 'NOEXEC';
       },
     },
@@ -244,7 +332,9 @@ async function run(seed: number, reissues = false): Promise<{ steps: string[]; s
       run: async () => {
         const o = pick(m.orders.filter((x) => (x.state === 'EXECUTED' || x.state === 'NOEXEC') && !x.feeResolved));
         const actual = BigInt(int(0, Number(o.cap)));
-        const r = await fee(w, o.provider, actual.toString());
+        if (actual > 0n) o.fee = { movementRef: `fee-${uid()}`, amount: actual };
+        const r = await w.recon.call<{ outcome: string }>('recognize_fee', [await observe(w, {
+          assertion: 'FEE', amount: actual.toString(), providerExecutionId: o.provider, movementRef: o.fee?.movementRef })]);
         assert.equal(r.outcome, 'FEE_RESOLVED');
         const released = o.cap - actual;
         m.post([['D', 'M220', actual], ['C', 'P120', actual]]);
@@ -253,9 +343,9 @@ async function run(seed: number, reissues = false): Promise<{ steps: string[]; s
       },
     },
     {
-      name: 'settle', weight: 1, ready: () => m.get('P100') > 0n,
+      name: 'settle', weight: kind === 'players' ? 4 : 1, ready: () => m.get('P100') > 0n,
       run: async () => {
-        const x = BigInt(int(1, Math.min(2000, Number(m.get('P100')))));
+        const x = kind === 'players' && rnd() < 0.7 ? m.available() : BigInt(int(1, Math.min(2000, Number(m.get('P100')))));
         const r = await commitSettlement(w, x.toString());
         m.obligations.push({ id: r.obligation_id, remaining: x });
         m.post([['D', 'P140', x], ['D', 'M200', x], ['C', 'P100', x], ['C', 'M240', x]]);
@@ -304,6 +394,173 @@ async function run(seed: number, reissues = false): Promise<{ steps: string[]; s
     });
   }
 
+  if (kind === 'players') {
+    // Rather one that is still pending: that is where a fee can be taken from either money.
+    const one = (from: Incoming[]): Incoming => {
+      const pending = from.filter((c) => !c.released);
+      return pick(pending.length > 0 && rnd() < 0.8 ? pending : from);
+    };
+    ops.push({
+      name: 'collect', weight: 4, ready: () => true,
+      run: async () => {
+        const x = BigInt(int(1, 2000));
+        m.incoming.push({ paid: await collect(w, x.toString(), false), amount: x, released: false, charges: [], refunded: 0n });
+        m.post([['D', 'P110', x], ['C', 'M210', x]]);
+      },
+    }, {
+      name: 'release', weight: 2, ready: () => m.incoming.length > 0,
+      run: async () => {
+        const c = one(m.incoming);
+        const r = await w.recon.call<{ replayed: boolean }>('release_collection',
+          [await releaseEvidence(w, c.paid.movementRef, c.amount.toString())]);
+        assert.equal(r.replayed, c.released);
+        if (c.released) return;
+        // It is released whole, and then pays the fees that were taken while it was pending.
+        const early = c.charges.filter((f) => f.pending);
+        for (const f of early) m.charge(f, -1n);
+        m.post([['D', 'P100', c.amount], ['D', 'M210', c.amount], ['C', 'P110', c.amount], ['C', 'M200', c.amount]]);
+        for (const f of early) {
+          f.pending = false;
+          m.charge(f);
+        }
+        c.released = true;
+      },
+    }, {
+      name: 'say-again', weight: 2, ready: () => m.incoming.length > 0,
+      run: async () => {
+        // The processor's statement shows the payment again. What was corrected is not what the books hold any more.
+        const c = pick(m.incoming);
+        const x = c.wrong !== undefined && rnd() < 0.5 ? c.wrong : c.amount;
+        const again = w.recon.call<{ collection_id: string; replayed: boolean }>('recognize_collection',
+          [await collectionStatement(w, c.paid, x.toString())]);
+        if (x !== c.amount) {
+          await assert.rejects(again, (e: { code?: string }) => e.code === 'VR409');
+          seen.push('superseded');
+          return;
+        }
+        const r = await again;
+        assert.deepEqual([r.collection_id, r.replayed], [c.paid.collectionId, true]);
+      },
+    }, {
+      name: 'charge', weight: 3, ready: () => m.incoming.some((c) => m.most(c) > 0n),
+      run: async () => {
+        const c = one(m.incoming.filter((x) => m.most(x) > 0n));
+        const amount = BigInt(int(1, Math.min(60, Number(m.most(c)))));
+        const recorded = await collectionFee(w, c.paid, amount.toString());
+        assert.equal(recorded.result.outcome, 'FEE_RECORDED');
+        // From the available money if that covers it, and otherwise from the pending money of its own payment.
+        const f = { recorded, amount, pending: m.available() < amount };
+        m.charge(f);
+        c.charges.push(f);
+        if (f.pending) seen.push('charged while pending');
+      },
+    }, {
+      name: 'correct-fee', weight: 5, ready: () => m.incoming.some((c) => c.charges.length > 0),
+      run: async () => {
+        // The statement shows another fee, and two people correct it: it is taken back, and the right one is taken as if it came now.
+        const c = one(m.incoming.filter((x) => x.charges.length > 0));
+        const f = pick(c.charges);
+        m.charge(f, -1n);
+        const others = c.charges.filter((x) => x !== f);
+        const amount = BigInt(int(1, Math.min(90, Number(m.most({ ...c, charges: others })))));
+        if (amount !== f.amount) {
+          await correct('propose_fee_correction',
+            [await feeStatement(w, f.recorded, amount.toString()), 'the statement shows another fee', 600], 'approve_fee_correction');
+          const pending = m.available() < amount;
+          seen.push(pending === f.pending ? 'fee corrected'
+            : pending ? 'fee moved to the pending money' : 'fee moved to the available money');
+          Object.assign(f, { amount, pending });
+        }
+        m.charge(f);
+      },
+    }, {
+      name: 'refund', weight: 5, ready: () => m.incoming.length > 0,
+      run: async () => {
+        const c = pick(m.incoming);
+        const before = m.orders.filter((x) => x.of === c);
+        const left = Number(c.amount - c.refunded);
+        const amount = before.length > 0 && rnd() < 0.3 ? pick(before).amount : BigInt(int(1, rnd() < 0.2 ? left + 50 : Math.max(left, 1)));
+        const cap = BigInt(int(0, 20));
+        const request = [`idem-${uid()}`, `refund-${uid()}`, c.paid.collectionId, amount.toString(), cap.toString()];
+        const why = m.refusals(c, amount, cap);
+        if (why.size > 0) {
+          await assert.rejects(w.api.call('accept_refund', request), (e: { code?: string }) => why.has(e.code ?? ''));
+          seen.push('refund refused');
+          return;
+        }
+        const r = await w.api.call<Accepted>('accept_refund', request);
+        m.orders.push({ id: r.order_id, instruction: r.instruction_id, provider: r.provider_execution_id, amount, cap, request,
+                        state: 'PREPARED', feeResolved: false, of: c });
+        c.refunded += amount;
+        const total = amount + cap;
+        m.post([['D', 'P120', total], ['D', 'M200', total], ['C', 'P100', total], ['C', 'M220', total]]);
+      },
+    }, {
+      name: 'correct-deposit', weight: 2, ready: () => m.deposits.length > 0,
+      run: async () => {
+        const d = pick(m.deposits);
+        const x = BigInt(int(1, rnd() < 0.5 ? 60 : 700));
+        if (x === d.amount) return;
+        const corrected = correct<Corrected>('propose_prefund_correction', [d.journal,
+          await observe(w, { source: 'STATEMENT', assertion: 'PREFUND_RECEIPT', amount: x.toString(), movementRef: d.movementRef }),
+          'the statement shows another amount', 600], 'approve_prefund_correction');
+        const less = d.amount - x;
+        if (less > m.available()) {
+          await assert.rejects(corrected, (e: { code?: string }) => e.code === 'VR402');
+          seen.push('deposit spent');
+          return;
+        }
+        d.journal = (await corrected).corrected_journal_id;
+        d.amount = x;
+        m.post([['C', 'P100', less], ['D', 'M200', less]]);
+        seen.push('deposit corrected');
+      },
+    }, {
+      name: 'correct-payout-fee', weight: 3, ready: () => m.orders.some((o) => o.fee),
+      run: async () => {
+        // It takes at most what was reserved for it and what the merchant has. More would stop the book.
+        const o = pick(m.orders.filter((x) => x.fee));
+        const f = o.fee!;
+        const covered = f.amount + m.available();
+        const amount = BigInt(int(1, Number(o.cap < covered ? o.cap : covered)));
+        if (amount === f.amount) return;
+        await correct('propose_fee_correction', [
+          await observe(w, { source: 'STATEMENT', assertion: 'FEE', amount: amount.toString(), providerExecutionId: o.provider,
+                             movementRef: f.movementRef }),
+          'the statement shows another fee', 600], 'approve_fee_correction');
+        const more = amount - f.amount;
+        m.post([['D', 'M200', more], ['C', 'P100', more]]);
+        f.amount = amount;
+        seen.push('payout fee corrected');
+      },
+    }, {
+      name: 'correct-payment', weight: 3, ready: () => m.incoming.length > 0,
+      run: async () => {
+        // The processor's statement shows that the player paid another amount, and two people correct it.
+        const c = pick(m.incoming);
+        const x = BigInt(int(1, rnd() < 0.5 ? 60 : 2500));
+        if (x === c.amount) return;
+        const corrected = correct('propose_collection_correction', [c.paid.collectionId,
+          await collectionStatement(w, c.paid, x.toString()),
+          c.released && x > c.amount ? await releaseEvidence(w, c.paid.movementRef, x.toString()) : null,
+          'the statement shows another amount', 600], 'approve_collection_correction');
+        // Not below what was given back of it or taken from it, and not by more than the merchant still has.
+        const less = c.amount - x;
+        if (x < c.refunded || (c.released ? less > m.available() : x < Model.charged(c))) {
+          await assert.rejects(corrected, (e: { code?: string }) => e.code === 'VR402');
+          seen.push('payment spent');
+          return;
+        }
+        await corrected;
+        const chart = c.released ? ['P100', 'M200'] as const : ['P110', 'M210'] as const;
+        m.post([['C', chart[0], less], ['D', chart[1], less]]);
+        c.wrong = c.amount;
+        c.amount = x;
+        seen.push('payment corrected');
+      },
+    });
+  }
+
   for (let i = 0; i < STEPS; i++) {
     const ready = ops.filter((o) => o.ready());
     const total = ready.reduce((s, o) => s + o.weight, 0);
@@ -320,6 +577,12 @@ async function run(seed: number, reissues = false): Promise<{ steps: string[]; s
     }
   }
   await assertBookIntegrity(w.book);
+  for (const c of m.incoming) {
+    const { amount, refunded, state } = await row(
+      'SELECT amount::text, refund_allocated::text AS refunded, state FROM vr.collection WHERE collection_id = $1', [c.paid.collectionId]);
+    assert.deepEqual([amount, refunded, state],
+      [c.amount.toString(), c.refunded.toString(), c.released ? 'AVAILABLE' : 'PROVISIONAL']);
+  }
   // What the merchant may know about each payment follows from the same history (0046, 0047), the permission to pay again too.
   for (const o of m.orders) {
     const s = await w.api.call<{ observed: { debited: string }; fee: { charged: string | null }; next_action: string;
@@ -348,8 +611,19 @@ describe('model', () => {
   test(`${RUNS} seeded sequences of ${STEPS} commands that also pay again: the kernel permits another attempt at a debt exactly `
      + 'when the model does, stops one that was overtaken by a debit, and has a person look at an equal payment', async () => {
     const seen = new Set<string>();
-    for (let i = 0; i < RUNS; i++) for (const s of (await run(BASE_SEED + i, true)).seen) seen.add(s);
+    for (let i = 0; i < RUNS; i++) for (const s of (await run(BASE_SEED + i, 'reissues')).seen) seen.add(s);
     // The sequences of the default seed reach every case; those of another one may miss some.
     if (process.env.VR_MODEL_SEED === undefined) assert.deepEqual([...seen].sort(), ['alike', 'paid again', 'refused', 'stopped']);
+  });
+
+  test(`${RUNS} seeded sequences of ${STEPS} commands in which players pay: their payments are charged, released, corrected and refunded `
+     + 'beside the payouts, and every balance is the one of the model', async () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < RUNS; i++) for (const s of (await run(BASE_SEED + i, 'players')).seen) seen.add(s);
+    if (process.env.VR_MODEL_SEED === undefined) {
+      assert.deepEqual([...seen].sort(), ['charged while pending', 'deposit corrected', 'deposit spent', 'fee corrected',
+        'fee moved to the available money', 'fee moved to the pending money', 'payment corrected', 'payment spent',
+        'payout fee corrected', 'refund refused', 'superseded']);
+    }
   });
 });

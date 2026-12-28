@@ -12,7 +12,7 @@
 // group back SELECT on a whole table, as a careless later grant would. An index edit drops an index, or puts
 // another one in its place, and a statistics edit lets plans expect a merchant, or an account, of average size in a table again:
 // nothing becomes wrong, only slower with every day of work. A source edit changes a file of the sender, the
-// evidence worker or the adapter in a copy of the sources.
+// evidence worker or the adapter in a copy of the sources, or a migration, for a probe that makes a new database from them.
 
 export interface FunctionEdit {
   kind: 'function';
@@ -56,7 +56,8 @@ export interface StatisticsEdit {
 
 export interface SourceEdit {
   kind: 'source';
-  /** a file of the runtime, from the root of the repository, e.g. modules/execution/sender.ts */
+  /** a file of the runtime, from the root of the repository, e.g. modules/execution/sender.ts; or a migration, for a probe that
+   *  makes a new database of its own */
   file: string;
   find: string;
   replace: string;
@@ -141,7 +142,8 @@ const T = {
   heldBooks: 'tests/postgres/held-books.test.ts',
 } as const;
 
-const MODEL: Probe = { file: T.model, test: 'seeded sequences of' };
+const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
+const MODEL_OF_PLAYERS: Probe = { file: T.model, test: 'in which players pay' };
 const RESTORE: Probe = { file: T.recovery, test: 'receipts rebuild surviving orders under their original identities' };
 const RECONSTRUCT = 'vr_api.reconstruct_dispatch(text,uuid,uuid,uuid,uuid,text,text,bigint,text)';
 // Since 0035 the dispatch that a receipt shows is recorded by one function, for a surviving order and a reconstructed one.
@@ -511,6 +513,10 @@ const LOOKS_ALIKE = { file: T.reissues, test: 'an equal payout to the same desti
 const LATE_WORD = { file: T.reissues, test: 'a debit that is heard after the proof counts like a payment on its way' };
 const NOT_HIDDEN = { file: T.reissues, test: 'a payment that names an old failed one does not hide' };
 const UNKNOWN_REFUND = { file: T.reissues, test: 'an unknown refund is not sent again' };
+const REFUNDS_COUNTED = 'Proof of refunds: "The original payment aggregate counts every active refund allocation, including unknown and '
+  + 'executed refunds"';
+const REFUND_GIVEN_BACK = 'Proof of refunds: "It releases an allocation once after pre-dispatch cancellation or verified no-future-execution '
+  + 'closure"';
 const LOST_REISSUE = { file: T.reissues, test: 'a lost reissue comes back only with the first attempt' };
 const FIRST_LOST = { file: T.reissues, test: 'a first attempt that was never sent stays lost' };
 
@@ -677,8 +683,12 @@ const LONGEST_DUE = { file: T.notifications, test: 'a claim takes what has been 
 const NOT_IN_TIME = 'Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; '
                   + 'evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load"';
 const EXPECTED: Probe = { file: T.boundedReads, test: 'is planned as if the merchant alone excluded nothing' };
+const ONE_PLAN_FOR_EVERYBODY = 'db/migrations/0054_one_plan_for_everybody.sql';
 const BOUNDED: Probe = { file: T.boundedReads, test: 'does not grow with what the merchant has done before', large: true };
 const ONE_PERIOD: Probe = { file: T.boundedReads, test: 'a comparison reads its own period, and a payment the statements around it', large: true };
+const ONE_PLAN: Probe = { file: T.boundedReads, test: 'has one plan for all values' };
+const QUIET_MOMENT: Probe = { file: T.boundedReads, test: 'an acceptance reads no payment of others' };
+const NEW_DATABASE: Probe = { file: T.boundedReads, test: 'nor in a new database', large: true };
 const SAME_NAMES: Probe = { file: T.boundedReads, test: 'a line is looked up among those of its merchant', large: true };
 const DB_SEQUENCE = 'Data model: "Auditable time includes `occurred_at`, `observed_at`, `recorded_at`, DB sequence and source '
                   + 'watermark; client wall clocks never order financial truth"';
@@ -9197,7 +9207,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NOT_IN_TIME,
     edits: [{ kind: 'statistics', table: 'vr.journal' }],
     probes: [BOUNDED],
-    expect: 'killed',
+    expect: 'held',
+    heldBy: 'a plan does not count on the book in the journal either (0054, U721); without both, one expects few rows again (U727)',
   },
   {
     id: 'U676',
@@ -9720,15 +9731,15 @@ const LISTED: UnsafeVariant[] = [
   },
   {
     id: 'U716',
-    title: 'The check of a statement for holes and overlaps keeps one plan for all of them',
+    title: 'The check of a statement for holes and overlaps is planned for its days, which many merchants share',
     property: 'What a command reads does not grow with what the merchant has done before',
     foundation: NOT_IN_TIME,
     edits: [{
       kind: 'function', fn: STATEMENT_GAPS_FN,
-      find: " SET plan_cache_mode TO 'force_custom_plan'\n",
-      replace: ' -- UNSAFE: only the time that it takes\n',
+      find: " SET search_path TO 'pg_catalog', 'pg_temp'\n",
+      replace: " SET search_path TO 'pg_catalog', 'pg_temp'\n SET plan_cache_mode TO 'force_custom_plan' -- UNSAFE: as before 0054\n",
     }],
-    probes: [ONE_PERIOD],
+    probes: [ONE_PLAN],
     expect: 'killed',
   },
   {
@@ -9738,6 +9749,169 @@ const LISTED: UnsafeVariant[] = [
     foundation: NOT_IN_TIME,
     edits: [{ kind: 'statistics', table: 'vr.statement', column: 'perimeter_id' }],
     probes: [EXPECTED],
+    expect: 'killed',
+  },
+
+  // What refunds take from the payment that they give back (0003), judged by the model that knows the payments of players.
+  {
+    id: 'U718',
+    title: 'Nobody counts what was given back of a payment',
+    property: 'The refunds of a payment are together at most that payment',
+    foundation: REFUNDS_COUNTED,
+    edits: [{
+      kind: 'function', fn: ACCEPT_REFUND,
+      find: '  UPDATE vr.collection SET refund_allocated = refund_allocated + v_amount, updated_at = now()',
+      replace: '  UPDATE vr.collection SET updated_at = now() -- UNSAFE: nobody counts what was given back',
+    }],
+    probes: [MODEL_OF_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U719',
+    title: 'A cancelled refund keeps what it had taken from its payment',
+    property: 'What a refund did not give back can still be given back',
+    foundation: REFUND_GIVEN_BACK,
+    edits: [{
+      kind: 'function', fn: 'vr.release_precommit(uuid,uuid,uuid,text)',
+      find: "  IF v_order.direction = 'REFUND' THEN",
+      replace: '  IF false THEN -- UNSAFE: what it had taken stays taken',
+    }],
+    probes: [MODEL_OF_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U720',
+    title: 'A refund that came to nothing keeps what it had taken from its payment',
+    property: 'What a refund did not give back can still be given back',
+    foundation: REFUND_GIVEN_BACK,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_NO_EXECUTION,
+      find: "  IF v_order.direction = 'REFUND' THEN",
+      replace: '  IF false THEN -- UNSAFE: what it had taken stays taken',
+    }],
+    probes: [MODEL_OF_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U721',
+    title: 'A plan expects a book of average size in the journal',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'statistics', table: 'vr.journal', column: 'book_id' }],
+    probes: [EXPECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U722',
+    title: 'A comparison is planned for the days of its statement, which many merchants share',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: " SET plan_cache_mode TO 'force_generic_plan'\n",
+      replace: ' -- UNSAFE: PostgreSQL knows best\n',
+    }],
+    probes: [ONE_PLAN],
+    expect: 'killed',
+  },
+  {
+    id: 'U723',
+    title: 'What is checked at COMMIT may put the index of a whole book beside that of the payment',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: COLLECTION_JOURNALS,
+      find: " SET enable_bitmapscan TO 'off'\n",
+      replace: ' -- UNSAFE: the command itself was careful\n',
+    }],
+    probes: [ONE_PLAN],
+    expect: 'killed',
+  },
+  {
+    id: 'U724',
+    title: 'Whether the statements are guaranteed to be complete is asked for each of them',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: STATEMENT_CHAIN,
+      find: 'AS known OFFSET 0) n',
+      replace: 'AS known) n -- UNSAFE: it is the same query',
+    }],
+    probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U725',
+    title: 'The window of the payouts is planned without its beginning',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: VELOCITY_USED,
+      find: " SET plan_cache_mode TO 'force_custom_plan'\n",
+      replace: ' -- UNSAFE: the plan of its caller\n',
+    }],
+    probes: [ONE_PLAN],
+    expect: 'killed',
+  },
+  {
+    id: 'U726',
+    title: 'The index of the open payments also serves those who name no book',
+    property: 'What a command reads does not grow with what others have open',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'index', index: 'vr.payment_order_open',
+      instead: 'CREATE INDEX payment_order_open ON vr.payment_order (book_id) '
+             + "WHERE state IN ('RESERVED', 'DISPATCH_COMMITTED', 'PROCESSING', 'UNKNOWN')",
+    }],
+    probes: [QUIET_MOMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U727',
+    title: 'A plan expects a merchant and a book of average size in the journal',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'statistics', table: 'vr.journal' }, { kind: 'statistics', table: 'vr.journal', column: 'book_id' }],
+    probes: [BOUNDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U728',
+    title: 'A plan of a new database expects its tables to stay empty',
+    property: 'What a command reads does not grow in a new database either, before PostgreSQL has looked at it',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'source', file: ONE_PLAN_FOR_EVERYBODY,
+      find: "    PERFORM pg_clear_relation_stats('vr', x.name);\n",
+      replace: '    -- UNSAFE: what the ANALYZE of an empty table has said stays\n',
+    }],
+    probes: [NEW_DATABASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U729',
+    title: 'A plan of a new database expects a merchant to have one row in two hundred',
+    property: 'What a command reads does not grow in a new database either, before PostgreSQL has looked at it',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'source', file: ONE_PLAN_FOR_EVERYBODY,
+      find: 'FROM unnest(x.columns, x.expected) AS y (name, expected);',
+      replace: 'FROM unnest(x.columns, x.expected) AS y (name, expected) WHERE false; -- UNSAFE',
+    }],
+    probes: [NEW_DATABASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U730',
+    title: 'A plan of a new database knows of the merchants and of nothing else',
+    property: 'What a command reads does not grow in a new database either, before PostgreSQL has looked at it',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'source', file: ONE_PLAN_FOR_EVERYBODY,
+      find: "AND (a.attoptions::text[] @> ARRAY['n_distinct=1'] OR k.name IS NOT NULL)",
+      replace: "AND a.attoptions::text[] @> ARRAY['n_distinct=1'] -- UNSAFE: only the merchant",
+    }],
+    probes: [NEW_DATABASE],
     expect: 'killed',
   },
 ];

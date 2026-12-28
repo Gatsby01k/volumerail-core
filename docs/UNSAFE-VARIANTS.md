@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 915 killed, 57 held, 972 in total.**
+**Result: every variant behaved as expected — 943 killed, 58 held, 1001 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -987,6 +987,35 @@ These variants show that these particular defects are detected. They do not show
 | U970 | The executions of before do not say until when the statements have to reach | A day before the upgrade is compared as any other | KILLED | **KILLED** |
 | U971 | Only the first execution of a day says how far the statements have to reach | A day is compared once the statements reach its last execution | KILLED | **KILLED** |
 | U972 | What the statements contradict is found by reading every comparison of the account | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
+| U973 | What has a deadline is told once the deadline is over | Whoever has to approve, to send or to commit hears of it while it can still be done | KILLED | **KILLED** |
+| U974 | What may wait for a week is told after half a week, whatever the review time | Nothing waits in silence for longer than whoever watches allows | KILLED | **KILLED** |
+| U975 | Payments that nobody sent, and fees that nobody named, wait in silence | Whatever the queue shows as late is told | KILLED | **KILLED** |
+| U976 | Money of players that nobody released, and returns that nobody decided, wait in silence | Whatever the queue shows as late is told | KILLED | **KILLED** |
+| U977 | Evidence that nobody asked the kernel about waits in silence | Whatever the queue shows as late is told | KILLED | **KILLED** |
+| U978 | Stops, contradictions and proposals wait in silence | Whatever the queue shows as late is told | KILLED | **KILLED** |
+| U979 | What waits beside the accounts waits in silence | Whatever the queue shows as late is told | KILLED | **KILLED** |
+| U980 | A missing result and a settlement past its due time are told by two checks | Each item that is late is told by one check | KILLED | **KILLED** |
+| U981 | A processor that contradicts itself about a payment is taken for one that is silent | A contradiction is told of, whether or not the result was late before | KILLED | **KILLED** |
+| U982 | Every check tells of everything that is late | Each step is told once | KILLED | **KILLED** |
+| U983 | An item is told once, and never again when somebody else has to act | Whoever has to act next hears of it | KILLED | **KILLED** |
+| U984 | What is to be done next is not told if the same one has to do it | Whoever has to act next hears of what is to be done | KILLED | **KILLED** |
+| U985 | A short check tells of the newest first | What has waited longest is told first | KILLED | **KILLED** |
+| U986 | All queues share one limit, so many late items of one kind keep back those of another | No kind of work waits for another one to be told | KILLED | **KILLED** |
+| U987 | The limit of a check is ignored | One check writes no more than it was asked to | KILLED | **KILLED** |
+| U988 | Every late item sends an event of its own | A processor that stands still does not send an event for each of its payments | KILLED | **KILLED** |
+| U989 | The event of a short check says that nothing else is late | An event tells how much is late in all | KILLED | **KILLED** |
+| U990 | A short check does not say what it leaves to the next | Whoever runs the check knows that there is more to tell | KILLED | **KILLED** |
+| U991 | The event says that work waits since the last item came | An event tells since when the oldest waits | KILLED | **KILLED** |
+| U992 | A queue that is late sends an event with every check, whether or not something is new | Each step is told once | KILLED | **KILLED** |
+| U993 | The stop of the merchant and the one of its account count the same money twice | What an event says is late is money that stands in the books | KILLED | **KILLED** |
+| U994 | The stop of a merchant is told for the first of its accounts only | Every account is told of with the money that stands still in it | KILLED | **KILLED** |
+| U995 | Two checks at the same time collide | A check that comes second has nothing to add, and does not fail | KILLED | **KILLED** |
+| U996 | Two checks write in an order that follows from their own seconds, so each may wait for the other | Checks at the same time never wait in a circle | KILLED | **KILLED** |
+| U997 | The check holds the account until it is over | No payment waits for a check | KILLED | **KILLED** |
+| U998 | Evidence that nobody asked about is told after the time that a person has, not after the one of a result | What programs do is late sooner than what people do | KILLED | **KILLED** |
+| U999 | The check looks at the accounts of every merchant | Nobody learns anything about another merchant | HELD | **HELD** |
+| U1000 | The check looks at the accounts of every merchant, and row-level security does not hide them | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U1001 | What was told of one merchant is read by the logins of another | Nobody learns anything about another merchant | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -19629,5 +19658,657 @@ AssertionError [ERR_ASSERTION]: these commands of the big merchant read more tha
 +   'payment_figures statement_comparison',
     'propose_unfreeze statement',
     'propose_unfreeze statement_comparison'
+  ]
+```
+
+## U973 — What has a deadline is told once the deadline is over
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.late_from: WHEN false /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › what has a deadline is told before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   0
+-   4
+  ]
+```
+
+## U974 — What may wait for a week is told after half a week, whatever the review time
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.late_from: THEN least(NULL::timestamptz /* UNSAFE */,`
+
+Probe `tests/postgres/late-work.test.ts` › what has a deadline is told before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever reviews every second hears of the long hold too
++ actual - expected
+
+  [
++   0
+-   1
+  ]
+```
+
+## U975 — Payments that nobody sent, and fees that nobody named, wait in silence
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.late_items: FROM vr.waiting_payments(t, b, p_at, p_result, p_review) WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › what has a deadline is told before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   2
+-   4
+  ]
+```
+
+## U976 — Money of players that nobody released, and returns that nobody decided, wait in silence
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.late_items: FROM vr.waiting_money(b, p_at, p_review) WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › is told once, with who has to act: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    {
++     announced: 1,
+-     announced: 4,
+      book_id: '<uuid>',
+      late: {
+-       COLLECTION: {
+-         amount: '750',
+-         count: 2,
+-         fee: '0',
+```
+
+## U977 — Evidence that nobody asked the kernel about waits in silence
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.late_items: FROM vr.waiting_evidence((b).tenant_id, (b).perimeter_id, p_at, p_result, p_review) WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › is told once, with who has to act: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a program has less time
++ actual - expected
+
+  [
+    [
++     0
+-     1
+    ],
++   []
+-   [
+-     'EVIDENCE 1/1 70+0: 1 reconciliation RECOGNIZE'
+-   ]
+  ]
+```
+
+## U978 — Stops, contradictions and proposals wait in silence
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.late_items: FROM vr.waiting_cases(t, b, p_at, p_review) WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › is told again when somebody else has to act: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a stop is late from the first moment
++ actual - expected
+
+  [
++   0
+-   1
+  ]
+```
+
+## U979 — What waits beside the accounts waits in silence
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.late_items: interval '1 second') WHERE false /* UNSAFE */)`
+
+Probe `tests/postgres/late-work.test.ts` › what waits beside the accounts is told of the merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      1
+    ],
++   0,
++   []
+-   2,
+-   [
+-     'EVIDENCE',
+-     'PROPOSAL'
+-   ]
+```
+
+## U980 — A missing result and a settlement past its due time are told by two checks
+
+Mirrors the foundation's control: Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement matter as much as HTTP uptime".
+
+Edits:
+
+- `vr.announced_elsewhere: SELECT false /* UNSAFE */ AND (w).queue IN ('STATEMENT', 'NOTIFICATION')`
+- `vr.announced_elsewhere: OR false /* UNSAFE */`
+- `vr.announced_elsewhere: OR false /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › what the older checks tell is not told a second time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: of the collection only
++ actual - expected
+
+  [
++   4
+-   1
+  ]
+```
+
+## U981 — A processor that contradicts itself about a payment is taken for one that is silent
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.announced_elsewhere: (w).queue IN ('STATEMENT', 'NOTIFICATION', 'UNKNOWN_RESULT' /* UNSAFE */)`
+
+Probe `tests/postgres/late-work.test.ts` › what the older checks tell is not told a second time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   [
+-     '1 operations INVESTIGATE'
+-   ],
+    [],
++   []
+  ]
+```
+
+## U982 — Every check tells of everything that is late
+
+Mirrors the foundation's control: Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement matter as much as HTTP uptime".
+
+Edits:
+
+- `vr.announce_late: true /* UNSAFE */ AS news`
+
+Probe `tests/postgres/late-work.test.ts` › is told once, with who has to act: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
++     announced: 5,
+-     announced: 4,
+      book_id: '<uuid>',
+      late: {
+        COLLECTION: {
+          amount: '750',
+          count: 2,
+```
+
+## U983 — An item is told once, and never again when somebody else has to act
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.announce_late: x.step IS NULL /* UNSAFE */ AS news`
+
+Probe `tests/postgres/late-work.test.ts` › is told again when somebody else has to act: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   0
+-   1
+  ]
+```
+
+## U984 — What is to be done next is not told if the same one has to do it
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.announce_late: x.owner <> w.owner /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › is told again when somebody else has to act: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   0
+-   1
+  ]
+```
+
+## U985 — A short check tells of the newest first
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.announce_late: ORDER BY n.late_since DESC /* UNSAFE */, n.subject_id)`
+
+Probe `tests/postgres/late-work.test.ts` › forty of one kind make one event: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the oldest first
++ actual - expected
+
+  [
+    [
+      15,
++     25,
++     39
+-     0,
+-     14
+    ],
+    [
+      15,
++     10,
+```
+
+## U986 — All queues share one limit, so many late items of one kind keep back those of another
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.announce_late: PARTITION BY n.news /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › forty of one kind make one event: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     15,
+-     16,
+      40,
+      25,
++     1
+-     0
+    ],
+    [
+      15,
+```
+
+## U987 — The limit of a check is ignored
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.announce_late: FROM late l WHERE l.news /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › forty of one kind make one event: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     41,
+-     16,
+      40,
+      25,
+      0
+    ],
+    [
++     0,
+-     15,
+```
+
+## U988 — Every late item sends an event of its own
+
+Mirrors the foundation's control: Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement matter as much as HTTP uptime".
+
+Edits:
+
+- `vr.announce_late: 'waiting_since', vr.utc_text(q.since))) FROM generate_series(1, q.new) /* UNSAFE */;`
+
+Probe `tests/postgres/late-work.test.ts` › forty of one kind make one event: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'COLLECTION',
+      15,
+      40,
+...
+    [
++     'COLLECTION',
++     15,
++     40,
+```
+
+## U989 — The event of a short check says that nothing else is late
+
+Mirrors the foundation's control: Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement matter as much as HTTP uptime".
+
+Edits:
+
+- `vr.announce_late: SELECT l.queue, count(*) FILTER (WHERE l.place <= p_limit) /* UNSAFE */ AS late,`
+
+Probe `tests/postgres/late-work.test.ts` › forty of one kind make one event: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      16,
++     15,
+-     40,
+      25,
+      0
+    ],
+    [
+      15,
++     15,
+```
+
+## U990 — A short check does not say what it leaves to the next
+
+Mirrors the foundation's control: Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement matter as much as HTTP uptime".
+
+Edits:
+
+- `vr.announce_late: 0 /* UNSAFE */ AS left_over`
+
+Probe `tests/postgres/late-work.test.ts` › forty of one kind make one event: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      16,
+      40,
+-     25,
+      0,
++     0
+    ],
+    [
+      15,
+      40,
+```
+
+## U991 — The event says that work waits since the last item came
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.announce_late: max(l.waits_since) /* UNSAFE */ AS since`
+
+Probe `tests/postgres/late-work.test.ts` › is told once, with who has to act: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      announced: 4,
+      book_id: '<uuid>',
+      late: {
+...
+          left_for_the_next: 0,
++         waiting_since: '<time>'
+-         waiting_since: '<time>'
+        },
+```
+
+## U992 — A queue that is late sends an event with every check, whether or not something is new
+
+Mirrors the foundation's control: Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement matter as much as HTTP uptime".
+
+Edits:
+
+- `vr.announce_late: IF true /* UNSAFE */ THEN`
+
+Probe `tests/postgres/late-work.test.ts` › is told once, with who has to act: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'COLLECTION 2/2 750+0: 2 operations INVESTIGATE',
++   'EVIDENCE 0/1 70+0: ',
+    'FEE 1/1 0+7: 1 operations INVESTIGATE',
+    'RETURN 1/1 500+0: 1 operations INVESTIGATE'
+  ]
+```
+
+## U993 — The stop of the merchant and the one of its account count the same money twice
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.announce_late: sum(l.amount) /* UNSAFE */ AS amount`
+
+Probe `tests/postgres/late-work.test.ts` › every account of a merchant is told of by itself: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'CONFLICT 1 100',
++     'STOPPED 2 2000'
+-     'STOPPED 2 1000'
+    ],
+    [
+      'COLLECTION 1 30',
+      'STOPPED 1 500'
+    ]
+```
+
+## U994 — The stop of a merchant is told for the first of its accounts only
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.announce_late: AND y.waits_since = w.waits_since /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › every account of a merchant is told of by itself: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the stop of the merchant is told for each of its accounts
+
+4 !== 5
+```
+
+## U995 — Two checks at the same time collide
+
+Mirrors the foundation's control: Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement matter as much as HTTP uptime".
+
+Edits:
+
+- `vr.announce_late: /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › two checks at the same time tell of each thing once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   [],
+    [
++     '23505'
++   ],
++   [
+      12,
+-     0
+    ]
+  ]
+```
+
+## U996 — Two checks write in an order that follows from their own seconds, so each may wait for the other
+
+Mirrors the foundation's control: Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement matter as much as HTTP uptime".
+
+Edits:
+
+- `vr.announce_late: WHERE l.place <= p_limit ORDER BY l.late_since /* UNSAFE */`
+
+Probe `tests/postgres/late-work.test.ts` › two checks at the same time tell of each thing once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: two checks may wait for each other in a circle
+```
+
+## U997 — The check holds the account until it is over
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr_api.announce_late_work: AND x.book_class = 'SERVICING' ORDER BY x.book_id FOR UPDATE /* UNSAFE */ LOOP`
+
+Probe `tests/postgres/late-work.test.ts` › two checks at the same time tell of each thing once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'a payment waits for the check'
+- 'the merchant goes on'
+```
+
+## U998 — Evidence that nobody asked about is told after the time that a person has, not after the one of a result
+
+Mirrors the foundation's control: Operational controls: "Queue backlog, unknown-value ageing, source coverage and overdue settlement matter as much as HTTP uptime".
+
+Edits:
+
+- `vr_api.announce_late_work: v_result := make_interval(secs => p_review_seconds) /* UNSAFE */;`
+
+Probe `tests/postgres/late-work.test.ts` › is told once, with who has to act: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a program has less time
++ actual - expected
+
+  [
+    [
++     0
+-     1
+    ],
++   []
+-   [
+-     'EVIDENCE 1/1 70+0: 1 reconciliation RECOGNIZE'
+-   ]
+  ]
+```
+
+## U999 — The check looks at the accounts of every merchant
+
+Edits:
+
+- `vr_api.announce_late_work: FROM vr.book x WHERE x.book_class = 'SERVICING' /* UNSAFE */`
+
+Held: row-level security on vr.book, forced on the kernel's owner, still shows a login only its own tenant's books.
+
+Probe `tests/postgres/late-work.test.ts` › is for the reconciliation, of its own merchant: **passed**
+
+## U1000 — The check looks at the accounts of every merchant, and row-level security does not hide them
+
+Edits:
+
+- `vr_api.announce_late_work: FROM vr.book x WHERE x.book_class = 'SERVICING' /* UNSAFE */`
+- `policy tenant_scope on vr.book: USING (true)`
+
+Probe `tests/postgres/late-work.test.ts` › is for the reconciliation, of its own merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the accounts of its own merchant
+
+2 !== 1
+```
+
+## U1001 — What was told of one merchant is read by the logins of another
+
+Edits:
+
+- `policy tenant_scope on vr.late_work: USING (true)`
+
+Probe `tests/postgres/late-work.test.ts` › is for the reconciliation, of its own merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    1,
+    1,
++   1
+-   0
   ]
 ```

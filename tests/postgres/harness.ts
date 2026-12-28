@@ -1208,6 +1208,7 @@ async function assertSettlements(book: string, db: pg.Pool): Promise<void> {
  *  - its statements are complete as far as each of them says (0053);
  *  - evidence of what is recorded already is answered without the book as it is by whoever holds it (0053);
  *  - what is said to have become of the evidence is what the books show (0056);
+ *  - whatever waits too long is told, once for each step, with what it all comes to (0065);
  *  - the merchant is told what the books hold, and that the book is closed exactly when nothing goes out (0059);
  *  - what the merchant is told of its fees, its payments and its settlements, and of how many payments succeeded, is what the books,
  *    the evidence and the statements come to (0061 to 0064).
@@ -1256,6 +1257,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertAnswers(book, db);
   await assertEvidence(book, db);
   await assertQueue(book, db);
+  await assertLate(book, db);
   await assertPosition(book, db);
   await assertMerchantWork(book, db);
   await assertFees(book, db);
@@ -1745,7 +1747,7 @@ export interface BookOfWork {
 }
 export interface WorkContract {
   item: object; next_action: object; owners: object;
-  queues: Record<string, { subject_type: string[]; steps: Record<string, { owner: string; commands: string[] }> }>;
+  queues: Record<string, { subject_type: string[]; steps: Record<string, { owner: string; commands: string[]; told_by: string }> }>;
 }
 
 /** What the work queue shows of a book, against the book: its items add up to the money that the merchant cannot use, each is one that
@@ -1820,6 +1822,67 @@ export async function assertQueue(book: string, db: pg.Pool = admin): Promise<vo
     if (!['RELEASE_HOLD', 'AWAIT_RECOVERY', 'QUERY_RESULT'].includes(i.next_action)) {
       assert.equal(i.next_action, status.next_action, `${what}, and the status of the payment says something else`);
     }
+  }
+}
+
+/** What one check told or found late, by queue (0065). */
+export interface LateWork {
+  announced: number;
+  late: Record<string, { count: number; amount: string | null; fee: string; waiting_since: string; left_for_the_next: number }>;
+}
+/** The event that tells of a queue in which something new is late. */
+export interface WorkOverdue {
+  queue: string; new: number; steps: { owner: string; next_action: string; new: number }[]; late: number; amount: string | null; fee: string;
+  waiting_since: string;
+}
+
+/** What is told of work that waits too long (0065), against the queue: a check for which everything that waits is late at once writes down
+ *  each item that the contract leaves to it, unless it was told already that the same one has to do the same, and tells of each queue with
+ *  one event. The next check has nothing to add. */
+export async function assertLate(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regclass('vr.late_work') IS NOT NULL`, [], db)) return; // a database before 0065
+  const { queues } = readJson<WorkContract>('contracts/work-queue.json');
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const { rows: [r] } = await c.query<{ q: BookOfWork; told: Record<string, string>; at: string }>(`
+      SELECT vr.work_of_book(t, b, now(), '0 seconds', '0 seconds', 1000000) AS q, now()::text AS at,
+             (SELECT coalesce(jsonb_object_agg(x.item, x.step), '{}') FROM (
+                SELECT DISTINCT ON (item) concat_ws(' ', l.queue, l.subject_id, vr.utc_text(l.waits_since)) AS item,
+                       l.owner || ' ' || l.next_action AS step
+                  FROM vr.late_work l WHERE l.book_id = b.book_id ORDER BY item, l.recorded_at DESC) x) AS told
+        FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
+    if (!r) return; // a book of VolumeRail itself
+    // Before a deadline half of the time is over at once, and so is the whole of it where there is none.
+    const before = (i: WorkItem) => i.queue === 'PROPOSAL' || ['AWAIT_DISPATCH', 'APPROVE', 'CANCEL', 'COMMIT'].includes(i.next_action);
+    const late = r.q.items.filter((i) => queues[i.queue]!.steps[i.next_action]!.told_by === 'announce_late_work' && (i.escalated || before(i)));
+    const step = (i: WorkItem) => `${i.owner} ${i.next_action}`;
+    const news = late.filter((i) => r.told[`${i.queue} ${i.subject_id} ${i.waits_since}`] !== step(i));
+    const sum = (x: WorkItem[], of: 'amount' | 'fee') => x.reduce((n, i) => n + BigInt(i[of] ?? 0), 0n);
+    const inQueue = [...new Set(late.map((i) => i.queue))].sort().map((queue) => {
+      const x = late.filter((i) => i.queue === queue); const y = news.filter((i) => i.queue === queue);
+      return { queue, new: y.length,
+               steps: [...new Set(y.map(step))].sort().map((s) => `${s} ${y.filter((i) => step(i) === s).length}`),
+               late: x.length, fee: String(sum(x, 'fee')), waiting_since: x.map((i) => i.waits_since).sort()[0]!,
+               // The stop of the merchant and the one of the book hold the same money.
+               amount: x.every((i) => i.amount === null) ? null : String(queue === 'STOPPED' ? BigInt(x[0]!.amount!) : sum(x, 'amount')) };
+    });
+    const check = async (): Promise<LateWork> => (await c.query<{ a: LateWork }>(`
+      SELECT vr.announce_late(b.tenant_id, b.book_id, ARRAY(SELECT ROW(w.*)::vr.work_item
+               FROM vr.late_items(t, b, $2::timestamptz, '0 seconds', '0 seconds') w), '0 seconds', 1000000) AS a
+        FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1`, [book, r.at])).rows[0]!.a;
+    const told = async (): Promise<WorkOverdue[]> => (await c.query<{ payload: WorkOverdue }>(`
+      SELECT o.payload FROM vr.outbox o WHERE o.aggregate_id = $1 AND o.event_type = 'book.work_overdue' AND o.xmin = pg_current_xact_id()::xid
+       ORDER BY o.outbox_id`, [book])).rows.map((x) => x.payload);
+    const found = Object.fromEntries(inQueue.map((x) => [x.queue,
+      { count: x.late, amount: x.amount, fee: x.fee, waiting_since: x.waiting_since, left_for_the_next: 0 }]));
+    assert.deepEqual(await check(), { announced: news.length, late: found }, 'a check finds something else late than the queue');
+    assert.deepEqual((await told()).map((e) => ({ ...e, steps: e.steps.map((s) => `${s.owner} ${s.next_action} ${s.new}`).sort() })),
+      inQueue.filter((x) => x.new > 0), 'the events of a check do not tell what is new');
+    assert.deepEqual(await check(), { announced: 0, late: found }, 'the next check tells of something again');
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
   }
 }
 

@@ -4,7 +4,7 @@
 // failed, and a source that is missing or not whole counts as unknown, never as a success. So a finding is proved only if nothing
 // about this payment can be missing from the statement, and otherwise it says why it is not. Nothing here is a guess.
 
-import { DAY, HOUR, Refused, sameId, USUAL, type Case, type Files, type Order, type OrderKind, type Receipt, type Said, type Settings, type StatementLine } from './files.ts';
+import { CLOCKS, DAY, HOUR, Refused, sameId, USUAL, type Case, type Files, type Order, type OrderKind, type Receipt, type Said, type Settings, type StatementLine } from './files.ts';
 import { effect, follow, type Account, type Doubt } from './statement.ts';
 
 export type Code =
@@ -117,9 +117,9 @@ function suspect(items: Item[], strangers: StatementLine[], soon: number): void 
     }
   }
   for (const i of items) {
-    const { kind, amount, created } = i.order;
-    const between = (k: string, until: number): boolean => times.get(k)?.some((t) => t >= created && t <= until) ?? false;
-    if (i.lines.length === 0 ? between(key(kind, USUAL[kind], amount), created + soon)
+    const { kind, amount, created, finished = created } = i.order;
+    const between = (k: string, until: number): boolean => times.get(k)?.some((t) => t >= created - CLOCKS && t <= until) ?? false;
+    if (i.lines.length === 0 ? between(key(kind, USUAL[kind], amount), Math.max(created, finished) + soon)
       : i.net > 0n && i.lines.some((l) => between(key(kind, -USUAL[kind], l.amount), Infinity))) i.doubt ??= 'stranger';
   }
 }
@@ -216,7 +216,8 @@ export function checkMonth(files: Files): Report {
     if (order && (l.kind === 'other' || BASE[l.kind] === order.kind)) order.lines.push(l);
     else strangers.push(l);
   }
-  const all = orders.map((o) => judge(o, shown.get(sameId(o.transaction))!.lines, account.doubt(o.created)));
+  const kinds = new Set(account.lines.map((l) => BASE[l.kind]));
+  const all = orders.map((o) => judge(o, shown.get(sameId(o.transaction))!.lines, kinds.has(o.kind) ? account.doubt(o.created, o.finished) : 'account'));
   suspect(all, strangers, settings.hoursToShow * HOUR);
   paidMoreThanOnce(all);
   const inMonth = (t: number): boolean => t >= settings.from && t < settings.to;
@@ -227,22 +228,25 @@ export function checkMonth(files: Files): Report {
   // Files that do not belong together would make every payment look lost. That is a mistake in the files, not a finding.
   const asked = new Date(settings.from).toISOString().slice(0, 7);
   const empty = [
-    ...(items.length > 0 ? [] : [`${settings.orders.file}: it has no order of ${asked}${files.elsewhere > 0 ? `, but ${files.elsewhere} that went through another provider` : ''}`]),
+    ...(items.length > 0 ? [] : [`${settings.orders.file}: it has no order of ${asked}${files.elsewhere > 0 ? `, but ${files.elsewhere} of another provider, account or currency` : ''}`]),
     ...(month.length > 0 ? [] : [`${settings.statement.file}: it has no line of ${asked}`]),
   ];
   if (empty.length) throw new Refused(empty);
-  const paid = items.filter((i) => i.order.said === 'paid');
-  const found = paid.filter((i) => i.lines.length > 0);
-  if (paid.length >= 10 && found.length * 2 < paid.length) {
-    throw new Refused([`only ${found.length} of ${paid.length} paid orders are on the statement under their transaction ID. The two files use `
-      + 'different IDs, or belong to different accounts or months. Compare one payment by hand']);
+  for (const [kind, name] of [['payout', 'payouts'], ['refund', 'refunds'], ['collection', 'deposits']] as const) {
+    const paid = items.filter((i) => i.order.kind === kind && i.order.said === 'paid');
+    const there = paid.filter((i) => i.lines.length > 0);
+    if (paid.length >= 10 && there.length * 2 < paid.length) {
+      throw new Refused([`only ${there.length} of ${paid.length} paid ${name} are on the statement under their transaction ID. The two files use different IDs, `
+        + 'or belong to different accounts or months. A provider may keep payouts and deposits on two accounts. Compare one payment by hand']);
+    }
+    const odd = there.filter((i) => i.code === 'OTHER_AMOUNT');
+    if (there.length >= 10 && odd.length * 2 > there.length) {
+      throw new Refused([`${odd.length} of ${there.length} ${name} have another amount on the statement than in the orders. `
+        + 'One of the two files must count something else, such as the fee']);
+    }
   }
-  const odd = found.filter((i) => i.code === 'OTHER_AMOUNT');
-  if (found.length >= 10 && odd.length * 2 > found.length) {
-    throw new Refused([`${odd.length} of ${found.length} payments have another amount on the statement than in the orders. `
-      + 'One of the two files must count something else, such as the fee']);
-  }
-  const before = found.filter((i) => i.lines.every((l) => l.time < i.order.created - 60_000));
+  const found = items.filter((i) => i.order.said === 'paid' && i.lines.length > 0);
+  const before = found.filter((i) => i.lines.every((l) => l.time < i.order.created - CLOCKS));
   if (found.length >= 10 && before.length * 2 > found.length) {
     throw new Refused([`${before.length} of ${found.length} payments are on the statement before they were ordered. One of the two files is not in UTC`]);
   }

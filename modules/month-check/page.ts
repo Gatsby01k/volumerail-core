@@ -17,13 +17,13 @@ const FINDINGS: [Exclude<Code, 'AGREED'>, title: string, means: string, next: st
     'Do not pay them again before the provider has told you in writing what became of them.'],
   ['PAID_NOT_THERE', 'Paid in your system, but not on the account',
     'Your system says that these payouts were made. The account never paid them, so no player got this money from it.',
-    'If they went through another provider, tell us and we will take them out. If not, the player is still owed the money.'],
+    'If they went through another provider or account, tell us and we will take them out. If not, the player is still owed the money.'],
   ['PAID_CAME_BACK', 'Paid in your system, but the money came back',
     'The money left the account and was returned, so the player did not get it. Your system still says paid.',
     'Check whether the player was paid in another way. If not, the money is still owed.'],
   ['CREDITED_NO_MONEY', 'Deposits counted, but the money never arrived',
     'Your system took these deposits for paid. The account never received them.',
-    'If they came through another provider, tell us and we will take them out. If not, find out why your system counted them.'],
+    'If they came through another provider or account, tell us and we will take them out. If not, find out why your system counted them.'],
   ['TAKEN_BACK', 'Deposits taken back by the provider',
     'The money arrived, and later the provider took the same amount out of the account again.',
     'Ask the provider for the reason. The player may still have the credit.'],
@@ -65,10 +65,11 @@ const KINDS: [MovementKind | 'missing', string][] = [
 ];
 /** Why something is not proved, and what would prove it. */
 const DOUBTS: Record<Doubt, [why: string, settles: string]> = {
+  account: ['The statement shows no payment of this kind at all, so they may be on another account', 'The statement of that account'],
   balances: ['The statement has no balances, so a missing line would not show', 'A statement with the balance on every line'],
-  early: ['It was ordered before the statement begins', 'A statement that begins earlier'],
-  gap: ['Lines are missing from the statement after it was ordered', 'A new export without the gaps'],
-  late: ['The statement ends too soon after it was ordered', 'A statement that goes on for a few days more'],
+  early: ['It was ordered before the statement begins, or only minutes after', 'A statement that begins earlier'],
+  gap: ['Lines are missing from the statement after it was ordered, or only minutes before', 'A new export without the gaps'],
+  late: ['The statement ends too soon after it was ordered or finished', 'A statement that goes on for a few days more'],
   half: ['Money came back, but the statement does not show that it left', 'A statement that begins earlier'],
   stranger: ['A movement that names no order has the same amount, and could belong to it', 'The provider\'s answer about that movement'],
 };
@@ -227,7 +228,7 @@ ${table(MOVED, largest(r.unexplained).map(movement))}${more(r.unexplained.length
   const trust = account.opening === undefined
     ? '<p><b>It does not show whether it is complete.</b> The statement has no balances, so nobody would notice a missing line. That is why nothing in this report counts as proved.</p>'
     : account.gaps.length
-      ? `<p><b>Not everywhere.</b> At ${many(account.gaps.length, 'place')} the balance does not follow from the line before, so lines are missing there. What happened to a payment that was ordered before the last of these places cannot be proved. A new export would settle it.</p>${
+      ? `<p><b>Not everywhere.</b> At ${many(account.gaps.length, 'place')} the balance does not follow from the line before, so lines are missing there. What happened to a payment that was ordered before ${account.gaps.length === 1 ? 'it' : 'the last of these places'} cannot be proved. A new export would settle it.</p>${
         table(['Between', 'and', { n: 'The missing lines moved' }], account.gaps.slice(0, SHOWN).map((g) => [moment(g.from), moment(g.to), { n: signed(g.missing) }]))}${ends}`
       : `<p><b>Yes.</b> Each of its ${many(n, 'line')} begins with the balance at which the line before it ended. A missing line would have been noticed.</p>${ends}`;
   const repeated = account.repeated.length ? `<p>${many(account.repeated.length, 'line')} ${account.repeated.length === 1 ? 'stands' : 'stand'} in the file twice, word for word. We counted ${account.repeated.length === 1 ? 'it' : 'them'} once.</p>` : '';
@@ -244,8 +245,8 @@ ${table(MOVED, largest(r.unexplained).map(movement))}${more(r.unexplained.length
   const unheard = r.settlements.filter((x) => x.outcome === 'unknown');
   const cameBack = r.settlements.length - unheard.length;
   const settled = r.settlements.length === 0 ? '<p>Nothing was sent to your bank in this month.</p>'
-    : unheard.length > 0 ? `<p><b>Unknown.</b> ${many(r.settlements.length, 'settlement')}, together ${cash(sum(r.settlements, (x) => x.line.amount))}, left the account for your bank${cameBack ? `, and ${count(cameBack)} of them came back` : ''}. We have no file of the bank, so we cannot say whether ${cameBack ? 'the others' : 'they'} arrived.</p>`
-      : `<p>${amiss.length ? `${s.bank ? 'According to your bank\'s file, ' : ''}${count(amiss.length)} of ${many(r.settlements.length, 'settlement')} did not arrive as ${amiss.length === 1 ? 'it' : 'they'} should.` : `All ${many(r.settlements.length, 'settlement')} arrived as they should, or it is too early to say.`}</p>${
+    : unheard.length > 0 ? `<p><b>Unknown.</b> ${many(r.settlements.length, 'settlement')}, ${r.settlements.length === 1 ? '' : 'together '}${cash(sum(r.settlements, (x) => x.line.amount))}, left the account for your bank${cameBack ? `, and ${count(cameBack)} of them came back` : ''}. We have no file of the bank, so we cannot say whether ${unheard.length === 1 ? (cameBack ? 'the other one' : 'it') : cameBack ? 'the others' : 'they'} arrived.</p>`
+      : `<p>${amiss.length ? `${s.bank ? 'According to your bank\'s file, ' : ''}${count(amiss.length)} of ${many(r.settlements.length, 'settlement')} did not arrive as ${amiss.length === 1 ? 'it' : 'they'} should.` : `${r.settlements.length === 1 ? 'The settlement arrived as it should' : `All ${count(r.settlements.length)} settlements arrived as they should`}, or it is too early to say.`}</p>${
         table(['Left the account', { n: h(s.currency) }, 'At your bank', { n: 'Arrived' }, { n: 'Days' }], r.settlements.map((x) => [
           moment(x.line.time), { n: money(x.line.amount) }, AMISS.has(x.outcome) ? `<b>${OUTCOMES[x.outcome]}</b>` : OUTCOMES[x.outcome],
           { n: x.receipts.length ? money(x.received) : '' }, { n: x.outcome === 'returned' ? '' : count(x.days) }]))}`;
@@ -267,19 +268,19 @@ ${table(MOVED, largest(r.unexplained).map(movement))}${more(r.unexplained.length
       : ['Your team\'s work on payments that somebody had to look into', '', { n: 'unknown' }],
   ], { foot: [team === undefined ? 'Known so far' : 'Together', '', { n: money(all) }] })}
 ${done.length ? `<p>${many(done.length, 'payment')} went through as ordered.${unsure ? ` For ${count(unsure)} of them these files do not prove it.` : ''} ${done.length === 1 ? 'It' : 'Each'} cost you <b>${cash(each)}</b>${team === undefined ? ' in fees alone' : `: ${money(each - hands)} in fees and ${money(hands)} for your team`}. The fees were ${percent(fees, amount(done))} % of the money that went through, ${cash(amount(done))}.</p>` : ''}
-${r.cases?.count ? `<p>For <b>${count(r.cases.answered.count)} of the ${many(r.cases.count, 'payment')}</b> that your team looked into, the statement already had the answer. They took ${count(r.cases.answered.minutes)} of the ${many(r.cases.minutes, 'minute')}, which is the most that anybody could have saved by having the statement at hand at once.</p>` : ''}`;
+${r.cases?.count ? `<p>For <b>${count(r.cases.answered.count)} of the ${many(r.cases.count, 'payment')}</b> that your team looked into, the statement already had the answer. ${r.cases.answered.count === 1 ? 'It' : 'They'} took ${count(r.cases.answered.minutes)} of the ${many(r.cases.minutes, 'minute')}, which is the most that anybody could have saved by having the statement at hand at once.</p>` : ''}`;
   const waits = r.waits ? `<h2>How long your system waited</h2><p>Half of ${many(r.waits.count, 'payout')} had a final answer in your system within ${duration(r.waits.half)}, and 95 of 100 within ${duration(r.waits.most)}. The longest wait was ${duration(r.waits.longest)}.</p>` : '';
 
   const limits = [
     'The account shows that money left it. Whether it reached the player\'s phone, only the provider can say.',
     `The statement ends on ${moment(r.asOf)}. What came back after that is not in this report.`,
-    `A payment that was not on the statement ${many(s.hoursToShow, 'hour')} after it was ordered was taken as not there. Payments from the last ${many(s.hoursToShow, 'hour')} of the statement are therefore not proved.`,
+    `A payment that was not on the statement ${many(s.hoursToShow, 'hour')} after it was ordered or finished was taken as not there. Payments from the last ${many(s.hoursToShow, 'hour')} of the statement are therefore not proved.`,
     'We took your orders as your system wrote them. A payment that is in neither file does not appear here.',
-    ...(r.elsewhere ? [`${many(r.elsewhere, 'order')} went through another provider and ${r.elsewhere === 1 ? 'was' : 'were'} left out.`] : []),
+    ...(r.elsewhere ? [`${many(r.elsewhere, 'order')} of another provider, account or currency ${r.elsewhere === 1 ? 'was' : 'were'} left out.`] : []),
     ...(account.opening === undefined ? [] : ['Two missing lines that stood next to each other and cancelled each other out would not show in the balances, and would change no sum.']),
     ...(s.bank && r.settlements.length ? ['The bank\'s file has no balances. A receipt that is missing from it looks like a settlement that never arrived. A receipt that names no settlement was matched by its amount and its day.'] : []),
     ...(r.cases ? [] : ['Nobody told us how long your team worked on these payments, so the full cost is unknown.']),
-    'All times are UTC.',
+    'All times are UTC. The clocks of the two systems were taken to differ by no more than five minutes.',
   ];
 
   return `<!doctype html>

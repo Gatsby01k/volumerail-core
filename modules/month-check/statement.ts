@@ -3,7 +3,7 @@
 // is NOT on the account, which a list of movements never can. Two missing lines that cancel each other and stood next to each
 // other leave no trace, and change no sum either.
 
-import { HOUR, USUAL, type MovementKind, type Settings, type StatementLine } from './files.ts';
+import { CLOCKS, HOUR, USUAL, type MovementKind, type Settings, type StatementLine } from './files.ts';
 
 export interface Gap {
   /** the lines of the file on both sides; none at the beginning or the end of the file */
@@ -17,6 +17,7 @@ export interface Gap {
 
 /** Why the statement cannot prove what became of a payment. */
 export type Doubt =
+  | 'account' // it shows no payment of this kind at all, so they may be on another account
   | 'balances' // it has no balances, so a missing line would not show
   | 'early' // the payment was ordered before the statement begins
   | 'gap' // lines are missing after it
@@ -39,8 +40,8 @@ export interface Account {
   /** the time that the lines, or the balances at both ends, speak for */
   from: number;
   to: number;
-  /** Why something about a payment ordered at this time may not be here; nothing if everything about it would be. */
-  doubt: (ordered: number) => Doubt | undefined;
+  /** Why something about a payment may not be here; nothing if everything about it would be. */
+  doubt: (ordered: number, finished?: number) => Doubt | undefined;
 }
 
 /** What a movement is when it goes against the usual direction of its type: the money came back, or left again. */
@@ -121,7 +122,15 @@ export function follow(file: StatementLine[], settings: Settings['statement'], h
     lines, repeated, gaps, opened, closed, from, to,
     opening: balances ? settings.opening ?? first!.balance! - effect(first!) : undefined,
     closing: balances ? settings.closing ?? lines.at(-1)!.balance : undefined,
-    doubt: (ordered) => !balances ? 'balances' : ordered < from ? 'early' : gaps.some((g) => g.to >= ordered) ? 'gap' : ordered + hoursToShow * HOUR > to ? 'late' : undefined,
+    doubt: (ordered, finished = ordered) => {
+      // The merchant's clock may be ahead of the processor's.
+      const earliest = ordered - CLOCKS;
+      if (!balances) return 'balances';
+      if (earliest < from) return 'early';
+      if (gaps.some((g) => g.to >= earliest)) return 'gap';
+      // What was sent long after it was ordered is on the statement later too.
+      return Math.max(ordered, finished) + hoursToShow * HOUR > to ? 'late' : undefined;
+    },
   };
 }
 

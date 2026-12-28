@@ -93,7 +93,7 @@ export interface Settings {
 export interface Files {
   settings: Settings;
   orders: Order[];
-  /** orders that went through another provider */
+  /** orders of another provider, account or currency */
   elsewhere: number;
   statement: StatementLine[];
   bank?: Receipt[];
@@ -136,10 +136,10 @@ const PAWAPAY: { columns: Record<string, string>; types: Record<string, Movement
 const COLUMNS = {
   orders: {
     order_id: 'order_id', transaction_id: 'transaction_id', kind: 'kind', amount: 'amount', created_at: 'created_at', status: 'status',
-    finished_at: 'finished_at?', order_amount: 'order_amount?', provider: 'provider?',
+    finished_at: 'finished_at?', order_amount: 'order_amount?', provider: 'provider?', currency: 'currency?',
   },
-  statement: { time: 'time', transaction_id: 'transaction_id', type: 'type', amount: 'amount', balance: 'balance?', fee: 'fee?' },
-  bank: { date: 'date', amount: 'amount', reference: 'reference?' },
+  statement: { time: 'time', transaction_id: 'transaction_id', type: 'type', amount: 'amount', balance: 'balance?', fee: 'fee?', currency: 'currency?' },
+  bank: { date: 'date', amount: 'amount', reference: 'reference?', currency: 'currency?' },
   cases: { transaction_id: 'transaction_id', minutes: 'minutes' },
 } as const;
 
@@ -164,6 +164,12 @@ export function parseTime(text: string): number | undefined {
   return at.getTime() - zone;
 }
 
+/** Something came before or after something else only by the hour. A day alone would prove too much. */
+const parseMoment = (text: string): number | undefined => (text.includes(':') ? parseTime(text) : undefined);
+
+/** By how much the clocks of the merchant and the processor may differ. Some exports do not show the seconds either. */
+export const CLOCKS = 5 * 60_000;
+
 /** Two systems may write the same ID in other letters. */
 export const sameId = (id: string): string => id.toLowerCase();
 
@@ -176,6 +182,9 @@ const SHORTENED = /^\d(?:[.,]\d+)?E\+\d+$/i;
 const BY_CHANCE: Kind[] = ['card-number', 'iban'];
 const redactor = new Redactor();
 
+/** The words of a column's name: `customerName` and `CUSTOMER_NAME` are the same. */
+const spelled = (name: string): string => name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^A-Za-z]+/g, ' ').trim().toLowerCase();
+
 const list = (lines: number[]): string => `${lines.slice(0, 5).join(', ')}${lines.length > 5 ? ` and ${lines.length - 5} more` : ''}`;
 const at = (lines: number[]): string => `line${lines.length === 1 ? '' : 's'} ${list(lines)}`;
 
@@ -185,8 +194,7 @@ function personal(file: string, table: Table, ids: string[], strict: string[]): 
     if (strict.includes(name)) return [];
     const filled = table.rows.filter((r) => r.cells[i] !== '');
     const label = `${file}, column ${name === '' ? i + 1 : JSON.stringify(name)}`;
-    const plain = name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^A-Za-z]+/g, ' ').toLowerCase();
-    if (filled.length > 0 && PERSONAL_COLUMN.test(plain)) {
+    if (filled.length > 0 && PERSONAL_COLUMN.test(spelled(name))) {
       return [`${label}: it holds personal data (${at(filled.map((r) => r.line))}). The check does not need it: remove the column`];
     }
     const isId = ids.includes(name);
@@ -216,6 +224,11 @@ function open(name: keyof typeof COLUMNS, source: Source, text: string, problems
     return { rows: [], get: () => '', has: () => false };
   }
   const index = new Map(Object.entries(source.columns).map(([column, called]) => [column, table.header.indexOf(called)]));
+  // An amount in another currency would be taken for one in this, so its column is found under any usual name.
+  if (index.get('currency') === -1 && source.columns['currency'] === 'currency') {
+    source.columns['currency'] = table.header.find((h) => /^(?:currency|currency code|ccy)$/.test(spelled(h))) ?? 'currency';
+    index.set('currency', table.header.indexOf(source.columns['currency']));
+  }
   // A column that may be left out is needed as soon as the settings give it another name.
   const missing = Object.entries(COLUMNS[name]).filter(([column, usual]) => !(index.get(column)! >= 0)
     && (!usual.endsWith('?') || source.columns[column] !== usual.slice(0, -1)));
@@ -252,7 +265,9 @@ export function readFiles(settingsText: string, read: (file: string) => string):
   const problems: string[] = [];
   const settings = parseSettings(settingsText, problems);
   if (!settings) throw new Refused(problems);
-  const { decimals } = settings;
+  const { decimals, currency } = settings;
+  const foreign = (written: string): boolean => written !== '' && written.toUpperCase() !== currency.toUpperCase();
+  const FOREIGN = `another currency than the ${currency} of this report`;
 
   const orders: Order[] = [];
   let elsewhere = 0;
@@ -263,7 +278,7 @@ export function readFiles(settingsText: string, read: (file: string) => string):
     const seen = new Map<string, Row>();
     if (provider !== undefined && !has('provider') && rows.length) problems.push(`${file}: no column called ${JSON.stringify(columns.provider)}, which says through whom an order went`);
     for (const row of rows) {
-      if (provider !== undefined && has('provider') && get(row, 'provider') !== provider) {
+      if (provider !== undefined && has('provider') && get(row, 'provider') !== provider || foreign(get(row, 'currency'))) {
         elsewhere++;
         continue;
       }
@@ -276,9 +291,9 @@ export function readFiles(settingsText: string, read: (file: string) => string):
       const amount = parseAmount(cell('amount'), decimals);
       if (amount === undefined) complain('amount', NOT_AN_AMOUNT);
       else if (amount <= 0n) complain('amount', 'an order needs an amount above zero');
-      const created = parseTime(cell('created_at'));
+      const created = parseMoment(cell('created_at'));
       if (created === undefined) complain('created_at', NOT_A_TIME);
-      const finished = cell('finished_at') === '' ? undefined : parseTime(cell('finished_at'));
+      const finished = cell('finished_at') === '' ? undefined : parseMoment(cell('finished_at'));
       if (cell('finished_at') !== '' && finished === undefined) complain('finished_at', NOT_A_TIME);
       const debt = cell('order_amount') === '' ? undefined : parseAmount(cell('order_amount'), decimals);
       if (cell('order_amount') !== '' && debt === undefined) complain('order_amount', NOT_AN_AMOUNT);
@@ -314,13 +329,14 @@ export function readFiles(settingsText: string, read: (file: string) => string):
       if (!kind) complain('type', `settings.statement.types does not say what ${label(cell('type'))} is`);
       const amount = parseAmount(cell('amount'), decimals);
       if (amount === undefined) complain('amount', NOT_AN_AMOUNT);
-      const time = parseTime(cell('time'));
+      const time = parseMoment(cell('time'));
       if (time === undefined) complain('time', NOT_A_TIME);
       const fee = cell('fee') === '' ? 0n : parseAmount(cell('fee'), decimals);
       if (fee === undefined) complain('fee', NOT_AN_AMOUNT);
       const balance = has('balance') ? parseAmount(cell('balance'), decimals) : undefined;
       if (has('balance') && balance === undefined) complain('balance', NOT_AN_AMOUNT);
       if (SHORTENED.test(cell('transaction_id'))) complain('transaction_id', 'a spreadsheet has shortened the ID, so it cannot be compared');
+      if (foreign(cell('currency'))) complain('currency', FOREIGN);
       if (!kind || amount === undefined || time === undefined || fee === undefined) continue;
       const sign = signed ? (amount < 0n ? -1 : 1) : 0;
       if (!signed && !has('balance') && USUAL[kind] === 0) {
@@ -344,6 +360,7 @@ export function readFiles(settingsText: string, read: (file: string) => string):
       const time = parseTime(get(row, 'date'));
       if (amount === undefined || amount <= 0n) bad.add(columns.amount!, 'not the amount of a receipt, such as 1250.50', row.line);
       if (time === undefined) bad.add(columns.date!, 'not a day such as 2026-11-05', row.line);
+      if (foreign(get(row, 'currency'))) bad.add(columns.currency!, FOREIGN, row.line);
       return amount && time !== undefined ? [{ line: row.line, time, amount, reference: get(row, 'reference') }] : [];
     });
     bad.into(problems, file);

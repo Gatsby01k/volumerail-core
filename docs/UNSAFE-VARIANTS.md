@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 778 killed, 51 held, 829 in total.**
+**Result: every variant behaved as expected — 783 killed, 51 held, 834 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -844,6 +844,11 @@ These variants show that these particular defects are detected. They do not show
 | U827 | What the bank's file does not show is called proved | Without balances nobody can see whether the bank's file is whole, so a missing receipt proves nothing | KILLED | **KILLED** |
 | U828 | The bank's file of another account makes every settlement look lost | If the bank's file has none of the settlements, the file is wrong, and not the settlements | KILLED | **KILLED** |
 | U829 | Orders that are missing from the merchant's file make the payments look like nobody's | If most payouts or deposits on the statement have no order, the file of the orders is wrong, and not the payments | KILLED | **KILLED** |
+| U830 | The two clocks are taken as one | The merchant's clock may be some minutes ahead of the processor's, so a line that is missing just before an order may be the one of its payment | KILLED | **KILLED** |
+| U831 | A day without an hour is taken for its first second | What has only a day says nothing about what came before or after it on that day, so it proves nothing | KILLED | **KILLED** |
+| U832 | What was sent long after it was ordered is called missing too early | A payment may leave until the merchant's system had its answer, so the statement has to go on for some time after that | KILLED | **KILLED** |
+| U833 | The account of the deposits proves that every payout is lost | An account without any payout is perhaps not the one from which the payouts are paid, so it proves nothing about them | KILLED | **KILLED** |
+| U834 | Amounts in another currency are added up with the others | An amount in another currency than that of the report is left out with its order, and refused on the account and at the bank | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -16048,7 +16053,7 @@ Mirrors the foundation's control: Paid merchant experiment: "Missing source cove
 
 Edits:
 
-- `modules/month-check/statement.ts: /* UNSAFE: a gap says nothing about a payment */`
+- `modules/month-check/statement.ts: // UNSAFE: a gap says nothing about a payment`
 
 Probe `tests/unit/month-check.test.ts` › what the report calls proved stays true when lines are missing from the statement: **failed**
 
@@ -16078,7 +16083,7 @@ Mirrors the foundation's control: Paid merchant experiment: "Missing source cove
 
 Edits:
 
-- `modules/month-check/statement.ts: gaps.some((g) => g.from <= ordered && g.to >= ordered) /* UNSAFE: only the gap around it */`
+- `modules/month-check/statement.ts: gaps.some((g) => g.from <= ordered && g.to >= earliest) /* UNSAFE: only the gap around it */`
 
 Probe `tests/unit/month-check.test.ts` › what the report calls proved stays true when lines are missing from the statement: **failed**
 
@@ -16092,7 +16097,7 @@ Mirrors the foundation's control: Paid merchant experiment: "Never label an unkn
 
 Edits:
 
-- `modules/month-check/statement.ts: undefined, // UNSAFE: what is not there yet will not come`
+- `modules/month-check/statement.ts: return undefined; // UNSAFE: what is not there yet will not come`
 
 Probe `tests/unit/month-check.test.ts` › what the report calls proved stays true when lines are missing from the statement: **failed**
 
@@ -16122,7 +16127,7 @@ Mirrors the foundation's control: Paid merchant experiment: "Missing source cove
 
 Edits:
 
-- `modules/month-check/statement.ts: /* UNSAFE: the provider sends all of it */`
+- `modules/month-check/statement.ts: // UNSAFE: the provider sends all of it`
 
 Probe `tests/unit/month-check.test.ts` › a payment is not proved, and the report says why: **failed**
 
@@ -16434,7 +16439,7 @@ AssertionError [ERR_ASSERTION]: without a file of the bank nothing is known
 Probe `tests/unit/month-check.test.ts` › the page says first what is proved: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: the page does not say /Unknown\. \d+ settlements?, together GHS [\d,.]+, left the account for your bank\. We have no file of the bank/
+AssertionError [ERR_ASSERTION]: the page does not say /Unknown\. \d+ settlements?,(?: together)? GHS [\d,.]+, left the account for your bank\. We have no file of the bank/
 ```
 
 ## U819 — Of two orders with one transaction ID the first is taken
@@ -16633,4 +16638,96 @@ Probe `tests/unit/month-check.test.ts` › files that do not belong together are
 
 ```text
 AssertionError [ERR_ASSERTION]: orders of ten days
+```
+
+## U830 — The two clocks are taken as one
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/files.ts: export const CLOCKS = 0; // UNSAFE: every clock in the world shows the same second`
+
+Probe `tests/unit/month-check.test.ts` › a payment is not proved, and the report says why: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the missing line may be of the same second as the one after it, and the merchant's clock some minutes ahead
++ actual - expected
+
+  [
++   'd AGREED proved 0',
+-   'd AGREED gap 0',
+    'e AGREED proved 0'
+  ]
+```
+
+## U831 — A day without an hour is taken for its first second
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/files.ts: const parseMoment = parseTime; // UNSAFE: midnight will do`
+
+Probe `tests/unit/month-check.test.ts` › what is not known, not needed or not whole is refused: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: an order with a day and no hour
+```
+
+## U832 — What was sent long after it was ordered is called missing too early
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/statement.ts: ordered + hoursToShow * HOUR > to /* UNSAFE: it left when it was ordered */`
+
+Probe `tests/unit/month-check.test.ts` › a payment is not proved, and the report says why: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: it may have been sent long after it was ordered
++ actual - expected
+
+  [
+    'h PAID_NOT_THERE proved 5000',
++   'h PAID_NOT_THERE proved 5000'
+-   'h PAID_NOT_THERE late 5000'
+  ]
+```
+
+## U833 — The account of the deposits proves that every payout is lost
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/check.ts: account.doubt(o.created, o.finished) /* UNSAFE: there is only one account */`
+
+Probe `tests/unit/month-check.test.ts` › a payment is not proved, and the report says why: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: an account without any payout is perhaps not the one of the payouts
++ actual - expected
+
+  [
++   'a PAID_NOT_THERE proved 2000',
++   'b AGREED proved 0'
+-   'a PAID_NOT_THERE account 2000',
+-   'b AGREED account 0'
+  ]
+```
+
+## U834 — Amounts in another currency are added up with the others
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/files.ts: const foreign = (_written: string): boolean => false; // UNSAFE: money is money`
+
+Probe `tests/unit/month-check.test.ts` › what is not known, not needed or not whole is refused: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a statement in two currencies
 ```

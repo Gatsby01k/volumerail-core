@@ -59,9 +59,9 @@ When | The provider calls it | Transaction | GHS
 17 Nov, 09:00 | Adjustment - Other | none | −3.00
 What these files cannot prove
 Why | Payments | GHS | What would settle it
-It was ordered before the statement begins | 1 | 11.00 | A statement that begins earlier
-Lines are missing from the statement after it was ordered | 2 | 25.00 | A new export without the gaps
-The statement ends too soon after it was ordered | 1 | 14.00 | A statement that goes on for a few days more
+It was ordered before the statement begins, or only minutes after | 1 | 11.00 | A statement that begins earlier
+Lines are missing from the statement after it was ordered, or only minutes before | 2 | 25.00 | A new export without the gaps
+The statement ends too soon after it was ordered or finished | 1 | 14.00 | A statement that goes on for a few days more
 Money came back, but the statement does not show that it left | 1 | 15.00 | A statement that begins earlier
 A movement that names no order has the same amount, and could belong to it | 1 | 16.00 | The provider's answer about that movement
 The findings one by one
@@ -99,7 +99,7 @@ W-7 / gone | 17.00 | paid | nothing | 17.00 | 19 days
 Order and transaction | Ordered | Your system | The account | At stake | Open for
 W-6 / lost | 16.00 | paid | nothing | 16.00 | 19 days
 W-1 / early | 11.00 | paid | nothing | 11.00 | 29 days
-If they went through another provider, tell us and we will take them out. If not, the player is still owed the money.
+If they went through another provider or account, tell us and we will take them out. If not, the player is still owed the money.
 Paid in your system, but the money came back
 The money left the account and was returned, so the player did not get it. Your system still says paid.
 1 payment looks like this, but these files cannot prove it:
@@ -110,7 +110,7 @@ Deposits counted, but the money never arrived
 Your system took these deposits for paid. The account never received them.
 Order and transaction | Ordered | Your system | The account | At stake | Open for
 D-1 / credited | 30.00 | paid | nothing | 30.00 | 16 days
-If they came through another provider, tell us and we will take them out. If not, find out why your system counted them.
+If they came through another provider or account, tell us and we will take them out. If not, find out why your system counted them.
 Deposits taken back by the provider
 The money arrived, and later the provider took the same amount out of the account again.
 Order and transaction | Ordered | Your system | The account | At stake | Open for
@@ -183,13 +183,13 @@ Half of 4 payouts had a final answer in your system within 5 min, and 95 of 100 
 What this report cannot say
 The account shows that money left it. Whether it reached the player's phone, only the provider can say.
 The statement ends on 30 Nov, 20:01. What came back after that is not in this report.
-A payment that was not on the statement 24 hours after it was ordered was taken as not there. Payments from the last 24 hours of the statement are therefore not proved.
+A payment that was not on the statement 24 hours after it was ordered or finished was taken as not there. Payments from the last 24 hours of the statement are therefore not proved.
 We took your orders as your system wrote them. A payment that is in neither file does not appear here.
-2 orders went through another provider and were left out.
+2 orders of another provider, account or currency were left out.
 Two missing lines that stood next to each other and cancelled each other out would not show in the balances, and would change no sum.
 The bank's file has no balances. A receipt that is missing from it looks like a settlement that never arrived. A receipt that names no settlement was matched by its amount and its day.
 Nobody told us how long your team worked on these payments, so the full cost is unknown.
-All times are UTC.
+All times are UTC. The clocks of the two systems were taken to differ by no more than five minutes.
 
 === Its list
 finding,proved,order_id,transaction_id,kind,your_system,ordered,on_the_account,at_stake,time_utc,lines_of_the_statement,other_payments,what_you_found_out
@@ -209,9 +209,9 @@ Paid more than once,yes,W-9,again-1,payout,failed,19.00,19.00,19.00,2026-11-12 1
 "Failed in your system, but the money left",yes,F-12,left-12,payout,failed,40.12,40.12,40.12,2026-11-20 10:12:00,42,,
 "Failed in your system, but the money left",yes,F-13,left-13,payout,failed,40.13,40.13,40.13,2026-11-20 10:13:00,43,,
 "Failed in your system, but the money left",yes,F-14,left-14,payout,failed,40.14,40.14,40.14,2026-11-20 10:14:00,44,,
-"Failed in your system, but the money left",no: lines are missing from the statement after it was ordered,W-3,before-2,payout,failed,13.00,13.00,13.00,2026-11-06 10:00:00,5,,
+"Failed in your system, but the money left","no: lines are missing from the statement after it was ordered, or only minutes before",W-3,before-2,payout,failed,13.00,13.00,13.00,2026-11-06 10:00:00,5,,
 "Paid in your system, but not on the account",yes,W-7,gone,payout,paid,17.00,0.00,17.00,2026-11-11 11:00:00,,,
-"Paid in your system, but not on the account",no: it was ordered before the statement begins,W-1,early,payout,paid,11.00,0.00,11.00,2026-11-01 10:00:00,,,
+"Paid in your system, but not on the account","no: it was ordered before the statement begins, or only minutes after",W-1,early,payout,paid,11.00,0.00,11.00,2026-11-01 10:00:00,,,
 "Paid in your system, but not on the account","no: a movement that names no order has the same amount, and could belong to it",W-6,lost,payout,paid,16.00,0.00,16.00,2026-11-11 10:00:00,,,
 "Paid in your system, but the money came back","no: money came back, but the statement does not show that it left",W-5,half,payout,paid,15.00,-15.00,15.00,2026-11-10 10:00:00,7,,
 "Deposits counted, but the money never arrived",yes,D-1,credited,collection,paid,30.00,0.00,30.00,2026-11-14 10:00:00,,,
@@ -222,8 +222,8 @@ Another amount than the one ordered,yes,D-6,other,collection,paid,35.00,30.00,5.
 "Your system still waits, but no money has left",yes,W-11,open-2,payout,open,21.00,0.00,21.00,2026-11-13 11:00:00,,,
 "Deposits without an answer, and without money",yes,D-2,waits-1,collection,open,31.00,0.00,0.00,2026-11-14 11:00:00,,,
 "Deposits without an answer, and without money",yes,D-3,waits-2,collection,open,32.00,0.00,0.00,2026-11-14 12:00:00,,,
-"Looks right, but these files cannot prove it",no: lines are missing from the statement after it was ordered,W-2,before-1,payout,paid,12.00,12.00,,2026-11-03 10:00:00,4,,
-"Looks right, but these files cannot prove it",no: the statement ends too soon after it was ordered,W-4,late,payout,paid,14.00,14.00,,2026-11-30 20:00:00,62,,
+"Looks right, but these files cannot prove it","no: lines are missing from the statement after it was ordered, or only minutes before",W-2,before-1,payout,paid,12.00,12.00,,2026-11-03 10:00:00,4,,
+"Looks right, but these files cannot prove it",no: the statement ends too soon after it was ordered or finished,W-4,late,payout,paid,14.00,14.00,,2026-11-30 20:00:00,62,,
 A movement that no order explains,yes,,nobody,payout,,,16.00,16.00,2026-11-11 10:30:00,8,,
 A movement that no order explains,yes,,new-01,collection,,,50.01,50.01,2026-11-21 11:01:00,45,,
 A movement that no order explains,yes,,new-02,refund,,,50.02,50.02,2026-11-21 11:02:00,46,,
@@ -272,13 +272,13 @@ Payout PawaPay fees | 1 | 2,000
 Your team: 1 minute on payments that somebody had to look into | 1 | 150
 Together | | 2,150
 1 payment went through as ordered. It cost you UGX 2,150: 2,000 in fees and 150 for your team. The fees were 0.2 % of the money that went through, UGX 1,250,000.
-For 1 of the 1 payment that your team looked into, the statement already had the answer. They took 1 of the 1 minute, which is the most that anybody could have saved by having the statement at hand at once.
+For 1 of the 1 payment that your team looked into, the statement already had the answer. It took 1 of the 1 minute, which is the most that anybody could have saved by having the statement at hand at once.
 How long your system waited
 Half of 1 payout had a final answer in your system within 1 h, and 95 of 100 within 1 h. The longest wait was 1 h.
 What this report cannot say
 The account shows that money left it. Whether it reached the player's phone, only the provider can say.
 The statement ends on 3 Mar, 00:00. What came back after that is not in this report.
-A payment that was not on the statement 24 hours after it was ordered was taken as not there. Payments from the last 24 hours of the statement are therefore not proved.
+A payment that was not on the statement 24 hours after it was ordered or finished was taken as not there. Payments from the last 24 hours of the statement are therefore not proved.
 We took your orders as your system wrote them. A payment that is in neither file does not appear here.
 Two missing lines that stood next to each other and cancelled each other out would not show in the balances, and would change no sum.
-All times are UTC.
+All times are UTC. The clocks of the two systems were taken to differ by no more than five minutes.

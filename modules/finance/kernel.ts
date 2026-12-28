@@ -1,12 +1,15 @@
 // Kernel client: runs one protected vr_api command per transaction for one bound login.
 //
+// * A command is one message. The server runs it, commits, and answers once for both. So nothing goes over the network while the
+//   command holds its locks, and a client that is slow, or has stopped, holds nobody up.
 // * Identity is the PostgreSQL login (session_user); a pool serves exactly one login, so a reused
 //   connection can never carry another tenant's context.
+// * A book has one writer. More sessions than a few only wait for it in the server, and each has plans and memory of its own.
 // * Retries on serialization failure (40001) and deadlock (40P01) repeat the SAME command with
 //   the SAME identity (idempotency key, instruction id, observation id), so a retry can only
 //   replay, never duplicate.
-// * If the connection is lost after COMMIT was sent, the outcome is unknown: OutcomeUnknownError is
-//   thrown and the caller must repeat the same command to learn the result. It never guesses.
+// * If the connection is lost after the command was sent, or the server breaks down, the outcome is unknown: OutcomeUnknownError
+//   is thrown and the caller must repeat the same command to learn the result. It never guesses.
 
 import pg from 'pg';
 import type { Pool, PoolClient, PoolConfig } from 'pg';
@@ -53,6 +56,9 @@ const PARAM = /^p_[a-z0-9_]{1,60}$/;
 
 export const RETRYABLE = new Set(['40001', '40P01']);
 
+/** Sessions that a client opens at most, unless its configuration says otherwise. The commands above that wait their turn. */
+export const SESSIONS = 2;
+
 /** The database refused or failed the command; nothing was committed. */
 export class KernelError extends Error {
   override name = 'KernelError';
@@ -65,12 +71,12 @@ export class KernelError extends Error {
   }
 }
 
-/** COMMIT was sent but its result never arrived. Repeat the same command to learn the outcome. */
+/** The command was sent, and nobody can say whether it was committed. Repeat the same command to learn the outcome. */
 export class OutcomeUnknownError extends Error {
   override name = 'OutcomeUnknownError';
   readonly command: string;
   constructor(command: string, options?: { cause?: unknown }) {
-    super(`${command}: connection lost after COMMIT was sent; outcome unknown, repeat the same command`, options);
+    super(`${command}: connection lost after the command was sent; outcome unknown, repeat the same command`, options);
     this.command = command;
   }
 }
@@ -82,20 +88,13 @@ export interface KernelOptions {
   maxAttempts?: number;
   /** Default READ COMMITTED with explicit row locks. REPEATABLE READ exists to test retries. */
   isolation?: Isolation;
-  /** Test hook: runs inside the transaction before the command. */
+  /** Test hook: runs inside the transaction before the command. With a hook, BEGIN, the command and COMMIT are messages of their own. */
   beforeCommand?: (client: PoolClient, command: Command, attempt: number) => Promise<void>;
   /** Test hook: runs inside the transaction after the command, before COMMIT. */
   beforeCommit?: (client: PoolClient, command: Command, attempt: number) => Promise<void>;
 }
 
 export type Args = readonly unknown[] | Readonly<Record<string, unknown>>;
-
-interface PgError {
-  code?: string;
-  message?: string;
-}
-
-const isSqlState = (code: unknown): code is string => typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code);
 
 export class Kernel {
   readonly pool: Pool;
@@ -104,7 +103,11 @@ export class Kernel {
   private closed = false;
 
   constructor(config: PoolConfig & { user: string }, options: KernelOptions = {}) {
-    this.pool = new pg.Pool({ max: 10, idleTimeoutMillis: 5_000, ...config });
+    // The level is the client's for the whole session, whatever is set for the login, the database or the server.
+    const level = `-c default_transaction_isolation=${(options.isolation ?? 'READ COMMITTED').replace(' ', '\\ ')}`;
+    this.pool = new pg.Pool({
+      max: SESSIONS, idleTimeoutMillis: 5_000, ...config, options: config.options ? `${config.options} ${level}` : level,
+    });
     // An idle client that dies (server restart, terminated backend) must not crash the process.
     this.pool.on('error', () => undefined);
     this.login = config.user;
@@ -130,41 +133,62 @@ export class Kernel {
   }
 
   private async once<T>(command: Command, text: string, values: unknown[], attempt: number): Promise<T> {
-    const client = await this.pool.connect();
+    const client = await this.pool.connect().catch((err: Error) => {
+      // Nothing was sent, so nothing was committed.
+      throw new KernelError(command, err instanceof pg.DatabaseError ? err.code ?? 'XX000' : 'CONN', `not sent: ${err.message}`, { cause: err });
+    });
     // A lost connection reaches a checked-out client twice: as the running query's error (handled
     // below) and as an 'error' event, which would crash the process if nobody listened.
     let lost: Error | undefined;
     const onError = (err: Error): void => { lost = err; };
     client.on('error', onError);
-    let phase: 'begin' | 'hook' | 'command' | 'commit' = 'begin';
+    const { beforeCommand, beforeCommit } = this.options;
+    /** 'sent': what commits has left, and only its answer says whether it did. */
+    let phase: 'begin' | 'hook' | 'command' | 'sent' = 'begin';
+    let open = false;
     let broken: Error | undefined;
     try {
-      await client.query(`BEGIN ISOLATION LEVEL ${this.options.isolation ?? 'READ COMMITTED'}`);
+      if (!beforeCommand && !beforeCommit) {
+        phase = 'sent';
+        return (await client.query<{ result: T }>(text, values)).rows[0]!.result;
+      }
+      await client.query('BEGIN');
+      open = true;
       phase = 'hook';
-      await this.options.beforeCommand?.(client, command, attempt);
+      await beforeCommand?.(client, command, attempt);
       phase = 'command';
       const r = await client.query<{ result: T }>(text, values);
       phase = 'hook';
-      await this.options.beforeCommit?.(client, command, attempt);
-      phase = 'commit';
+      await beforeCommit?.(client, command, attempt);
+      phase = 'sent';
       await client.query('COMMIT');
       return r.rows[0]!.result;
     } catch (err) {
-      const e = err as PgError;
-      if (phase === 'commit' && !isSqlState(e.code)) {
-        // COMMIT left the client but no answer came back: it may or may not have committed.
+      if (err instanceof TypeError) {
+        // A value that cannot be written: a mistake of the program, and the command has not run.
+        broken = err;
+        throw err;
+      }
+      // What the server says has a class of its own. Errors of the network have codes too, and EPIPE looks like an SQLSTATE.
+      const refusal = err instanceof pg.DatabaseError ? err : undefined;
+      if (phase === 'sent' && (!refusal || refusal.severity === 'PANIC')) {
+        // No answer came back, or the server broke down, perhaps while it wrote the commit: it may or may not have committed.
         broken = err as Error;
         throw new OutcomeUnknownError(command, { cause: err });
       }
-      try {
-        await client.query('ROLLBACK');
-      } catch (rollbackErr) {
-        broken = rollbackErr as Error;
+      if (refusal && refusal.severity !== 'ERROR') {
+        broken = refusal; // the session has ended with it
+      } else if (open) {
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackErr) {
+          broken = rollbackErr as Error;
+        }
       }
-      if (isSqlState(e.code)) throw new KernelError(command, e.code, e.message ?? '', { cause: err });
+      if (refusal) throw new KernelError(command, refusal.code ?? 'XX000', refusal.message, { cause: err });
       if (phase === 'hook') throw err;
       // The connection failed before COMMIT was sent: the server rolls the transaction back.
-      throw new KernelError(command, 'CONN', `not committed: ${e.message ?? String(err)}`, { cause: err });
+      throw new KernelError(command, 'CONN', `not committed: ${(err as Error).message}`, { cause: err });
     } finally {
       client.removeListener('error', onError);
       client.release(broken ?? lost);

@@ -141,6 +141,9 @@ const T = {
   continued: 'tests/postgres/continued-comparison.test.ts',
   completeStatements: 'tests/postgres/complete-statements.test.ts',
   heldBooks: 'tests/postgres/held-books.test.ts',
+  durability: 'tests/postgres/durability.test.ts',
+  client: 'tests/unit/kernel-client.test.ts',
+  worker: 'tests/unit/evidence-worker.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -690,6 +693,10 @@ const ONE_PERIOD: Probe = { file: T.boundedReads, test: 'a comparison reads its 
 const ONE_PLAN: Probe = { file: T.boundedReads, test: 'has one plan for all values' };
 const QUIET_MOMENT: Probe = { file: T.boundedReads, test: 'an acceptance reads no payment of others' };
 const NEW_DATABASE: Probe = { file: T.boundedReads, test: 'nor in a new database', large: true };
+// The kernel client sends a command as one message, and the server commits it before it answers.
+const CLIENT = 'modules/finance/kernel.ts';
+const POSTING = 'Financial specification §3 (posting procedure): "Retry serialization/deadlock failures with bounded jitter using the same '
+              + 'command identity; perform no network calls inside the transaction or a database retry closure"';
 const SAME_NAMES: Probe = { file: T.boundedReads, test: 'a line is looked up among those of its merchant', large: true };
 const DB_SEQUENCE = 'Data model: "Auditable time includes `occurred_at`, `observed_at`, `recorded_at`, DB sequence and source '
                   + 'watermark; client wall clocks never order financial truth"';
@@ -10195,6 +10202,111 @@ const LISTED: UnsafeVariant[] = [
       replace: 'ELSE vr.receipt_order_held(x) END) IS NULL /* UNSAFE */',
     }],
     probes: [EXACT_BATCH],
+    expect: 'killed',
+  },
+  // -- one message for a command ------------------------------------------------------------------------------------------------
+  {
+    id: 'U751',
+    title: 'The client commits a command with a message of its own',
+    property: 'Nobody holds a book while something goes over the network',
+    foundation: POSTING,
+    edits: [{
+      kind: 'source', file: CLIENT,
+      find: 'if (!beforeCommand && !beforeCommit) {',
+      replace: 'if (attempt === 0) { // UNSAFE: BEGIN, the command and COMMIT, each waits for the answer to the one before',
+    }],
+    probes: [{ file: T.durability, test: 'a client that has stopped holds nobody up' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U752',
+    title: 'A session keeps the isolation level that is set for its login',
+    property: 'A command runs at the level that the kernel is written for',
+    foundation: POSTING,
+    edits: [{
+      kind: 'source', file: CLIENT,
+      find: 'options: config.options ? `${config.options} ${level}` : level,',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [{ file: T.durability, test: 'a command runs READ COMMITTED, whatever level is set for its login' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U753',
+    title: 'A command without an answer counts as one that was not committed',
+    property: 'What nobody knows is not reported as a refusal',
+    foundation: POSTING,
+    edits: [{
+      kind: 'source', file: CLIENT,
+      find: "if (phase === 'sent' && (!refusal || refusal.severity === 'PANIC')) {",
+      replace: "if (phase === 'sent' && !refusal && open) { // UNSAFE",
+    }],
+    probes: [{ file: T.durability, test: 'a command whose answer was lost after the commit' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U754',
+    title: 'A broken pipe counts as an answer of the server',
+    property: 'What nobody knows is not reported as a refusal',
+    foundation: POSTING,
+    edits: [{
+      kind: 'source', file: CLIENT,
+      find: 'const refusal = err instanceof pg.DatabaseError ? err : undefined;',
+      replace: "const refusal = /^[0-9A-Z]{5}$/.test((err as { code?: string }).code ?? '') ? err as pg.DatabaseError : undefined; // UNSAFE",
+    }],
+    probes: [{ file: T.client, test: 'an error of the network is no answer' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U755',
+    title: 'The evidence worker takes a command that failed for a refusal',
+    property: 'Only the kernel refuses evidence; what failed is asked for again',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'const REFUSES = /^VR\\d{3}$/;',
+      replace: 'const REFUSES = /^/; // UNSAFE: whatever the database says',
+    }],
+    probes: [{ file: T.processor, test: 'a session that ends while it recognises a payment says nothing against it' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U756',
+    title: 'A statement is compared although a command for one of its lines failed',
+    property: 'A break is what the statement and the books say, not what went wrong on the way',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'if (failed) throw new Error(',
+      replace: 'if (failed && taken.length === 0) throw new Error( // UNSAFE\n      ',
+    }],
+    probes: [{ file: T.worker, test: 'a statement is not compared while a command for one of its lines fails' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U757',
+    title: 'The last words of a server that breaks down count as a refusal',
+    property: 'What nobody knows is not reported as a refusal',
+    foundation: POSTING,
+    edits: [{
+      kind: 'source', file: CLIENT,
+      find: "(!refusal || refusal.severity === 'PANIC')",
+      replace: '!refusal /* UNSAFE */',
+    }],
+    probes: [{ file: T.client, test: 'a server that breaks down may have committed' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U758',
+    title: 'A value that cannot be written leaves the outcome unknown',
+    property: 'What is known is not reported as unknown, or a program repeats its own mistake',
+    foundation: POSTING,
+    edits: [{
+      kind: 'source', file: CLIENT,
+      find: 'if (err instanceof TypeError) {',
+      replace: 'if (err instanceof TypeError && open) { // UNSAFE',
+    }],
+    probes: [{ file: T.durability, test: 'a value that cannot be written is a mistake of the program' }],
     expect: 'killed',
   },
 ];

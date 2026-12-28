@@ -1,0 +1,265 @@
+// One month compared: what the merchant's own system says about every payment, and what the processor's account shows of it.
+//
+// Two rules hold everywhere (VolumeRail Master Foundation v1.2.0, "Paid merchant experiment"): an unknown payment is never called
+// failed, and a source that is missing or not whole counts as unknown, never as a success. So a finding is proved only if nothing
+// about this payment can be missing from the statement, and otherwise it says why it is not. Nothing here is a guess.
+
+import { DAY, HOUR, Refused, sameId, USUAL, type Files, type Order, type OrderKind, type Receipt, type Said, type Settings, type StatementLine } from './files.ts';
+import { effect, follow, type Account, type Doubt } from './statement.ts';
+
+export type Code =
+  | 'AGREED'
+  // money that went out
+  | 'PAID_TWICE' | 'FAILED_BUT_LEFT' | 'PAID_NOT_THERE' | 'PAID_CAME_BACK' | 'OPEN_LEFT' | 'OPEN_CAME_BACK' | 'OPEN_NEVER_LEFT'
+  // money that came in
+  | 'CREDITED_NO_MONEY' | 'ARRIVED_UNNOTICED' | 'TAKEN_BACK' | 'RECEIVED_TWICE' | 'OPEN_NOTHING_CAME'
+  // either
+  | 'OTHER_AMOUNT';
+
+/** What the account shows of a payment: nothing, its amount once, all of it back again, its amount more than once, or something else. */
+type Shown = 'nothing' | 'once' | 'back' | 'more' | 'other';
+
+const OUT: Record<Said, Record<Shown, Code>> = {
+  paid: { nothing: 'PAID_NOT_THERE', once: 'AGREED', back: 'PAID_CAME_BACK', more: 'PAID_TWICE', other: 'OTHER_AMOUNT' },
+  failed: { nothing: 'AGREED', once: 'FAILED_BUT_LEFT', back: 'AGREED', more: 'FAILED_BUT_LEFT', other: 'FAILED_BUT_LEFT' },
+  open: { nothing: 'OPEN_NEVER_LEFT', once: 'OPEN_LEFT', back: 'OPEN_CAME_BACK', more: 'PAID_TWICE', other: 'OTHER_AMOUNT' },
+};
+const IN: Record<Said, Record<Shown, Code>> = {
+  paid: { nothing: 'CREDITED_NO_MONEY', once: 'AGREED', back: 'TAKEN_BACK', more: 'RECEIVED_TWICE', other: 'OTHER_AMOUNT' },
+  failed: { nothing: 'AGREED', once: 'ARRIVED_UNNOTICED', back: 'AGREED', more: 'ARRIVED_UNNOTICED', other: 'ARRIVED_UNNOTICED' },
+  open: { nothing: 'OPEN_NOTHING_CAME', once: 'ARRIVED_UNNOTICED', back: 'OPEN_NOTHING_CAME', more: 'ARRIVED_UNNOTICED', other: 'ARRIVED_UNNOTICED' },
+};
+
+export interface Item {
+  code: Code;
+  /** why the files cannot prove it; nothing if they do */
+  doubt?: Doubt;
+  order: Order;
+  lines: StatementLine[];
+  /** what left the account for good, or arrived on it for good */
+  net: bigint;
+  /** the money that hangs on it */
+  amount: bigint;
+  /** the other payments for the same order, when more than one of them left the account */
+  others: string[];
+}
+
+/** Where a payment stands. What is not proved stands apart, whatever it looks like. */
+export type Standing = 'agreed' | 'contradicted' | 'open' | 'unproved';
+export const standing = (i: Item): Standing =>
+  i.doubt ? 'unproved' : i.code === 'AGREED' ? 'agreed' : i.code.startsWith('OPEN_') ? 'open' : 'contradicted';
+
+export interface Settlement {
+  line: StatementLine;
+  receipts: Receipt[];
+  received: bigint;
+  /** early: the bank's file ends before it had to arrive. unknown: there is no file of the bank. */
+  outcome: 'received' | 'late' | 'differs' | 'missing' | 'returned' | 'early' | 'unknown';
+  /** days from the settlement to its last receipt, or to the end of the bank's file */
+  days: number;
+}
+
+export interface Report {
+  settings: Settings;
+  account: Account;
+  /** the statement speaks until here, so ages are counted to it */
+  asOf: number;
+  /** every payment that was ordered in the month */
+  items: Item[];
+  elsewhere: number;
+  /** movements of the month for which the merchant has no order, and those that an order from before the file could explain */
+  unexplained: StatementLine[];
+  older: StatementLine[];
+  /** the processor's own corrections */
+  corrections: StatementLine[];
+  settlements: Settlement[];
+  /** money at the bank that no settlement explains */
+  strays: Receipt[];
+  fees: { type: string; count: number; sum: bigint }[];
+  cases?: { count: number; minutes: number; answered: { count: number; minutes: number } };
+  /** how long the merchant's own system waited for the end of a payout, in milliseconds */
+  waits?: { count: number; half: number; most: number; longest: number };
+}
+
+const BASE: Partial<Record<StatementLine['kind'], OrderKind>> = {
+  payout: 'payout', payout_return: 'payout', refund: 'refund', refund_return: 'refund', collection: 'collection', collection_return: 'collection',
+};
+const total = <T>(all: readonly T[], of: (x: T) => bigint): bigint => all.reduce((sum, x) => sum + of(x), 0n);
+const distance = (a: bigint, b: bigint): bigint => (a > b ? a - b : b - a);
+
+function judge(order: Order, lines: StatementLine[], doubt: Doubt | undefined): Item {
+  // By the direction and not by the name: a correction by the provider that names this payment is a part of it too.
+  const went = lines.filter((l) => l.sign === USUAL[order.kind]);
+  const back = lines.filter((l) => l.sign === -USUAL[order.kind]);
+  const net = total(went, (l) => l.amount) - total(back, (l) => l.amount);
+  const shown: Shown = lines.length === 0 ? 'nothing' : net === 0n || went.length === 0 ? 'back' : net === order.amount ? 'once'
+    : net > order.amount && net % order.amount === 0n && went.length > 1 ? 'more' : 'other';
+  const code = (order.kind === 'collection' ? IN : OUT)[order.said][shown];
+  const amount = code === 'AGREED' || code === 'OPEN_NOTHING_CAME' ? 0n
+    : code === 'FAILED_BUT_LEFT' || code === 'OPEN_LEFT' || code === 'ARRIVED_UNNOTICED' ? net
+      : shown === 'more' || shown === 'other' ? distance(net, order.amount) : order.amount;
+  return { code, doubt: doubt ?? (back.length > 0 && went.length === 0 ? 'half' : undefined), order, lines, net, amount, others: [] };
+}
+
+/**
+ * A movement that names no order could belong to a payment of the same amount: a payout to one that seems never to have left, as long as
+ * it came soon enough after the order, and a return, whenever it came, to one that seems to have left for good. A correction by the
+ * provider could be about any kind of payment. So these payments are not proved.
+ */
+function suspect(items: Item[], strangers: StatementLine[], soon: number): void {
+  const times = new Map<string, number[]>();
+  const key = (kind: OrderKind, sign: number, amount: bigint): string => `${kind} ${sign} ${amount}`;
+  for (const l of strangers) {
+    for (const kind of BASE[l.kind] ? [BASE[l.kind]!] : ['payout', 'refund', 'collection'] as const) {
+      for (const sign of l.sign === 0 ? [1, -1] : [l.sign]) {
+        const k = key(kind, sign, l.amount);
+        times.set(k, [...times.get(k) ?? [], l.time]);
+      }
+    }
+  }
+  for (const i of items) {
+    const { kind, amount, created } = i.order;
+    const between = (k: string, until: number): boolean => times.get(k)?.some((t) => t >= created && t <= until) ?? false;
+    if (i.lines.length === 0 ? between(key(kind, USUAL[kind], amount), created + soon)
+      : i.net > 0n && i.lines.some((l) => between(key(kind, -USUAL[kind], l.amount), Infinity))) i.doubt ??= 'stranger';
+  }
+}
+
+/**
+ * One order may have several payments, because a payout that seemed to have failed was made again. If more left the account than the
+ * order asks for, the surplus is named once: on the payments that the merchant thinks have failed or are open, else on the later ones.
+ */
+function paidMoreThanOnce(items: Item[]): void {
+  const orders = new Map<string, Item[]>();
+  for (const i of items) if (i.order.kind === 'payout' && i.net > 0n) orders.set(i.order.order, [...orders.get(i.order.order) ?? [], i]);
+  const rank: Record<Said, number> = { failed: 0, open: 1, paid: 2 };
+  for (const paid of orders.values()) {
+    const due = paid.reduce((most, i) => { const d = i.order.debt ?? i.order.amount; return d > most ? d : most; }, 0n);
+    let surplus = total(paid, (i) => i.net) - due;
+    const doubt = paid.find((i) => i.doubt)?.doubt;
+    for (const i of paid.toSorted((a, b) => rank[a.order.said] - rank[b.order.said] || b.order.created - a.order.created).slice(0, -1)) {
+      if (surplus <= 0n) break;
+      Object.assign(i, { code: 'PAID_TWICE', doubt, amount: i.net < surplus ? i.net : surplus, others: paid.filter((o) => o !== i).map((o) => o.order.transaction) });
+      surplus -= i.net;
+    }
+  }
+}
+
+const day = (t: number): number => Math.floor(t / DAY);
+
+/** Which receipt at the bank belongs to which settlement: by its reference if the bank shows one, else by the same amount, oldest first. */
+function atTheBank(sent: StatementLine[], returned: StatementLine[], files: Files): { settlements: Settlement[]; strays: Receipt[] } {
+  const { bank, settings } = files;
+  const free = new Set(bank?.toSorted((a, b) => a.time - b.time));
+  const back = new Set(returned);
+  const receipts = new Map<StatementLine, Receipt[]>();
+  for (const s of sent) {
+    const id = sameId(s.transaction);
+    const named = id.length < 4 ? [] : [...free].filter((r) => sameId(r.reference).includes(id));
+    named.forEach((r) => free.delete(r));
+    receipts.set(s, named);
+  }
+  for (const s of sent) {
+    if (receipts.get(s)!.length > 0) continue;
+    const match = [...free].find((r) => r.amount === s.amount && day(r.time) >= day(s.time) && day(r.time) <= day(s.time) + 31);
+    if (match) {
+      free.delete(match);
+      receipts.set(s, [match]);
+    }
+  }
+  const due = settings.settlementDays;
+  const settlements = sent.map((line): Settlement => {
+    const got = receipts.get(line)!;
+    const received = total(got, (r) => r.amount);
+    const later = got.length > 0 ? [] : [...back].filter((b) => b.amount === line.amount && b.time >= line.time);
+    const cancelled = later.find((b) => line.transaction !== '' && sameId(b.transaction) === sameId(line.transaction)) ?? later[0];
+    if (cancelled) back.delete(cancelled);
+    const until = got.length > 0 ? Math.max(...got.map((r) => day(r.time))) : day((settings.bank?.to ?? line.time + DAY) - 1);
+    const days = until - day(line.time);
+    const outcome = cancelled ? 'returned' : !bank ? 'unknown' : got.length === 0 ? (days <= (due ?? 3) ? 'early' : 'missing')
+      : received !== line.amount ? 'differs' : due !== undefined && days > due ? 'late' : 'received';
+    return { line, receipts: got, received, outcome, days };
+  });
+  return { settlements, strays: [...free].filter((r) => r.time >= settings.from && r.time < settings.to) };
+}
+
+export function checkMonth(files: Files): Report {
+  const { settings, orders, statement, cases } = files;
+  const account = follow(statement, settings.statement, settings.hoursToShow);
+  if (account.gaps.length > 5 && account.gaps.length * 10 > account.lines.length) {
+    throw new Refused([`${settings.statement.file}: in ${account.gaps.length} of ${account.lines.length} lines the balance does not follow from the amount. `
+      + 'So many cannot be missing lines: a column or a type must mean something else than the settings say']);
+  }
+
+  // Every movement that is about a payment goes to the order that it names, or to the strangers.
+  const shown = new Map(orders.map((o): [string, { kind: OrderKind; lines: StatementLine[] }] => [sameId(o.transaction), { kind: o.kind, lines: [] }]));
+  const strangers: StatementLine[] = [];
+  for (const l of account.lines) {
+    if (!BASE[l.kind] && l.kind !== 'other') continue;
+    const order = shown.get(sameId(l.transaction));
+    if (order && (l.kind === 'other' || BASE[l.kind] === order.kind)) order.lines.push(l);
+    else strangers.push(l);
+  }
+  const all = orders.map((o) => judge(o, shown.get(sameId(o.transaction))!.lines, account.doubt(o.created)));
+  suspect(all, strangers, settings.hoursToShow * HOUR);
+  paidMoreThanOnce(all);
+  const inMonth = (t: number): boolean => t >= settings.from && t < settings.to;
+  const items = all.filter((i) => inMonth(i.order.created));
+
+  // Files that do not belong together would make every payment look lost. That is a mistake in the files, not a finding.
+  const paid = items.filter((i) => i.order.said === 'paid');
+  const found = paid.filter((i) => i.lines.length > 0);
+  if (paid.length >= 10 && found.length * 2 < paid.length) {
+    throw new Refused([`only ${found.length} of ${paid.length} paid orders are on the statement under their transaction ID. The two files use `
+      + 'different IDs, or belong to different accounts or months. Compare one payment by hand']);
+  }
+  const odd = found.filter((i) => i.code === 'OTHER_AMOUNT');
+  if (found.length >= 10 && odd.length * 2 > found.length) {
+    throw new Refused([`${odd.length} of ${found.length} payments have another amount on the statement than in the orders. `
+      + 'One of the two files must count something else, such as the fee']);
+  }
+  const before = found.filter((i) => i.lines.every((l) => l.time < i.order.created - 60_000));
+  if (found.length >= 10 && before.length * 2 > found.length) {
+    throw new Refused([`${before.length} of ${found.length} payments are on the statement before they were ordered. One of the two files is not in UTC`]);
+  }
+  const again = items.filter((i) => i.others.length > 0);
+  if (again.length >= 10 && again.length * 10 > found.length) {
+    throw new Refused([`${again.length} of ${found.length} payments share their order with another one that was paid. An order_id has to name one debt, `
+      + 'not a player or a day. If orders are paid in parts, give the column order_amount as well']);
+  }
+
+  const month = account.lines.filter((l) => inMonth(l.time));
+  const orphans = strangers.filter((l) => inMonth(l.time) && BASE[l.kind]);
+  const early = (l: StatementLine): boolean => l.time < settings.orders.from + settings.hoursToShow * HOUR;
+
+  const { settlements, strays } = atTheBank(month.filter((l) => l.kind === 'settlement'), account.lines.filter((l) => l.kind === 'settlement_return'), files);
+
+  const fees = new Map<string, { type: string; count: number; sum: bigint }>();
+  const charge = (type: string, sum: bigint): void => {
+    const f = fees.get(type) ?? { type, count: 0, sum: 0n };
+    fees.set(type, { type, count: f.count + 1, sum: f.sum + sum });
+  };
+  for (const l of month) {
+    if (l.kind === 'fee' || l.kind === 'fee_return') charge(l.type, -effect({ ...l, fee: 0n }));
+    if (l.fee > 0n) charge(`${l.type}: fee in the same line`, l.fee);
+  }
+
+  const byId = new Map(all.map((i) => [sameId(i.order.transaction), i]));
+  const minutes = (some: typeof cases): number => (some ?? []).reduce((sum, c) => sum + c.minutes, 0);
+  // Money that has left without a final answer is not an answer.
+  const answered = cases?.filter((c) => { const i = byId.get(sameId(c.transaction)); return i !== undefined && !i.doubt && i.code !== 'OPEN_LEFT'; });
+
+  const waits = items.filter((i) => i.order.kind === 'payout' && i.order.finished !== undefined)
+    .map((i) => i.order.finished! - i.order.created).filter((w) => w >= 0).sort((a, b) => a - b);
+  const rank = (share: number): number => waits[Math.ceil(share * waits.length) - 1]!;
+
+  return {
+    settings, account, asOf: account.to, items, elsewhere: files.elsewhere,
+    unexplained: orphans.filter((l) => !early(l)), older: orphans.filter(early),
+    corrections: month.filter((l) => l.kind === 'other'),
+    settlements, strays,
+    fees: [...fees.values()].sort((a, b) => (a.sum < b.sum ? 1 : -1)),
+    cases: cases && { count: cases.length, minutes: minutes(cases), answered: { count: answered!.length, minutes: minutes(answered) } },
+    waits: waits.length ? { count: waits.length, half: rank(0.5), most: rank(0.95), longest: waits.at(-1)! } : undefined,
+  };
+}

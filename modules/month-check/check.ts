@@ -4,7 +4,7 @@
 // failed, and a source that is missing or not whole counts as unknown, never as a success. So a finding is proved only if nothing
 // about this payment can be missing from the statement, and otherwise it says why it is not. Nothing here is a guess.
 
-import { DAY, HOUR, Refused, sameId, USUAL, type Files, type Order, type OrderKind, type Receipt, type Said, type Settings, type StatementLine } from './files.ts';
+import { DAY, HOUR, Refused, sameId, USUAL, type Case, type Files, type Order, type OrderKind, type Receipt, type Said, type Settings, type StatementLine } from './files.ts';
 import { effect, follow, type Account, type Doubt } from './statement.ts';
 
 export type Code =
@@ -97,7 +97,7 @@ function judge(order: Order, lines: StatementLine[], doubt: Doubt | undefined): 
   // If more came back than went, no money of this payment left or arrived, whatever the merchant's system says of it.
   const code = net < 0n && went.length > 0 ? 'OTHER_AMOUNT' : (order.kind === 'collection' ? IN : OUT)[order.said][shown];
   const amount = code === 'AGREED' || code === 'OPEN_NOTHING_CAME' ? 0n
-    : code === 'FAILED_BUT_LEFT' || code === 'OPEN_LEFT' || code === 'ARRIVED_UNNOTICED' ? net : order.said === 'failed' ? distance(net, 0n)
+    : code === 'ARRIVED_UNNOTICED' ? net : order.said === 'failed' ? distance(net, 0n)
       : shown === 'more' || shown === 'other' ? distance(net, order.amount) : order.amount;
   return { code, doubt: doubt ?? (back.length > 0 && went.length === 0 ? 'half' : undefined), order, lines, net, amount, others: [] };
 }
@@ -112,10 +112,8 @@ function suspect(items: Item[], strangers: StatementLine[], soon: number): void 
   const key = (kind: OrderKind, sign: number, amount: bigint): string => `${kind} ${sign} ${amount}`;
   for (const l of strangers) {
     for (const kind of BASE[l.kind] ? [BASE[l.kind]!] : ['payout', 'refund', 'collection'] as const) {
-      for (const sign of l.sign === 0 ? [1, -1] : [l.sign]) {
-        const k = key(kind, sign, l.amount);
-        times.set(k, [...times.get(k) ?? [], l.time]);
-      }
+      const k = key(kind, l.sign, l.amount);
+      times.set(k, [...times.get(k) ?? [], l.time]);
     }
   }
   for (const i of items) {
@@ -148,40 +146,57 @@ function paidMoreThanOnce(items: Item[]): void {
 
 const day = (t: number): number => Math.floor(t / DAY);
 
-/** Which receipt at the bank belongs to which settlement: by its reference if the bank shows one, else by the same amount, oldest first. */
+/** The words of a text, without its punctuation. The settlement 1001 is not the one that a bank calls 10010. */
+const words = (text: string): string => ` ${sameId(text).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+/** Whether a reference names a settlement. An ID with fewer than four letters and digits could stand there by chance. */
+const names = (reference: string, id: string): boolean => words(id).replaceAll(' ', '').length >= 4 && words(reference).includes(words(id));
+
+/**
+ * What became of each settlement. A receipt that names one in its reference belongs to it, and so does a return with its ID. The others
+ * are taken by their amount, from the last one back: each belongs to the latest settlement before it that nothing explains yet. So as
+ * many as possible are explained, and if one of several with the same amount is missing, it is the one after which nothing came.
+ */
 function atTheBank(sent: StatementLine[], returned: StatementLine[], files: Files): { settlements: Settlement[]; strays: Receipt[] } {
   const { bank, settings } = files;
-  const free = new Set(bank?.toSorted((a, b) => a.time - b.time));
-  const back = new Set(returned);
-  const receipts = new Map<StatementLine, Receipt[]>();
-  for (const s of sent) {
-    const id = sameId(s.transaction);
-    const named = id.length < 4 ? [] : [...free].filter((r) => sameId(r.reference).includes(id));
-    named.forEach((r) => free.delete(r));
-    receipts.set(s, named);
+  const open = new Set(sent);
+  const back = new Set<StatementLine>();
+  const receipts = new Map<StatementLine, Receipt[]>(sent.map((s) => [s, []]));
+  const arrives = (s: StatementLine, r: Receipt): void => { open.delete(s); receipts.get(s)!.push(r); };
+  const returns = (s: StatementLine): void => { open.delete(s); back.add(s); };
+
+  const unnamed: { time: number; amount: bigint; receipt?: Receipt }[] = [];
+  for (const r of bank ?? []) {
+    // Of 1001 and 1001-2 a reference with 1001-2 means the second.
+    const s = sent.filter((x) => names(r.reference, x.transaction)).toSorted((a, b) => b.transaction.length - a.transaction.length)[0];
+    if (s) arrives(s, r);
+    else unnamed.push({ time: r.time, amount: r.amount, receipt: r });
   }
-  for (const s of sent) {
-    if (receipts.get(s)!.length > 0) continue;
-    const match = [...free].find((r) => r.amount === s.amount && day(r.time) >= day(s.time) && day(r.time) <= day(s.time) + 31);
-    if (match) {
-      free.delete(match);
-      receipts.set(s, [match]);
-    }
+  for (const b of returned) {
+    const s = sent.find((x) => x.transaction !== '' && sameId(x.transaction) === sameId(b.transaction));
+    if (s) returns(s);
+    else unnamed.push({ time: b.time, amount: b.amount });
   }
+  const strays: Receipt[] = [];
+  for (const { time, amount, receipt } of unnamed.sort((a, b) => b.time - a.time)) {
+    // The bank tells the day and not the hour.
+    const s = [...open].findLast((x) => x.amount === amount && (receipt ? day(x.time) <= day(time) : x.time <= time) && day(time) <= day(x.time) + 31);
+    if (s && receipt) arrives(s, receipt);
+    else if (s) returns(s);
+    else if (receipt) strays.unshift(receipt);
+  }
+
   const due = settings.settlementDays;
   const settlements = sent.map((line): Settlement => {
     const got = receipts.get(line)!;
     const received = total(got, (r) => r.amount);
-    const later = got.length > 0 ? [] : [...back].filter((b) => b.amount === line.amount && b.time >= line.time);
-    const cancelled = later.find((b) => line.transaction !== '' && sameId(b.transaction) === sameId(line.transaction)) ?? later[0];
-    if (cancelled) back.delete(cancelled);
-    const until = got.length > 0 ? Math.max(...got.map((r) => day(r.time))) : day((settings.bank?.to ?? line.time + DAY) - 1);
+    // To the last receipt of it, or for as long as the bank's file could have shown one.
+    const until = got.length > 0 ? Math.max(...got.map((r) => day(r.time))) : settings.bank ? day(settings.bank.to - 1) : day(line.time);
     const days = until - day(line.time);
-    const outcome = cancelled ? 'returned' : !bank ? 'unknown' : got.length === 0 ? (days <= (due ?? 3) ? 'early' : 'missing')
+    const outcome = back.has(line) ? 'returned' : !bank ? 'unknown' : got.length === 0 ? (days <= (due ?? 3) ? 'early' : 'missing')
       : received !== line.amount ? 'differs' : due !== undefined && days > due ? 'late' : 'received';
     return { line, receipts: got, received, outcome, days };
   });
-  return { settlements, strays: [...free].filter((r) => r.time >= settings.from && r.time < settings.to) };
+  return { settlements, strays: strays.filter((r) => r.time >= settings.from && r.time < settings.to) };
 }
 
 export function checkMonth(files: Files): Report {
@@ -207,7 +222,15 @@ export function checkMonth(files: Files): Report {
   const inMonth = (t: number): boolean => t >= settings.from && t < settings.to;
   const items = all.filter((i) => inMonth(i.order.created));
 
+  const month = account.lines.filter((l) => inMonth(l.time));
+
   // Files that do not belong together would make every payment look lost. That is a mistake in the files, not a finding.
+  const asked = new Date(settings.from).toISOString().slice(0, 7);
+  const empty = [
+    ...(items.length > 0 ? [] : [`${settings.orders.file}: it has no order of ${asked}${files.elsewhere > 0 ? `, but ${files.elsewhere} that went through another provider` : ''}`]),
+    ...(month.length > 0 ? [] : [`${settings.statement.file}: it has no line of ${asked}`]),
+  ];
+  if (empty.length) throw new Refused(empty);
   const paid = items.filter((i) => i.order.said === 'paid');
   const found = paid.filter((i) => i.lines.length > 0);
   if (paid.length >= 10 && found.length * 2 < paid.length) {
@@ -229,11 +252,24 @@ export function checkMonth(files: Files): Report {
       + 'not a player or a day. If orders are paid in parts, give the column order_amount as well']);
   }
 
-  const month = account.lines.filter((l) => inMonth(l.time));
   const orphans = strangers.filter((l) => inMonth(l.time) && BASE[l.kind]);
   const early = (l: StatementLine): boolean => l.time < settings.orders.from + settings.hoursToShow * HOUR;
+  const unexplained = orphans.filter((l) => !early(l));
+  for (const [kind, name] of [['payout', 'payouts'], ['collection', 'deposits']] as const) {
+    const [some, nobody] = [month, unexplained].map((lines) => lines.filter((l) => l.kind === kind).length) as [number, number];
+    if (nobody >= 10 && nobody * 2 > some) {
+      throw new Refused([`${settings.orders.file}: ${nobody} of ${some} ${name} on the statement have no order in it. `
+        + 'A part of the month, one of your systems or a whole kind of payments must be missing from the file']);
+    }
+  }
 
-  const { settlements, strays } = atTheBank(month.filter((l) => l.kind === 'settlement'), account.lines.filter((l) => l.kind === 'settlement_return'), files);
+  // Also those of the days after the month: what arrives for them belongs to none of this month.
+  const { settlements, strays } = atTheBank(account.lines.filter((l) => l.kind === 'settlement'), account.lines.filter((l) => l.kind === 'settlement_return'), files);
+  const due = settlements.filter((s) => s.receipts.length > 0 || s.outcome === 'missing');
+  if (files.bank?.length && due.length >= 3 && due.every((s) => s.outcome === 'missing')) {
+    throw new Refused([`${settings.bank!.file}: none of the ${due.length} settlements that should have arrived is there, by its ID or by its amount. `
+      + 'It must be from another account, or count something else, such as the amount less a fee']);
+  }
 
   const fees = new Map<string, { type: string; count: number; sum: bigint }>();
   const charge = (type: string, sum: bigint): void => {
@@ -246,7 +282,9 @@ export function checkMonth(files: Files): Report {
   }
 
   const byId = new Map(all.map((i) => [sameId(i.order.transaction), i]));
-  const minutes = (some: typeof cases): number => (some ?? []).reduce((sum, c) => sum + c.minutes, 0);
+  const minutes = (some: Case[]): number => some.reduce((sum, c) => sum + c.minutes, 0);
+  // A payment that came up twice took more time, and is still one payment.
+  const payments = (some: Case[]): number => new Set(some.map((c) => (c.transaction === '' ? c.line : sameId(c.transaction)))).size;
   // Money that has left without a final answer is not an answer.
   const answered = cases?.filter((c) => { const i = byId.get(sameId(c.transaction)); return i !== undefined && !i.doubt && i.code !== 'OPEN_LEFT'; });
 
@@ -256,11 +294,11 @@ export function checkMonth(files: Files): Report {
 
   return {
     settings, account, asOf: account.to, items, elsewhere: files.elsewhere,
-    unexplained: orphans.filter((l) => !early(l)), older: orphans.filter(early),
+    unexplained, older: orphans.filter(early),
     corrections: month.filter((l) => l.kind === 'other'),
-    settlements, strays,
+    settlements: settlements.filter((s) => inMonth(s.line.time)), strays,
     fees: [...fees.values()].sort((a, b) => (a.sum < b.sum ? 1 : -1)),
-    cases: cases && { count: cases.length, minutes: minutes(cases), answered: { count: answered!.length, minutes: minutes(answered) } },
+    cases: cases && { count: payments(cases), minutes: minutes(cases), answered: { count: payments(answered!), minutes: minutes(answered!) } },
     waits: waits.length ? { count: waits.length, half: rank(0.5), most: rank(0.95), longest: waits.at(-1)! } : undefined,
   };
 }

@@ -74,9 +74,10 @@ const DOUBTS: Record<Doubt, [why: string, settles: string]> = {
 };
 const SAID: Record<Said, string> = { paid: 'paid', failed: 'failed', open: 'no answer yet' };
 const OUTCOMES: Record<Settlement['outcome'], string> = {
-  received: 'arrived', late: 'arrived late', differs: 'another amount arrived', missing: 'not at the bank', returned: 'came back to the account',
+  received: 'arrived', late: 'arrived late', differs: 'another amount arrived', missing: 'not in the bank\'s file', returned: 'came back to the account',
   early: 'too early to say', unknown: 'unknown',
 };
+const AMISS: ReadonlySet<Settlement['outcome']> = new Set(['late', 'differs', 'missing', 'returned']);
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 /** More lines than this are for the list, not for the page. */
 const SHOWN = 12;
@@ -151,7 +152,7 @@ export function renderPage(r: Report): string {
     questions > 0 ? `<h1>${many(questions, 'payment')} ${questions === 1 ? 'needs' : 'need'} an answer</h1><p class="lead"><b>${cash(stake)}</b> is at stake.</p>`
       : agreed > 0 ? '<h1>Nothing contradicts your records</h1>' : '<h1>These files cannot prove what became of your payments</h1>',
     strangers > 0 ? `<p>${doubtful.length > 0 ? `${count(doubtful.length)} of them ${doubtful.length === 1 ? 'was' : 'were'} ${inMonth}. ${strangers === 1 ? 'One more is' : `The other ${count(strangers)} are`}` : strangers === 1 ? 'It is' : 'They are'} on the account, and your file has no order for ${strangers === 1 ? 'it' : 'them'}.</p>` : '',
-    agreed > 0 ? `<p>For ${count(agreed)} of the ${many(items.length, 'payment')} that were ${inMonth}, your records and the account agree.</p>` : '',
+    agreed > 0 ? `<p>For ${count(agreed)} of the ${many(items.length, 'payment')} that ${items.length === 1 ? 'was' : 'were'} ${inMonth}, your records and the account agree.</p>` : '',
     unproved > 0 ? `<p>For ${count(unproved)}, worth ${cash(amount(by.unproved!))}, these files cannot prove what became of ${unproved === 1 ? 'it' : 'them'}. We do not call ${unproved === 1 ? 'it' : 'them'} right or wrong.</p>` : '',
     idle > 0 ? `<p>${many(idle, 'deposit')} ${idle === 1 ? 'has' : 'have'} no final answer, but no money is at stake.</p>` : '',
   ].join('');
@@ -233,24 +234,27 @@ ${table(MOVED, largest(r.unexplained).map(movement))}${more(r.unexplained.length
   const moved = new Map(movements(account).map((m) => [m.kind, m]));
   const sheet = table(['The account', { n: 'Lines' }, { n: h(s.currency) }], [
     ...(account.opening === undefined ? [] : [['Balance at the start', '', { n: money(account.opening) }]]),
-    ...KINDS.filter(([kind]) => moved.has(kind)).map(([kind, name]) => [name, { n: count(moved.get(kind)!.count) }, { n: signed(moved.get(kind)!.sum) }]),
+    ...KINDS.filter(([kind]) => moved.has(kind)).map(([kind, name]) => [name, { n: `${count(moved.get(kind)!.count)}${kind === 'missing' ? ' or more' : ''}` }, { n: signed(moved.get(kind)!.sum) }]),
   ], { foot: account.closing === undefined ? undefined : ['Balance at the end', '', { n: money(account.closing) }] });
   const corrections = r.corrections.length ? `<h3>Corrections by the provider</h3><p>${provider} changed the balance itself. Ask for the reason of each.</p>${
     table(MOVED, largest(r.corrections).map(movement))}${more(r.corrections.length)}` : '';
 
   // The bank.
-  const amiss = r.settlements.filter((x) => ['late', 'differs', 'missing'].includes(x.outcome));
+  const amiss = r.settlements.filter((x) => AMISS.has(x.outcome));
+  const unheard = r.settlements.filter((x) => x.outcome === 'unknown');
+  const cameBack = r.settlements.length - unheard.length;
   const settled = r.settlements.length === 0 ? '<p>Nothing was sent to your bank in this month.</p>'
-    : r.settlements[0]!.outcome === 'unknown' ? `<p><b>Unknown.</b> ${many(r.settlements.length, 'settlement')}, together ${cash(sum(r.settlements, (x) => x.line.amount))}, left the account for your bank. We have no file of the bank, so we cannot say whether they arrived.</p>`
-      : `<p>${amiss.length ? `${count(amiss.length)} of ${many(r.settlements.length, 'settlement')} did not arrive as ${amiss.length === 1 ? 'it' : 'they'} should.` : `All ${many(r.settlements.length, 'settlement')} arrived as they should, or it is too early to say.`}</p>${
+    : unheard.length > 0 ? `<p><b>Unknown.</b> ${many(r.settlements.length, 'settlement')}, together ${cash(sum(r.settlements, (x) => x.line.amount))}, left the account for your bank${cameBack ? `, and ${count(cameBack)} of them came back` : ''}. We have no file of the bank, so we cannot say whether ${cameBack ? 'the others' : 'they'} arrived.</p>`
+      : `<p>${amiss.length ? `${s.bank ? 'According to your bank\'s file, ' : ''}${count(amiss.length)} of ${many(r.settlements.length, 'settlement')} did not arrive as ${amiss.length === 1 ? 'it' : 'they'} should.` : `All ${many(r.settlements.length, 'settlement')} arrived as they should, or it is too early to say.`}</p>${
         table(['Left the account', { n: h(s.currency) }, 'At your bank', { n: 'Arrived' }, { n: 'Days' }], r.settlements.map((x) => [
-          moment(x.line.time), { n: money(x.line.amount) }, ['late', 'differs', 'missing'].includes(x.outcome) ? `<b>${OUTCOMES[x.outcome]}</b>` : OUTCOMES[x.outcome],
+          moment(x.line.time), { n: money(x.line.amount) }, AMISS.has(x.outcome) ? `<b>${OUTCOMES[x.outcome]}</b>` : OUTCOMES[x.outcome],
           { n: x.receipts.length ? money(x.received) : '' }, { n: x.outcome === 'returned' ? '' : count(x.days) }]))}`;
-  const strays = r.strays.length ? `<p>${many(r.strays.length, 'receipt')} at the bank ${r.strays.length === 1 ? 'belongs' : 'belong'} to no settlement of this account: ${
-    r.strays.slice(0, SHOWN).map((x) => `${cash(x.amount)} on ${date(x.time)}`).join(', ')}${r.strays.length > SHOWN ? ' and others' : ''}.</p>` : '';
+  const strays = r.strays.length ? `<p>${many(r.strays.length, 'receipt')} at the bank ${r.strays.length === 1 ? 'belongs' : 'belong'} to no settlement on this statement: ${
+    r.strays.slice(0, SHOWN).map((x) => `${cash(x.amount)} on ${date(x.time)}`).join(', ')}${r.strays.length > SHOWN ? ' and others' : ''}. ${r.strays.length === 1 ? 'It' : 'Each'} may have come from somewhere else, or was sent before the statement begins.</p>` : '';
 
   // What it cost.
   const done = items.filter((i) => i.code === 'AGREED' && i.order.said === 'paid');
+  const unsure = done.filter((i) => i.doubt).length;
   const fees = sum(r.fees, (f) => f.sum);
   const team = r.cases && s.teamHour !== undefined ? share(BigInt(r.cases.minutes) * s.teamHour, 60n) : undefined;
   const all = fees + (team ?? 0n);
@@ -262,8 +266,8 @@ ${table(MOVED, largest(r.unexplained).map(movement))}${more(r.unexplained.length
     r.cases ? [`Your team: ${many(r.cases.minutes, 'minute')} on payments that somebody had to look into`, { n: count(r.cases.count) }, { n: team === undefined ? 'unknown' : money(team) }]
       : ['Your team\'s work on payments that somebody had to look into', '', { n: 'unknown' }],
   ], { foot: [team === undefined ? 'Known so far' : 'Together', '', { n: money(all) }] })}
-${done.length ? `<p>${many(done.length, 'payment')} went through as ordered. Each cost you <b>${cash(each)}</b>${team === undefined ? ' in fees alone' : `: ${money(each - hands)} in fees and ${money(hands)} for your team`}. The fees were ${percent(fees, amount(done))} % of the ${cash(amount(done))} that these payments moved.</p>` : ''}
-${r.cases ? `<p>For <b>${count(r.cases.answered.count)} of the ${many(r.cases.count, 'payment')}</b> that your team looked into, the statement already had the answer. They took ${count(r.cases.answered.minutes)} of the ${many(r.cases.minutes, 'minute')}, which is the most that anybody could have saved by having the statement at hand at once.</p>` : ''}`;
+${done.length ? `<p>${many(done.length, 'payment')} went through as ordered.${unsure ? ` For ${count(unsure)} of them these files do not prove it.` : ''} ${done.length === 1 ? 'It' : 'Each'} cost you <b>${cash(each)}</b>${team === undefined ? ' in fees alone' : `: ${money(each - hands)} in fees and ${money(hands)} for your team`}. The fees were ${percent(fees, amount(done))} % of the money that went through, ${cash(amount(done))}.</p>` : ''}
+${r.cases?.count ? `<p>For <b>${count(r.cases.answered.count)} of the ${many(r.cases.count, 'payment')}</b> that your team looked into, the statement already had the answer. They took ${count(r.cases.answered.minutes)} of the ${many(r.cases.minutes, 'minute')}, which is the most that anybody could have saved by having the statement at hand at once.</p>` : ''}`;
   const waits = r.waits ? `<h2>How long your system waited</h2><p>Half of ${many(r.waits.count, 'payout')} had a final answer in your system within ${duration(r.waits.half)}, and 95 of 100 within ${duration(r.waits.most)}. The longest wait was ${duration(r.waits.longest)}.</p>` : '';
 
   const limits = [
@@ -272,7 +276,8 @@ ${r.cases ? `<p>For <b>${count(r.cases.answered.count)} of the ${many(r.cases.co
     `A payment that was not on the statement ${many(s.hoursToShow, 'hour')} after it was ordered was taken as not there. Payments from the last ${many(s.hoursToShow, 'hour')} of the statement are therefore not proved.`,
     'We took your orders as your system wrote them. A payment that is in neither file does not appear here.',
     ...(r.elsewhere ? [`${many(r.elsewhere, 'order')} went through another provider and ${r.elsewhere === 1 ? 'was' : 'were'} left out.`] : []),
-    ...(account.opening === undefined ? [] : ['Balances prove that no money is missing. Two missing lines that stood next to each other and cancelled each other out would not show, and would change no sum.']),
+    ...(account.opening === undefined ? [] : ['Two missing lines that stood next to each other and cancelled each other out would not show in the balances, and would change no sum.']),
+    ...(s.bank && r.settlements.length ? ['The bank\'s file has no balances. A receipt that is missing from it looks like a settlement that never arrived. A receipt that names no settlement was matched by its amount and its day.'] : []),
     ...(r.cases ? [] : ['Nobody told us how long your team worked on these payments, so the full cost is unknown.']),
     'All times are UTC.',
   ];
@@ -360,7 +365,7 @@ ul{margin:8px 0;padding-left:20px;max-width:72ch}
 li{margin:5px 0}
 @media (max-width:640px){main{padding:24px 18px 40px}.hero{padding:22px 20px}.hero h1{font-size:26px}th.n{white-space:normal}th,td{padding-right:10px}td:first-child{min-width:132px}}
 @media print{@page{size:A4;margin:14mm}body{background:#fff;font-size:12.5px}main{max-width:none;padding:0}table{font-size:11.5px}.scroll{overflow:visible}
-h2,h3,h3+p{break-after:avoid}.next{break-before:avoid}p,tr,.hero{break-inside:avoid}}
+h2,h3,h3+p{break-after:avoid}.next{break-before:avoid}p,tr,.hero{break-inside:avoid}tfoot{display:table-row-group;break-before:avoid}}
 `;
 
 /** The column of the list that is left empty for the merchant's team. */
@@ -383,8 +388,8 @@ export function renderList(r: Report): string {
       iso(i.order.created), at(i.lines), '', '']),
     ...r.unexplained.map((l) => ['A movement that no order explains', 'yes', '', l.transaction, l.kind, '', '', money(l.amount), money(l.amount), iso(l.time), String(l.line), '', '']),
     ...r.corrections.map((l) => ['A correction by the provider', 'yes', '', l.transaction, l.type, '', '', money(BigInt(l.sign || 1) * l.amount), money(l.amount), iso(l.time), String(l.line), '', '']),
-    ...r.settlements.filter((x) => ['late', 'differs', 'missing', 'returned'].includes(x.outcome)).map((x) => [
-      `A settlement: ${OUTCOMES[x.outcome]}`, 'yes', '', x.line.transaction, 'settlement', '', money(x.line.amount), money(x.received), money(x.line.amount - x.received),
-      iso(x.line.time), String(x.line.line), '', '']),
+    ...r.settlements.filter((x) => AMISS.has(x.outcome)).map((x) => [
+      `A settlement: ${OUTCOMES[x.outcome]}`, x.outcome === 'missing' || x.outcome === 'differs' ? 'no: a receipt could be missing from the bank\'s file' : 'yes', '', x.line.transaction, 'settlement', '',
+      money(x.line.amount), money(x.received), money(x.outcome === 'returned' ? 0n : x.line.amount - x.received), iso(x.line.time), String(x.line.line), '', '']),
   ]);
 }

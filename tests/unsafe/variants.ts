@@ -811,6 +811,8 @@ const REFUSED_FILES = { file: T.month, test: 'what is not known, not needed or n
 const FOREIGN_FILES = { file: T.month, test: 'files that do not belong together are refused' };
 const READ_IN_TWO_WAYS = { file: T.month, test: 'an amount or a time that can be read in two ways is not read' };
 const AT_THE_BANK = { file: T.month, test: 'settlements are found at the bank by their reference or their sum' };
+const SAME_AMOUNT = { file: T.month, test: 'settlements of the same amount are told apart' };
+const BANK_SAYS = { file: T.month, test: 'of the bank the page says only what the bank' };
 const SAID_FIRST = { file: T.month, test: 'the page says first what is proved' };
 const TRUE_AND_ADDS_UP = { file: T.month, test: 'whatever went and came back, the finding is true of it' };
 const ONLY_TEXT = { file: T.month, test: 'nothing from a file can act in the page or in a spreadsheet' };
@@ -11263,6 +11265,58 @@ const LISTED: UnsafeVariant[] = [
       replace: '/* UNSAFE: nobody gives back more than they got */ (order.kind',
     }],
     probes: [TRUE_AND_ADDS_UP],
+    expect: 'killed',
+  },
+  {
+    id: 'U826',
+    title: 'A settlement that came back takes the receipt of another one',
+    property: 'What came back to the account did not reach the bank, so the receipt there belongs to another settlement of the same amount',
+    foundation: LABELLED,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: '  const returns = (s: StatementLine): void => { open.delete(s); back.add(s); };',
+      replace: '  const returns = (s: StatementLine): void => { back.add(s); }; // UNSAFE: a receipt of its amount is still taken for its own',
+    }],
+    probes: [SAME_AMOUNT],
+    expect: 'killed',
+  },
+  {
+    id: 'U827',
+    title: 'What the bank\'s file does not show is called proved',
+    property: 'Without balances nobody can see whether the bank\'s file is whole, so a missing receipt proves nothing',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.page,
+      find: "x.outcome === 'missing' || x.outcome === 'differs' ? 'no: ",
+      replace: "false /* UNSAFE: the bank would have shown it */ ? 'no: ",
+    }],
+    probes: [BANK_SAYS],
+    expect: 'killed',
+  },
+  {
+    id: 'U828',
+    title: 'The bank\'s file of another account makes every settlement look lost',
+    property: 'If the bank\'s file has none of the settlements, the file is wrong, and not the settlements',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: "if (files.bank?.length && due.length >= 3 && due.every((s) => s.outcome === 'missing')) {",
+      replace: 'if (false) { // UNSAFE: what is not at the bank is lost',
+    }],
+    probes: [FOREIGN_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U829',
+    title: 'Orders that are missing from the merchant\'s file make the payments look like nobody\'s',
+    property: 'If most payouts or deposits on the statement have no order, the file of the orders is wrong, and not the payments',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: 'if (nobody >= 10 && nobody * 2 > some) {',
+      replace: 'if (false) { // UNSAFE: each of them is one that nobody ordered',
+    }],
+    probes: [FOREIGN_FILES],
     expect: 'killed',
   },
 ];

@@ -2,6 +2,7 @@
 // is known what became of every payment. What matters most: whatever the report calls proved stays true when the files lose lines.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import { checkMonth, standing, type Item, type Report } from '../../modules/mont
 import { CsvError, parseCsv, writeCsv } from '../../modules/month-check/csv.ts';
 import { parseAmount, parseTime, readFiles, Refused } from '../../modules/month-check/files.ts';
 import { renderList, renderPage } from '../../modules/month-check/page.ts';
+import { movements } from '../../modules/month-check/statement.ts';
 import { committable, run } from '../../scripts/month-check.ts';
 import { inventMonth, type Line, type Month } from '../fixtures/month.ts';
 
@@ -47,6 +49,7 @@ describe('a month of payments: the files', () => {
       header: ['a', 'b'], rows: [{ line: 2, cells: ['x;1', 'say "no"'] }, { line: 4, cells: ['two\nlines', '2'] }],
     });
     assert.deepEqual(parseCsv('a\tb\n1,5\t').rows, [{ line: 2, cells: ['1,5', ''] }]);
+    for (const end of ['\n', '\r', '\r\n']) assert.deepEqual(parseCsv(['a,b', '1,2', '', '3,4'].join(end)).rows, [{ line: 2, cells: ['1', '2'] }, { line: 4, cells: ['3', '4'] }], JSON.stringify(end));
     const refused: [string, RegExp][] = [
       ['', /empty/], ['a,b\n1,2,3\n', /line 2: 3 cells, but the header has 2/], ['a,b\n1\n', /line 2: 1 cells/], ['a,a\n1,2\n', /two columns are called "a"/],
       ['a,b\n"1,2\n3,4\n', /line 2: a quotation mark is never closed/], ['a,b\n"1"2,3\n', /line 2: there is text after/],
@@ -63,6 +66,8 @@ describe('a month of payments: the files', () => {
     const noon = Date.UTC(2026, 10, 5, 12);
     const times: [string, number | undefined][] = [
       ['2026-11-05 12:00:00', noon], ['2026-11-05T12:00:00.000Z', noon], ['2026-11-05 12:00', noon], ['2026-11-05 14:00:00+02:00', noon], ['2026-11-05', noon - 43_200_000],
+      ['2026-11-05T17:30:00+05:30', noon], ['2026-11-05 08:30:00 -0330', noon], ['2026-11-05 12:00:00.25', noon + 250],
+      ['2026-13-05', undefined], ['2026-00-05', undefined], ['2026-02-29', undefined], ['2026-11-05 24:00', undefined], ['2026-11-05 10:60', undefined], ['2026-11-05 10:00:60', undefined],
       ['05/11/2026 12:00', undefined], ['2026-11-31', undefined], ['2026-11-05 25:00', undefined], ['Nov 5, 2026', undefined], ['', undefined],
     ];
     for (const [text, value] of times) assert.equal(parseTime(text), value, JSON.stringify(text));
@@ -80,6 +85,11 @@ describe('a month of payments: the files', () => {
       return { ...files, [file]: writeCsv([[...header, name], ...rows.map((r, i) => [...r.cells, i === 3 ? value : ''])]) };
     };
     const orders = settings.orders as object;
+    const card = `4${'1'.repeat(15)}`;
+    const noted = (note: (i: number) => string): Files => {
+      const { header, rows } = parseCsv(files['orders.csv']!);
+      return { ...files, 'orders.csv': writeCsv([[...header, 'note'], ...rows.map((r, i) => [...r.cells, note(i)])]) };
+    };
     const cases: [string, object, Files, RegExp, secret?: string][] = [
       ['a phone number in a column of its own', settings, cell('statement.csv', 3, 'MSISDN', '233241234567'), /statement\.csv, column "MSISDN": it holds personal data \(line 3\)/, '233241234567'],
       ['a name', settings, column('orders.csv', 'customerName', 'Ama Mensah'), /orders\.csv, column "customerName": it holds personal data/, 'Ama'],
@@ -99,30 +109,100 @@ describe('a month of payments: the files', () => {
       ['a word in the settings that nobody reads', { ...settings, settlement_day: 1 }, files, /settings: unknown "settlement_day"/],
       ['a file for a part of the month', { ...settings, orders: { ...orders, from: '2026-11-03' } }, files, /settings\.orders: the file has to cover the whole month/],
       ['a sum without quotation marks', { ...settings, team_hour: 45 }, files, /settings\.team_hour has to be an amount in quotation marks/],
+      ['a number of a card in every line', settings, noted(() => card), /column "note": something that looks like personal data or a secret \(card-number, lines 2, 3, 4, 5, 6 and \d+ more\)/, card],
+      ['a phone number in a column without a name', settings, column('orders.csv', '', '0241234567'), /orders\.csv, column 8: something that looks like personal data or a secret \(phone, line 5\)/, '0241234567'],
+      ['a quotation mark that nobody closes', settings, { ...files, 'cases.csv': 'transaction_id,minutes\n"a,5\n' }, /^cases\.csv, line 2: a quotation mark is never closed$/],
+      ['no orders', settings, { ...files, 'orders.csv': files['orders.csv']!.split('\r\n')[0]! }, /^orders\.csv: there is no line under the header$/],
+      ['no movements', settings, { ...files, 'statement.csv': files['statement.csv']!.split('\r\n')[0]! }, /^statement\.csv: there is no line under the header$/],
+      ['an order of nothing', settings, cell('orders.csv', 4, 'amount', '0.00'), /^orders\.csv, column "amount": an order needs an amount above zero \(line 4\)$/],
+      ['a receipt of nothing', settings, cell('bank.csv', 2, 'amount', '0.00'), /^bank\.csv, column "amount": not the amount of a receipt, such as 1250\.50 \(line 2\)$/],
+      ['money that left the bank', settings, cell('bank.csv', 2, 'amount', '-7000.00'), /not the amount of a receipt/],
+      ['another provider, but nobody says which orders are its own', { ...settings, orders: { ...orders, provider: 'P1' } }, files, /^orders\.csv: no column called "provider", which says through whom an order went$/],
+      ['no month', { ...settings, month: undefined }, files, /^settings\.month is missing$/],
+      ['a thirteenth month', { ...settings, month: '2026-13' }, files, /^settings\.month has to be a month such as 2026-11$/],
+      ['a merchant without a name', { ...settings, merchant: ' ' }, files, /^settings\.merchant is missing$/],
+      ['a merchant that is a number', { ...settings, merchant: 5 }, files, /^settings\.merchant is missing$/],
+      ['a time instead of a day', { ...settings, bank: { file: 'bank.csv', to: '2026-12-05 10:00' } }, files, /^settings\.bank\.to has to be a day such as 2026-11-05$/],
+      ...[-1, 61, 1.5, '3', null].map((days): [string, object, Files, RegExp] => [`${days} days`, { ...settings, settlement_days: days }, files, /^settings\.settlement_days has to be a whole number from 0 to 60$/]),
+      ...[null, [], 'orders.csv'].map((source): [string, object, Files, RegExp] => [`orders: ${JSON.stringify(source)}`, { ...settings, orders: source }, files, /settings\.orders has to be an object/]),
+      ['columns that are a list', { ...settings, orders: { ...orders, columns: ['order_id'] } }, files, /^settings\.orders\.columns has to be an object$/],
+      ['kinds that are a word', { ...settings, orders: { ...orders, kinds: 'payout' } }, files, /settings\.orders\.kinds is missing: say for each word of the file which of payout, refund, collection it is/],
       ['lines that go nowhere', { ...settings, statement: { ...settings.statement, types: { Payout: 'other' } } },
         { ...files, 'statement.csv': inventMonth(1).statement(inventMonth(1).lines, { balances: false }).replace('MNO', 'MNO') }, /no column called "Balance"/],
     ];
-    assert.equal(refusal(settings, files), 'accepted');
+    const accepted: [string, object, Files][] = [
+      ['nothing is wrong', settings, files],
+      ['a number that is no card but for the sum of its digits', settings, noted((i) => (i === 3 ? card : `n${i}`))],
+      ['an ID that is no card but for the sum of its digits', settings, { ...files, 'cases.csv': `transaction_id,minutes\n${card},5\n` }],
+      ['nothing at the bank, and nothing for the team', settings, { ...files, 'bank.csv': 'date,amount,reference\n', 'cases.csv': 'transaction_id,minutes\n' }],
+      ['a case that took no time', settings, cell('cases.csv', 2, 'minutes', '0')],
+      ...[0, 60].map((days): [string, object, Files] => [`${days} days`, { ...settings, settlement_days: days }, files]),
+    ];
+    for (const [name, s, f] of accepted) assert.equal(refusal(s, f), 'accepted', name);
     for (const [name, s, f, says, secret] of cases) {
       const message = refusal(s, f);
       assert.match(message, says, name);
       if (secret) assert.ok(!message.includes(secret), `${name}: the message repeats the value`);
     }
+
+    const gone = (n: number): Files => {
+      const { header, rows } = parseCsv(files['orders.csv']!);
+      return { ...files, 'orders.csv': writeCsv([header, ...rows.map((r, i) => (i < n ? r.cells.with(header.indexOf('status'), 'gone') : r.cells))]) };
+    };
+    const why = 'orders.csv, column "status": settings.orders.statuses does not say whether "gone" is paid, failed or open';
+    assert.deepEqual([1, 5, 7].map((n) => refusal(settings, gone(n))), [`${why} (line 2)`, `${why} (lines 2, 3, 4, 5, 6)`, `${why} (lines 2, 3, 4, 5, 6 and 2 more)`]);
+    assert.equal(refusal({ ...settings, merchant: '', month: 'November' }, files), '2 things have to be put right:\n- settings.month has to be a month such as 2026-11\n- settings.merchant is missing');
+  });
+
+  test('the columns may stand in any order, a row may stand there twice, and the orders of another provider are left out', () => {
+    const { settings, files } = inventMonth(2, { payouts: 20, deposits: 20, troubles: 1 });
+    const same = (r: Report): object => ({ items: r.items.map(({ order: { line: _, ...order }, lines, ...i }) => ({ ...i, order, lines: lines.length })), fees: r.fees, cases: r.cases, waits: r.waits });
+    const whole = same(check(settings, files));
+    for (let first = 0; first < 12; first++) {
+      const turned = Object.fromEntries(Object.entries(files).map(([name, text]) => {
+        const { header, rows } = parseCsv(text);
+        const at = first % header.length;
+        return [name, writeCsv([header, ...rows.map((r) => r.cells)].map((cells) => [...cells.slice(at), ...cells.slice(0, at)]))];
+      }));
+      assert.deepEqual(same(check(settings, turned)), whole, `each file begins with its column ${first}`);
+    }
+
+    const { header, rows } = parseCsv(files['orders.csv']!);
+    const orders = (more: string[][], all = rows.map((r) => r.cells)): Files => ({ ...files, 'orders.csv': writeCsv([header, ...all, ...more]) });
+    assert.deepEqual(same(check(settings, orders([rows[4]!.cells, rows[9]!.cells]))), whole, 'two exports that overlap');
+
+    const other = Array.from({ length: 3 }, (_, i) => ['W', `other-${i}`, 'payout', '5.00', '2026-11-05 10:00:00', 'paid', '', 'P2']);
+    const mixed = writeCsv([[...header, 'provider'], ...rows.map((r) => [...r.cells, 'P1']), ...other]);
+    const r = check({ ...settings, orders: { file: 'orders.csv', provider: 'P1' } }, { ...files, 'orders.csv': mixed });
+    assert.deepEqual([same(r), r.elsewhere], [whole, 3]);
   });
 
   test('files that do not belong together are refused, instead of calling every payment lost', () => {
     const { settings, files, lines, statement } = inventMonth(3, { payouts: 60, deposits: 60 });
     const orders = parseCsv(files['orders.csv']!);
     const other = (change: (cells: string[]) => string[]): Files => ({ ...files, 'orders.csv': writeCsv([orders.header, ...orders.rows.map((r) => change([...r.cells]))]) });
+    const some = (which: (cells: string[]) => boolean): Files => ({ ...files, 'orders.csv': writeCsv([orders.header, ...orders.rows.map((r) => r.cells).filter(which)]) });
     const open = { ...settings, statement: { file: 'statement.csv', format: 'pawapay', to: '2026-12-02' } };
+    const [plain, sent] = byHand([['W', 'a', 'payout', '1.00', '11-01 10:00:00', 'failed']], ['03', '08', '13', '29'].map((d) => [`11-${d} 09:00:00`, `s${d}`, 'Withdrawal', -100]));
+    const account = { ...plain, bank: { file: 'bank.csv' } };
+    const bank = (...amounts: string[]): Files => ({ ...sent, 'bank.csv': writeCsv([['date', 'amount'], ...amounts.map((a, i) => [`2026-11-${14 + i}`, a])]) });
     const cases: [string, object, Files, RegExp][] = [
       ['other IDs', settings, other((c) => c.with(1, `x${c[1]}`)), /only 0 of \d+ paid orders are on the statement under their transaction ID/],
       ['another sum', settings, other((c) => c.with(3, `${c[3]!.slice(0, -1)}9`)), /payments have another amount on the statement than in the orders/],
       ['another clock', settings, other((c) => c.with(4, new Date(parseTime(c[4]!)! + 3 * 3_600_000).toISOString())), /One of the two files is not in UTC/],
       ['an order_id that names a player', settings, other((c) => c.with(0, `player-${c[1]!.charCodeAt(0) % 7}`)), /An order_id has to name one debt/],
+      ['another month', { ...settings, month: '2026-10' }, files, /^2 things have to be put right:\n- orders\.csv: it has no order of 2026-10\n- statement\.csv: it has no line of 2026-10$/],
+      ['another provider', { ...settings, orders: { file: 'orders.csv', columns: { provider: 'kind' }, provider: 'P9' } }, files,
+        new RegExp(`^orders\\.csv: it has no order of 2026-11, but ${orders.rows.length} that went through another provider$`)],
+      ['orders of ten days', settings, some((c) => c[4]! < '2026-11-11'), /^orders\.csv: \d+ of \d+ payouts on the statement have no order in it\. A part of the month/],
+      ['orders without the deposits', settings, some((c) => c[2] !== 'collection'), /^orders\.csv: 56 of 57 deposits on the statement have no order in it\./],
+      ['a bank that takes a fee', account, bank('85.00', '85.00', '85.00'), /bank\.csv: none of the 3 settlements that should have arrived is there, by its ID or by its amount/],
       ['balances of another account', open, { ...files, 'statement.csv': statement(lines.map((l, i) => ({ ...l, balance: l.balance + (i % 3) * 700 }))) }, /the balance does not follow from the amount/],
     ];
     for (const [name, s, f, says] of cases) assert.match(refusal(s, f), says, name);
+    const byHandAtTheProvider = check(...byHand([['W', 'a', 'payout', '1.00', '11-02 10:00:00', 'failed']], Array.from({ length: 12 }, (_, i) => [`11-${i + 10} 09:00:00`, `r${i}`, 'Refund', -5])));
+    assert.equal(byHandAtTheProvider.unexplained.length, 12, 'refunds that somebody made by hand are a finding');
+    assert.deepEqual([bank('85.00', '100.00', '85.00'), bank()].map((f) => refusal(account, f)), ['accepted', 'accepted'], 'one settlement is there, or nothing arrived at all');
   });
 });
 
@@ -141,12 +221,17 @@ describe('a month of payments: what the account shows', () => {
     assert.deepEqual(of(account(without(0))), { gaps: [[undefined, 2, lines[0]!.effect]], repeated: 0, lines: n - 1 }, 'the first');
     assert.deepEqual(of(account(without(n - 1))), { gaps: [[n, undefined, lines[n - 1]!.effect]], repeated: 0, lines: n - 1 }, 'the last');
     assert.deepEqual(of(account(without(0, n - 1), open)), { gaps: [], repeated: 0, lines: n - 2 }, 'nobody has read the balances at the ends');
+    assert.deepEqual(account(without(40)).gaps.map((g) => [g.from, g.to]), [[lines[39]!.time, lines[41]!.time]]);
+    assert.deepEqual([settings.statement, open].map((s) => Number(account(lines, s).opening)), [2_500_000, 2_500_000], 'the first line shows what was there before it');
 
     assert.deepEqual(of(account(lines.toReversed())), { gaps: [], repeated: 0, lines: n }, 'the newest line first');
     assert.deepEqual(of(account([...lines.slice(0, 50), ...lines.slice(35)])), { gaps: [], repeated: 15, lines: n }, 'two exports that overlap');
     const moments = Map.groupBy(lines, (l) => l.time);
     assert.ok([...moments.values()].some((m) => m.length > 2), 'no moment has several lines');
-    assert.deepEqual(of(account([...moments.values()].flatMap((m) => m.toReversed()))), { gaps: [], repeated: 0, lines: n }, 'lines of one second in another order');
+    const jumbled = [...moments.values()].map((m) => m.toReversed());
+    assert.deepEqual(of(account(jumbled.flat())), { gaps: [], repeated: 0, lines: n }, 'lines of one second in another order');
+    const later = jumbled.slice(jumbled.findIndex((m) => m.length > 2)).flat();
+    assert.deepEqual(of(account(later, open)), { gaps: [], repeated: 0, lines: later.length }, 'also in the first second, when nobody has read the balance before it');
 
     const signs = (a: Report['account']): string => a.lines.map((l) => l.sign * Number(l.amount)).join();
     assert.equal(signs(account(lines)), lines.map((l) => l.effect).join(), 'the balances say which way each line went');
@@ -178,7 +263,7 @@ describe('a month of payments: what the account shows', () => {
 
   test('whatever went and came back, the finding is true of it, and what is at stake is the difference between the two sides', () => {
     const ways: number[][] = [[]];
-    for (const way of ways) if (way.length < 3) ways.push(...[10, 20, -10, -20].map((m) => [...way, m]));
+    for (const way of ways) if (way.length < 3) ways.push(...[10, 20, 40, -10, -20].map((m) => [...way, m]));
     const orders: Parameters<typeof byHand>[0] = [], lines: Parameters<typeof byHand>[1] = [], moved = new Map<string, number[]>();
     const pay = (id: string, said: string, way: number[]): void => {
       for (const [side, kind, sign] of [['out', 'payout', -1], ['in', 'collection', 1]] as const) {
@@ -188,16 +273,17 @@ describe('a month of payments: what the account shows', () => {
       }
     };
     ways.forEach((way, n) => ['paid', 'failed', 'open'].forEach((said) => pay(`${said}-${n}`, said, way)));
-    for (let n = 0; n < 20; n++) pay(`fine-${n}`, 'paid', [20]); // or the two files would seem not to belong together
+    for (let n = 0; n < 80; n++) pay(`fine-${n}`, 'paid', [20]); // or the two files would seem not to belong together
     const { items } = check(...byHand(orders, lines.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))));
-    assert.equal(items.length, 2 * (3 * 85 + 20));
+    assert.equal(items.length, 2 * (3 * 156 + 80));
 
+    const again = (net: number, way: number[]): boolean => net >= 40 && way.filter((m) => m > 0).length > 1;
     const left = (net: number): boolean => net > 0, untouched = (_: number, way: number[]): boolean => way.length === 0, undone = (net: number, way: number[]): boolean => net === 0 && way.length > 0;
     const TRUE: Partial<Record<Item['code'], (net: number, way: number[]) => boolean>> = {
       AGREED: () => true, // by its sum below
-      PAID_TWICE: (net) => net >= 40, RECEIVED_TWICE: (net) => net >= 40, FAILED_BUT_LEFT: left, OPEN_LEFT: left, ARRIVED_UNNOTICED: left,
+      PAID_TWICE: again, RECEIVED_TWICE: again, FAILED_BUT_LEFT: left, OPEN_LEFT: left, ARRIVED_UNNOTICED: left,
       PAID_NOT_THERE: untouched, CREDITED_NO_MONEY: untouched, OPEN_NEVER_LEFT: untouched, PAID_CAME_BACK: undone, TAKEN_BACK: undone, OPEN_CAME_BACK: undone,
-      OPEN_NOTHING_CAME: (net) => net === 0, OTHER_AMOUNT: (net) => net !== 0 && net !== 20,
+      OPEN_NOTHING_CAME: (net) => net === 0, OTHER_AMOUNT: (net, way) => net !== 0 && net !== 20 && (net < 40 || net % 20 !== 0 || !again(net, way)),
     };
     for (const i of items) {
       const way = moved.get(i.order.transaction)!, net = way.reduce((sum, m) => sum + m, 0), what = `${i.order.transaction} (${way.join()}): ${i.code} ${i.amount}`;
@@ -222,18 +308,59 @@ describe('a month of payments: what the account shows', () => {
       ['W-1', 'a', 'payout', '20.00', '11-05 10:00:00', 'failed'], ['W-1', 'b', 'payout', '20.00', '11-05 10:30:00', 'paid'],
       ['W-2', 'c', 'payout', '20.00', '11-06 10:00:00', 'paid'], ['W-2', 'd', 'payout', '20.00', '11-06 10:30:00', 'paid'],
       ['W-3', 'e', 'payout', '20.00', '11-07 10:00:00', 'failed'], ['W-3', 'f', 'payout', '20.00', '11-07 10:30:00', 'paid'],
+      ['W-4', 'g', 'payout', '20.00', '11-08 10:00:00', 'failed'], ['W-4', 'h', 'payout', '20.00', '11-08 10:30:00', 'paid'], ['W-4', 'i', 'payout', '20.00', '11-08 11:00:00', 'paid'],
+      ['W-5', 'j', 'payout', '0.01', '11-09 10:00:00', 'paid'], ['W-5', 'k', 'payout', '0.01', '11-09 10:30:00', 'paid'],
     ], [
       ['11-05 10:01:00', 'a', 'Payout', -20], ['11-05 10:31:00', 'b', 'Payout', -20], ['11-06 10:01:00', 'c', 'Payout', -20], ['11-06 10:31:00', 'd', 'Payout', -20],
       ['11-07 10:01:00', 'e', 'Payout', -20], ['11-07 10:02:00', 'e', 'Failed payout refund', 20], ['11-07 10:31:00', 'f', 'Payout', -20],
+      ['11-08 10:01:00', 'g', 'Payout', -20], ['11-08 10:02:00', 'g', 'Failed payout refund', 20], ['11-08 10:31:00', 'h', 'Payout', -20], ['11-08 11:01:00', 'i', 'Payout', -20],
+      ['11-09 10:01:00', 'j', 'Payout', -0.01], ['11-09 10:31:00', 'k', 'Payout', -0.01],
     ]);
     const r = check(...again);
-    assert.deepEqual(shape(r), ['a PAID_TWICE proved 2000', 'b AGREED proved 0', 'c AGREED proved 0', 'd PAID_TWICE proved 2000', 'e AGREED proved 0', 'f AGREED proved 0']);
-    assert.deepEqual(r.items.map((i) => i.others.join()), ['b', '', '', 'c', '', '']);
+    assert.deepEqual(shape(r), ['a PAID_TWICE proved 2000', 'b AGREED proved 0', 'c AGREED proved 0', 'd PAID_TWICE proved 2000', 'e AGREED proved 0', 'f AGREED proved 0',
+      'g AGREED proved 0', 'h AGREED proved 0', 'i PAID_TWICE proved 2000', 'j AGREED proved 0', 'k PAID_TWICE proved 1']);
+    assert.deepEqual(r.items.map((i) => i.others.join()), ['b', '', '', 'c', '', '', '', '', 'h', '', 'j'], 'what came back is none of the two');
 
     const [settings, files] = again;
     const orders = parseCsv(files['orders.csv']!);
     const parts = { ...files, 'orders.csv': writeCsv([[...orders.header, 'order_amount'], ...orders.rows.map((row) => [...row.cells, row.cells[0] === 'W-2' ? '40.00' : '20.00'])]) };
     assert.deepEqual(shape(check(settings, parts)).slice(2, 4), ['c AGREED proved 0', 'd AGREED proved 0']);
+
+    const refunded = check(...byHand([['D-1', 'a', 'collection', '20.00', '11-05 10:00:00', 'paid'], ['D-1', 'b', 'refund', '20.00', '11-06 10:00:00', 'paid']],
+      [['11-05 10:01:00', 'a', 'Deposit', 20], ['11-06 10:01:00', 'b', 'Refund', -20]]));
+    assert.deepEqual(shape(refunded), ['a AGREED proved 0', 'b AGREED proved 0'], 'a deposit and its refund are not two payouts');
+  });
+
+  test('a fee may stand in the line of its payment, and the account is told kind by kind', () => {
+    const [settings, files] = byHand([['W-1', 'a', 'payout', '20.00', '11-05 10:00:00', 'paid'], ['D-2', 'b', 'collection', '50.00', '11-06 10:00:00', 'paid']], []);
+    const statement = { file: 'statement.csv', to: '2026-12-02', opening: '1000.00', closing: '969.49', types: { Out: 'payout', In: 'collection', Sent: 'settlement' },
+      columns: { time: 'When', transaction_id: 'ID', type: 'What', amount: 'Amount', fee: 'Fee', balance: 'Balance' } };
+    const { account, items, fees } = check({ ...settings, statement }, { ...files, 'statement.csv': writeCsv([['When', 'ID', 'What', 'Amount', 'Fee', 'Balance'],
+      ['2026-11-05 10:01:00', 'a', 'Out', '20.00', '0.50', '979.50'], ['2026-11-06 10:01:00', 'b', 'In', '50.00', '-0.01', '1029.49'], ['2026-11-07 10:01:00', 'c', 'Sent', '60.00', '', '969.49']]) });
+    assert.deepEqual([items.map((i) => `${i.code} ${i.doubt ?? 'proved'}`), account.gaps], [['AGREED proved', 'AGREED proved'], []]);
+    assert.deepEqual(movements(account), [{ kind: 'payout', count: 1, sum: -2000n }, { kind: 'fee', count: 2, sum: -51n }, { kind: 'collection', count: 1, sum: 5000n }, { kind: 'settlement', count: 1, sum: -6000n }]);
+    assert.deepEqual(fees, [{ type: 'Out: fee in the same line', count: 1, sum: 50n }, { type: 'In: fee in the same line', count: 1, sum: 1n }]);
+    assert.throws(() => movements({ ...account, closing: account.closing! + 1n }), /do not lead from the first balance to the last/, 'a mistake of this program would show');
+  });
+
+  test('a month begins with its first second and ends before the next one, and what an older order could explain is said apart', () => {
+    const at = ['10-31 23:59:59', '11-01 00:00:00', '11-30 23:59:59', '12-01 00:00:00'];
+    const r = check(...byHand(at.map((t, i) => [`W-${i}`, `p${i}`, 'payout', '20.00', t, 'paid']),
+      [...at.map((t, i): [string, string, string, number] => [t, `p${i}`, 'Payout', -20]).slice(1), ['11-01 23:59:59', 'old', 'Payout', -7], ['11-02 00:00:00', 'new', 'Payout', -8], ['12-01 00:00:00', 'next', 'Payout', -9]]
+        .toSorted((a, b) => (a[0]! < b[0]! ? -1 : 1)) as [string, string, string, number][]));
+    assert.deepEqual(shape(r), ['p1 AGREED proved 0', 'p2 AGREED proved 0']);
+    assert.deepEqual([r.older, r.unexplained].map((all) => all.map((l) => l.transaction)), [['old'], ['new']]);
+  });
+
+  test('how long the merchant\'s system waited is counted for its payouts that have an end', () => {
+    const [settings, files] = byHand([], []);
+    const row = (kind: string, minutes: number | undefined, i: number): string[] =>
+      [`O-${kind}-${i}`, `${kind}-${i}`, kind, '20.00', '2026-11-05 10:00:00', minutes === undefined ? 'open' : 'failed', minutes === undefined ? '' : new Date(Date.UTC(2026, 10, 5, 10, minutes)).toISOString()];
+    const rows = [...Array.from({ length: 20 }, (_, i) => row('payout', (i * 7) % 20, i)), row('payout', undefined, 20), row('payout', -5, 21), row('collection', 600, 1), row('refund', 700, 1)];
+    const orders = writeCsv([['order_id', 'transaction_id', 'kind', 'amount', 'created_at', 'status', 'finished_at'], ...rows]);
+    const top = 'Creation date,Transaction ID,Type,Amount,Balance\r\n2026-11-05 10:00:00,t,Top up,5.00,1005.00\r\n';
+    const r = check({ ...settings, statement: { ...(settings as { statement: object }).statement, closing: '1005.00' } }, { ...files, 'orders.csv': orders, 'statement.csv': top });
+    assert.deepEqual(Object.values(r.waits!).map((n, i) => (i === 0 ? n : n / 60_000)), [20, 9, 18, 19]);
   });
 
   test('a payment is not proved, and the report says why, whenever something about it could be missing', () => {
@@ -247,11 +374,16 @@ describe('a month of payments: what the account shows', () => {
     const proved = ['a AGREED proved', 'b FAILED_BUT_LEFT proved', 'c AGREED proved'];
     assert.deepEqual(change({}), proved);
     assert.deepEqual(change({ to: '2026-11-30' }), [...proved.slice(0, 2), 'c AGREED late'], 'four hours are not enough');
+    assert.deepEqual(change({ to: undefined }), [...proved.slice(0, 2), 'c AGREED late'], 'a file whose end nobody names ends with the month');
+    assert.deepEqual([52, 53].map((hours_to_show) => shape(check({ ...settings, hours_to_show }, files))[2]), ['c AGREED proved 0', 'c AGREED late 0'], 'the statement speaks for 52 hours after it');
     assert.deepEqual(change({ closing: undefined }), [...proved.slice(0, 2), 'c AGREED late'], 'nobody has read the last balance');
     assert.deepEqual(change({ opening: undefined }), ['a AGREED early', ...proved.slice(1)], 'nobody has read the first balance');
     assert.deepEqual(change({ opening: '1010.00' }), ['a AGREED gap', ...proved.slice(1)], 'what is missing before the first line may have come after this order');
     assert.deepEqual(change({}, files['statement.csv']!.split('\r\n').filter((l) => !l.includes(',b,')).join('\r\n')), ['a AGREED gap', 'b AGREED gap', 'c AGREED proved'],
       'a payout whose line is missing looks as if it had failed');
+    const [cutSettings, cut] = byHand([order('d', '11-25 09:00:00', '50.00', 'failed'), order('e', '11-25 09:00:01', '50.00', 'failed')], lines);
+    assert.deepEqual(shape(check(cutSettings, { ...cut, 'statement.csv': cut['statement.csv']!.split('\r\n').filter((l) => !l.includes(',b,')).join('\r\n') })), ['d AGREED gap 0', 'e AGREED proved 0'],
+      'the missing line may be of the same second as the one after it');
     const bare = parseCsv(files['statement.csv']!);
     assert.deepEqual(change({ columns: { balance: 'none' } }, writeCsv([[...bare.header.slice(0, 4), 'none'], ...bare.rows.map((r) => [...r.cells.slice(0, 4), r.cells[4]!])])), proved);
     const types = { 'Payout': 'payout', 'Top up': 'topup' };
@@ -266,7 +398,12 @@ describe('a month of payments: what the account shows', () => {
     assert.deepEqual(stranger('12-01 09:00:00', 'Deposit', 20), ['a FAILED_BUT_LEFT proved', ...proved.slice(1)], 'a deposit is no return of a payout');
     assert.deepEqual(shape(check(...byHand([order('a', '11-02 10:00:00')], [['11-03 10:00:00', 'x', 'Payout', -20]]))), ['a PAID_NOT_THERE stranger 2000'], 'the payout may be there under another ID');
     assert.deepEqual(shape(check(...byHand([order('a', '11-02 10:00:00')], [['11-03 10:00:01', 'x', 'Payout', -20]]))), ['a PAID_NOT_THERE proved 2000'], 'but not after more than a day');
+    assert.deepEqual(shape(check(...byHand([order('a', '11-02 10:00:00')], [['11-02 10:00:00', 'x', 'Payout', -20]]))), ['a PAID_NOT_THERE stranger 2000'], 'it may be there in the same second');
+    assert.deepEqual(shape(check(...byHand([order('a', '11-02 10:00:00')], [['11-02 09:59:59', 'x', 'Payout', -20]]))), ['a PAID_NOT_THERE proved 2000'], 'but not before it was ordered');
+    assert.deepEqual(shape(check(...byHand([order('a', '11-02 10:00:00')], [['11-02 10:01:00', 'x', 'Failed payout refund', 20]]))), ['a PAID_NOT_THERE proved 2000'], 'and a return is not the payout');
     assert.deepEqual(shape(check(...byHand([order('a', '11-02 10:00:00')], [['11-03 10:00:00', 'a', 'Failed payout refund', 20]]))), ['a PAID_CAME_BACK half 2000']);
+    assert.deepEqual(shape(check(...byHand([order('a', '11-02 10:00:00')], [['11-02 10:01:00', 'a', 'Payout', -20], ['11-03 10:00:00', 'a', 'Failed payout refund', 20], ['11-04 10:00:00', 'x', 'Failed payout refund', 20]]))),
+      ['a PAID_CAME_BACK proved 2000'], 'what is back already does not come back again');
   });
 
   test('settlements are found at the bank by their reference or their sum, and what is missing is said only when it is due', () => {
@@ -281,6 +418,55 @@ describe('a month of payments: what the account shows', () => {
     assert.deepEqual(outcomes(bank, { settlement_days: 3 }), ['settle-w1 differs 9900 1', 'w2 late 10100 7', 'w3 missing 0 12', 'w4 returned 0 7', 'w5 early 0 2']);
     assert.deepEqual(outcomes(bank), ['settle-w1 differs 9900 1', 'w2 received 10100 7', 'w3 missing 0 12', 'w4 returned 0 7', 'w5 early 0 2'], 'nobody has said when they are due');
     assert.deepEqual(outcomes(undefined).map((s) => s.split(' ')[1]), ['unknown', 'unknown', 'unknown', 'returned', 'unknown'], 'without a file of the bank nothing is known');
+    assert.deepEqual(outcomes(bank, { settlement_days: 7 }).slice(1, 3), ['w2 received 10100 7', 'w3 missing 0 12'], 'on the last day it is not late');
+    assert.deepEqual(outcomes(bank, { settlement_days: 12 }).slice(2, 3), ['w3 early 0 12'], 'on the last day it is not missing');
+    assert.deepEqual(outcomes([['2026-11-08', '101.00', '']]).slice(1, 2), ['w2 received 10100 0'], 'on the day on which it was sent');
+
+    const same: [string, string, string, number][] = ['s1', 's2', 's3', 's4', 'part-s5'].map((id, i) => [`11-${String(3 + 5 * i).padStart(2, '0')} 09:00:00`, id, 'Withdrawal', -100]);
+    const [alike, sent] = byHand([['W', 'a', 'payout', '1.00', '11-01 10:00:00', 'failed']], [...same, ['11-24 09:00:00', 's4', 'Cancelled withdrawal reversal', 100]]);
+    const r = check({ ...alike, bank: { file: 'bank.csv', to: '2026-12-05' } }, { ...sent, 'bank.csv': writeCsv([['date', 'amount', 'reference'],
+      ['2026-12-01', '9.00', 'of the next month'], ['2026-11-26', '60.00', 'PART-S5 2 OF 2'], ['2026-11-24', '40.00', 'PART-S5 1 OF 2'], ['2026-11-10', '100.00', ''], ['2026-11-04', '100.00', ''],
+      ['2026-11-01', '8.00', 'of this month'], ['2026-10-31', '7.00', 'of the month before']]) });
+    assert.deepEqual(r.settlements.map((s) => `${s.line.transaction} ${s.outcome} ${s.days}`), ['s1 received 1', 's2 received 2', 's3 missing 22', 's4 returned 17', 'part-s5 received 3'],
+      'each by the time, the cancelled one by its ID, and one in two parts by its last');
+    assert.deepEqual(r.strays.map((s) => s.reference), ['of this month']);
+  });
+
+  test('settlements of the same amount are told apart by what names them, and else by the order of time', () => {
+    const became = (ids: string[], returned: [string, string][], bank: [string, string][]): string => {
+      const lines: [string, string, string, number][] = [...ids.map((id, i): [string, string, string, number] => [`11-${String(3 + 5 * i).padStart(2, '0')} 09:00:00`, id, 'Withdrawal', -100]),
+        ...returned.map(([at, id]): [string, string, string, number] => [`11-${at} 09:30:00`, id, 'Cancelled withdrawal reversal', 100])];
+      const [settings, files] = byHand([['W', 'a', 'payout', '1.00', '11-01 10:00:00', 'failed']], lines.sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+      const r = check({ ...settings, bank: { file: 'bank.csv', to: '2026-12-05' } }, { ...files, 'bank.csv': writeCsv([['date', 'amount', 'reference'], ...bank.map(([at, name]) => [`2026-${at}`, '100.00', name])]) });
+      return [...r.settlements.map((s) => s.outcome), ...r.strays.map(() => 'a stray')].join(', ');
+    };
+    const two = ['s1', 's2'];
+    assert.equal(became(two, [['09', 's2']], [['11-10', '']]), 'received, returned', 'what came back does not take the receipt of another');
+    assert.equal(became(['set-1', 'set-2'], [], [['11-09', 'SET-2'], ['11-10', '']]), 'received, received', 'nor does what has its own');
+    assert.equal(became(two, [['04', 's1']], [['11-09', '']]), 'returned, received');
+    assert.equal(became(two, [['04', '']], [['11-09', '']]), 'returned, received', 'nor when the return has no ID');
+    assert.equal(became(two, [['04', 'another-id']], [['11-09', '']]), 'returned, received', 'nor when it has one of its own');
+    assert.equal(became(two, [['09', '']], []), 'missing, returned', 'a return follows soon');
+    assert.equal(became(two, [['09', 's1']], []), 'returned, missing', 'unless its ID says that it is another one');
+    assert.equal(became(['', ''], [['09', '']], []), 'missing, returned', 'no ID is not the same ID');
+    assert.equal(became(two, [['09', '']], [['11-10', '']]), 'returned, received', 'in the order in which they were sent');
+    assert.equal(became(two, [['10', '']], [['11-09', '']]), 'received, returned');
+    assert.equal(became(two, [['03', '']], []), 'returned, missing', 'at once');
+    assert.equal(became(two, [], [['11-04', ''], ['11-05', '']]), 'received, missing, a stray', 'nothing arrives before it was sent');
+    assert.equal(became(['s1', 's2', 's3', 's4'], [], [['11-09', ''], ['11-14', ''], ['11-19', '']]), 'missing, received, received, received', 'the one after which nothing came, not the last');
+    assert.equal(became(['s1', 's2', 's3', 's4'], [], [['11-04', ''], ['11-09', ''], ['11-19', '']]), 'received, received, missing, received');
+    assert.equal(became(['s1'], [], [['12-04', '']]), 'received');
+    assert.equal(became(['s1'], [], [['12-05', '']]), 'missing', 'a month later it is something else');
+    assert.equal(became(['1001', '10010'], [], [['11-09', 'TRF 10010']]), 'missing, received', 'a part of a number names nothing');
+    assert.equal(became(['1001', '1002'], [], [['11-09', 'TRF 1001']]), 'received, missing');
+    assert.equal(became(['1001', '1001-2'], [], [['11-09', 'TRF 1001-2']]), 'missing, received', 'the longer name is the one that is meant');
+    assert.equal(became(['set-1001', 'set-1002'], [], [['11-09', 'P/SET 1001/NOV']]), 'received, missing', 'a bank writes other punctuation');
+    assert.equal(became(two, [], [['11-09', 'S1']]), 'missing, received', 'an ID as short as this could stand there by chance');
+    assert.equal(became(['----', '===='], [], [['11-09', '']]), 'missing, received', 'and one without a letter or a digit names nothing');
+
+    const [settings, files] = byHand([['W', 'a', 'payout', '1.00', '11-01 10:00:00', 'failed']], [['11-24 09:00:00', 's1', 'Withdrawal', -100], ['12-01 09:00:00', 's2', 'Withdrawal', -100]]);
+    const r = check({ ...settings, bank: { file: 'bank.csv', to: '2026-12-05' } }, { ...files, 'bank.csv': writeCsv([['date', 'amount'], ['2026-12-02', '100.00']]) });
+    assert.deepEqual(r.settlements.map((s) => `${s.line.transaction} ${s.outcome}`), ['s1 missing'], 'what arrived for a settlement of the next month is not for this one');
   });
 });
 
@@ -298,6 +484,58 @@ function damaged(m: Month, seed: number): { report: Report; removed: Line[]; clo
   return { report: check(settings, { ...m.files, 'statement.csv': m.statement(kept) }), removed: [...lost].map((i) => m.lines[i]!), closed };
 }
 
+/** A month with everything that a page can say, once or often: missing and doubled lines, each fate, each reason for a doubt and each way of a settlement. */
+function troubledMonth(): [object, Files] {
+  const two = (n: number): string => String(n).padStart(2, '0');
+  const row = (n: number, f: (i: string) => string[]): string[][] => Array.from({ length: n }, (_, i) => f(two(i + 1)));
+  const orders = [
+    ['W-1', 'early', 'payout', '11.00', '11-01 10:00:00', 'paid', '11-01 10:00:40'], ['W-2', 'before-1', 'payout', '12.00', '11-03 10:00:00', 'paid', '11-03 10:05:00'],
+    ['W-3', 'before-2', 'payout', '13.00', '11-06 10:00:00', 'failed', '11-06 12:30:00'], ['W-4', 'late', 'payout', '14.00', '11-30 20:00:00', 'paid', '12-03 21:00:00'],
+    ['W-5', 'half', 'payout', '15.00', '11-10 10:00:00', 'paid', ''], ['W-6', 'lost', 'payout', '16.00', '11-11 10:00:00', 'paid', ''], ['W-7', 'gone', 'payout', '17.00', '11-11 11:00:00', 'paid', ''],
+    ['W-8', 'twice', 'payout', '1800.00', '11-12 10:00:00', 'paid', ''], ['W-9', 'again-1', 'payout', '19.00', '11-12 11:00:00', 'failed', ''], ['W-9', 'again-2', 'payout', '19.00', '11-12 12:00:00', 'paid', ''],
+    ['W-10', 'open-1', 'payout', '20.00', '11-13 10:00:00', 'open', ''], ['W-11', 'open-2', 'payout', '21.00', '11-13 11:00:00', 'open', ''], ['W-12', 'fine', 'payout', '22.00', '11-13 12:00:00', 'paid', ''],
+    ['D-1', 'credited', 'collection', '30.00', '11-14 10:00:00', 'paid', ''], ['D-2', 'waits-1', 'collection', '31.00', '11-14 11:00:00', 'open', ''], ['D-3', 'waits-2', 'collection', '32.00', '11-14 12:00:00', 'open', ''],
+    ['D-4', 'unnoticed', 'collection', '33.00', '11-14 13:00:00', 'failed', ''], ['D-5', 'taken', 'collection', '34.00', '11-14 14:00:00', 'paid', ''], ['D-6', 'other', 'collection', '35.00', '11-14 15:00:00', 'paid', ''],
+    ['D-7', 'came', 'collection', '36.00', '11-14 16:00:00', 'paid', ''], ['R-1', 'refunded', 'refund', '5.00', '11-14 17:00:00', 'paid', ''],
+    ...row(14, (i) => [`F-${i}`, `left-${i}`, 'payout', `40.${i}`, `11-20 10:${i}:00`, 'failed', '']),
+  ];
+  const lines = [
+    ['11-01 11:00:00', 'old-1', 'Payout', '-1.00'], ['11-01 12:00:00', 'old-2', 'Deposit', '2.00'], ['11-03 10:01:00', 'before-1', 'Payout', '-12.00'], ['11-04 09:00:00', 'MISSING', 'Payout', '-7.00'],
+    ['11-06 10:01:00', 'before-2', 'Payout', '-13.00'], ['11-07 09:00:00', 'MISSING', 'Deposit', '8.50'], ['11-09 09:00:00', 'set-1', 'Withdrawal', '-100.00'], ['11-11 09:00:00', 'half', 'Failed payout refund', '15.00'],
+    ['11-11 10:30:00', 'nobody', 'Payout', '-16.00'], ['11-12 09:00:00', 'set-2', 'Withdrawal', '-90.00'], ['11-12 10:01:00', 'twice', 'Payout', '-1800.00'], ['11-12 10:02:00', 'twice', 'Payout', '-1800.00'],
+    ['11-12 11:01:00', 'again-1', 'Payout', '-19.00'], ['11-12 12:01:00', 'again-2', 'Payout', '-19.00'], ['11-13 10:01:00', 'open-1', 'Payout', '-20.00'], ['11-13 12:01:00', 'fine', 'Payout', '-22.00'],
+    ['11-13 12:01:01', 'fine', 'Payout pass through fees', '-0.25'], ['11-13 12:01:01', 'fine', 'Payout PawaPay fees', '-0.10'], ['11-14 13:30:00', 'unnoticed', 'Deposit', '33.00'], ['11-14 14:01:00', 'taken', 'Deposit', '34.00'],
+    ['11-14 15:01:00', 'other', 'Deposit', '30.00'], ['11-14 16:01:00', 'came', 'Deposit', '36.00'], ['11-14 17:01:00', 'refunded', 'Refund', '-5.00'], ['11-15 09:00:00', 'taken', 'Adjustment - Other', '-34.00'],
+    ['11-16 09:00:00', 'set-3', 'Withdrawal', '-80.00'], ['11-17 09:00:00', '', 'Adjustment - Other', '-3.00'], ['11-17 10:00:00', '', 'Adjustment - Payout reversal by MMO', '4.00'],
+    ['11-18 09:00:00', '', 'Adjustment - Pass-through fees - Rebate', '0.05'], ['11-19 09:00:00', 'set-4', 'Withdrawal', '-70.00'], ...row(14, (i) => [`11-20 11:${i}:00`, `left-${i}`, 'Payout', `-40.${i}`]),
+    ...row(13, (i) => [`11-21 11:${i}:00`, `new-${i}`, ...(Number(i) % 2 ? ['Deposit', `50.${i}`] : ['Refund', `-50.${i}`])]), ['11-22 09:00:00', '', 'Top up', '3000.00'], ['11-23 09:00:00', 'set-5', 'Withdrawal', '-60.00'], ['11-24 09:00:00', 'set-5', 'Cancelled withdrawal reversal', '60.00'],
+    ['11-29 09:00:00', 'set-6', 'Withdrawal', '-50.00'], ['11-30 20:01:00', 'late', 'Payout', '-14.00'],
+  ];
+  let balance = 500_000;
+  const rows = lines.map(([time, id, type, effect]) => [`2026-${time}`, id!, type!, effect!.replace('-', ''), ((balance += Math.round(Number(effect) * 100)) / 100).toFixed(2)]);
+  const bank = [...row(13, (i) => [`2026-11-${i}`, `1.${i}`, 'SHOP']), ['2026-11-10', '100.00', ''], ['2026-11-20', '90.00', ''], ['2026-11-17', '78.50', 'P SET-3']];
+  const day = (t: string): string => (t === '' ? '' : `2026-${t}`);
+  return [{
+    merchant: 'Merchant & Sons', provider: 'P1', month: '2026-11', currency: 'GHS', orders: { file: 'orders.csv', provider: 'P1' },
+    statement: { file: 'statement.csv', format: 'pawapay', to: '2026-12-02' }, bank: { file: 'bank.csv' }, settlement_days: 3,
+  }, {
+    'orders.csv': writeCsv([['order_id', 'transaction_id', 'kind', 'amount', 'created_at', 'status', 'finished_at', 'provider'],
+      ...orders.map((o) => [...o.slice(0, 4), day(o[4]!), o[5]!, day(o[6]!), 'P1']), ...row(2, (i) => ['X', `elsewhere-${i}`, 'payout', '9.00', '2026-11-05 10:00:00', 'paid', '', 'P2'])]),
+    'statement.csv': writeCsv([['Creation date', 'Transaction ID', 'Type', 'Amount', 'Balance'], ...rows.filter((r) => r[1] !== 'MISSING').flatMap((r) => (r[1] === 'came' || r[1] === 'refunded' ? [r, r] : [r]))]),
+    'bank.csv': writeCsv([['date', 'amount', 'reference'], ...bank]),
+  }];
+}
+
+/** The month of a processor whose statement shows no balances. If it shows no signs either, it has no corrections: they would be refused. */
+function withoutBalances(m: Month, signed: boolean): [object, Files] {
+  const { opening, closing, format, ...statement } = m.settings.statement;
+  const types = { ...Object.fromEntries(m.lines.map((l) => [l.type, / fees$| tax$/.test(l.type) ? 'fee' : 'other'])), 'Payout': 'payout', 'Failed payout refund': 'payout_return',
+    'Refund': 'refund', 'Failed refund reversal': 'refund_return', 'Deposit': 'collection', 'Top up': 'topup', 'Withdrawal': 'settlement' };
+  const columns = { time: 'Creation date', transaction_id: 'Transaction ID', type: 'Type', amount: 'Amount' };
+  const lines = m.lines.filter((l) => signed || !l.type.startsWith('Adjustment'));
+  return [{ ...m.settings, statement: { ...statement, columns, types } }, { ...m.files, 'statement.csv': m.statement(lines, { signed, balances: false }) }];
+}
+
 describe('a month of payments: the truth', () => {
   const truth = (m: Month, i: Item): number => Math.abs(m.truth.net.get(i.order.transaction)!);
 
@@ -312,8 +550,12 @@ describe('a month of payments: the truth', () => {
       assert.deepEqual(r.unexplained.map((l) => l.transaction).sort(), m.truth.unexplained.toSorted(), where);
       assert.deepEqual(Object.fromEntries(r.settlements.map((s) => [s.line.transaction, s.outcome])), m.truth.settlements, where);
       assert.deepEqual([r.corrections.length, r.strays.length, r.older.length, r.account.gaps.length], [m.truth.corrections, m.truth.strays, 0, 0], where);
-      const fees = m.lines.filter((l) => / fees$| tax$/.test(l.type) && l.time < r.settings.to).reduce((sum, l) => sum - l.effect, 0);
-      assert.equal(Number(r.fees.reduce((sum, f) => sum + f.sum, 0n)), fees, where);
+      const added = (all: Line[], name: (l: Line) => string): string[] => [...Map.groupBy(all, name)].map(([what, some]) => `${what}: ${some.length}, ${some.reduce((sum, l) => sum + l.effect, 0)}`).sort();
+      const cost = (l: Line): boolean => / fees$| tax$/.test(l.type);
+      assert.deepEqual(r.fees.map((f) => `${f.type}: ${f.count}, ${-f.sum}`).sort(), added(m.lines.filter((l) => cost(l) && l.time < r.settings.to), (l) => l.type), where);
+      const KINDS: Record<string, string> = { 'Payout': 'payout', 'Failed payout refund': 'payout_return', 'Refund': 'refund', 'Failed refund reversal': 'refund_return', 'Top up': 'topup', 'Withdrawal': 'settlement' };
+      assert.deepEqual(movements(r.account).map((k) => `${k.kind}: ${k.count}, ${k.sum}`).sort(),
+        added(m.lines, (l) => cost(l) ? 'fee' : l.type === 'Deposit' ? (l.effect > 0 ? 'collection' : 'collection_return') : KINDS[l.type] ?? 'other'), where);
       assert.ok(renderPage(r).includes('need an answer'), where); // it adds the account up, and throws if the sums do not meet
     }
   });
@@ -339,6 +581,17 @@ describe('a month of payments: the truth', () => {
     assert.ok(proved > 1_000 && doubted > 1_000, `${proved} proved and ${doubted} not: the test does not see both`);
   });
 
+  test('without balances the report finds the same, and calls none of it proved', () => {
+    for (let seed = 1; seed <= 8; seed++) {
+      const signed = seed % 2 === 0;
+      const m = inventMonth(seed, { payouts: 60, deposits: 60, troubles: 2, signed });
+      const r = check(...withoutBalances(m, signed));
+      // A deposit that is taken back is only a second deposit, if neither a sign nor a balance says which way it went.
+      const code = (i: Item): string => (!signed && m.truth.codes.get(i.order.transaction) === 'TAKEN_BACK' ? 'RECEIVED_TWICE' : m.truth.codes.get(i.order.transaction)!);
+      assert.deepEqual(r.items.filter((i) => i.code !== code(i) || i.doubt !== 'balances').map((i) => `${i.order.transaction} ${i.code} ${i.doubt}`), [], `month ${seed}`);
+    }
+  });
+
   test('two missing lines that stood together and cancel each other leave no trace, and change no sum', () => {
     const [settings, files] = byHand([['W-1', 'a', 'payout', '20.00', '11-05 10:00:00', 'paid']],
       [['11-05 10:01:00', 'a', 'Payout', -20], ['11-05 10:02:00', 'a', 'Failed payout refund', 20], ['11-06 10:00:00', 'b', 'Top up', 5]]);
@@ -351,13 +604,36 @@ describe('a month of payments: the truth', () => {
     const [settings, files] = byHand([
       ['1', 'a', 'payout', '20.00', '11-05 10:00:00', 'failed'], ['2', 'b', 'payout', '30.00', '11-06 10:00:00', 'open'], ['3', 'c', 'payout', '40.00', '12-01 10:00:00', 'paid']],
       [['11-05 10:01:00', 'a', 'Payout', -20], ['11-06 10:01:00', 'b', 'Payout', -30]], { cases: { file: 'cases.csv' } }, { to: '2026-12-01' });
-    const r = check(settings, { ...files, 'cases.csv': 'transaction_id,minutes\nA,10\nb,20\nc,40\nz,80\n' });
-    assert.deepEqual(r.cases, { count: 4, minutes: 150, answered: { count: 1, minutes: 10 } }, 'money that left without an answer, a payment that is not proved and one that nobody knows are no answers');
+    const r = check(settings, { ...files, 'cases.csv': 'transaction_id,minutes\nA,10\nb,20\nc,40\nz,80\na,5\n,1\n,2\n' });
+    assert.deepEqual(r.cases, { count: 6, minutes: 158, answered: { count: 1, minutes: 15 } }, 'money that left without an answer, a payment that is not proved and one that nobody knows are no answers');
     assert.equal(r.items.length, 2, 'a payment of the next month is not counted');
   });
 });
 
 describe('a month of payments: the report', () => {
+  const text = (r: Report): string => renderPage(r).replace(/<style>[\s\S]*<\/style>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  const says = (page: string, what: RegExp): void => assert.ok(what.test(page), `the page does not say ${what}`);
+  /** The page as somebody reads it: one line for each paragraph, heading and row. */
+  const written = (page: string): string => page.replace(/<style>[\s\S]*<\/style>/, '').replace(/\s+/g, ' ')
+    .replace(/<span style="flex:([\d.]+)[^>]*title="([^"]*)"[^>]*>/g, '[$1 $2]').replace(/<br>|<small>/g, ' / ').replace(/<\/t[dh]>(?!<\/tr>)/g, ' | ')
+    .replace(/<\/(?:title|p|h\d|tr|li|div|section)>/g, '\n').replace(/<[^>]+>/g, '').replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c)))
+    .replace(/ +/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
+
+  test('a page with everything on it, its list, and the page of a single payment read as they did when they were last looked at', (t) => {
+    const everything = check(...troubledMonth());
+    const single = check({
+      merchant: 'One Payment', provider: 'P', month: '2026-02', currency: 'UGX', decimals: 0, orders: { file: 'orders.csv' }, cases: { file: 'cases.csv' }, team_hour: '9000',
+      statement: { file: 'statement.csv', format: 'pawapay', to: '2026-03-02', opening: '5000000', closing: '3748000' },
+    }, {
+      'orders.csv': 'order_id,transaction_id,kind,amount,created_at,status,finished_at\nW-1,one,payout,1250000,2026-02-10 10:00:00,paid,2026-02-10 11:00:00\n',
+      'statement.csv': 'Creation date,Transaction ID,Type,Amount,Balance\n2026-02-10 10:01:00,one,Payout,1250000,3750000\n2026-02-10 10:01:00,one,Payout PawaPay fees,2000,3748000\n',
+      'cases.csv': 'transaction_id,minutes\none,1\n',
+    });
+    const parts = [['A month with everything', written(renderPage(everything))], ['Its list', renderList(everything).replaceAll('\r\n', '\n').trim()], ['A single payment', written(renderPage(single))]];
+    // After a change that is meant: node --test --test-update-snapshots tests/unit/month-check.test.ts, and read what has changed.
+    t.assert.fileSnapshot(`${parts.map(([title, said]) => `=== ${title}\n${said}\n`).join('\n')}`, join(import.meta.dirname, '../fixtures/month-report.txt'), { serializers: [(said) => said] });
+  });
+
   test('nothing from a file can act in the page or in a spreadsheet, and the page loads nothing', () => {
     const evil = '<img src=x onerror=alert(1)>';
     const formula = '=HYPERLINK("https://example.com";"open")';
@@ -368,6 +644,7 @@ describe('a month of payments: the report', () => {
     const tags = [...page.matchAll(/<[^>]*>/g)].map((m) => m[0]);
     assert.deepEqual(tags.filter((t) => /^<\/?(?:img|script|iframe|object|embed|link|svg|form|input|base|b>.*<)/i.test(t) || /\s(?:src|on\w+)=|href="(?!#)|url\(/i.test(t)), []);
     assert.doesNotMatch(/<style>([\s\S]*)<\/style>/.exec(page)![1]!, /url\(|@import/);
+    assert.match(page, /@media print\{[\s\S]*tfoot\{display:table-row-group/, 'on paper a sum would stand under each part of its table, and not fit the rows above it');
     assert.match(page, /Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"/);
     assert.ok(page.includes('&#60;img src=x onerror=alert(1)&#62;'), 'it is shown as it was written');
     const { rows } = parseCsv(renderList(r));
@@ -377,8 +654,6 @@ describe('a month of payments: the report', () => {
 
   test('the page says first what is proved, and never calls an unknown payment failed or right', () => {
     const m = inventMonth(9);
-    const text = (r: Report): string => renderPage(r).replace(/<style>[\s\S]*<\/style>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
-    const says = (page: string, what: RegExp): void => assert.ok(what.test(page), `the page does not say ${what}`);
     const whole = check(m.settings, m.files);
     const asked = [...whole.items.filter((i) => !i.doubt && i.amount > 0n), ...whole.unexplained].length;
     says(text(whole), new RegExp(`${asked} payments need an answer GHS [\\d,.]+ is at stake\\. .* For \\d+ of the ${whole.items.length} payments that were ordered in November, your records and the account agree`));
@@ -393,19 +668,55 @@ describe('a month of payments: the report', () => {
       assert.deepEqual([ordered + others, ordered + agreed + unproved + idle], [asked, all], 'the numbers of the first box do not add up');
     }
     says(text(whole), /Is the statement complete\? Yes\./);
+    const small = inventMonth(4, { payouts: 30, deposits: 30, troubles: 1 });
+    const unsure = [whole, check(small.settings, small.files)].map((r) => [r.items.some((i) => i.doubt && i.code !== 'AGREED'), / Finding Proved GHS at stake Not proved GHS at stake /.test(text(r)), / Finding Payments GHS at stake /.test(text(r))]);
+    assert.deepEqual(unsure, [[true, true, false], [false, false, true]], 'the columns for what is not proved stand there only if something is not');
 
-    const { format, opening, closing, ...plain } = m.settings.statement;
-    const bare = check({ ...m.settings, bank: undefined, cases: undefined, statement: { ...plain,
-      columns: { time: 'Creation date', transaction_id: 'Transaction ID', type: 'Type', amount: 'Amount' },
-      types: { ...Object.fromEntries(m.lines.map((l) => [l.type, / fees$| tax$/.test(l.type) ? 'fee' : 'other'])), 'Payout': 'payout', 'Failed payout refund': 'payout_return', 'Refund': 'refund', 'Failed refund reversal': 'refund_return',
-        'Deposit': 'collection', 'Top up': 'topup', 'Withdrawal': 'settlement' } } }, { ...m.files, 'statement.csv': m.statement(m.lines, { signed: true, balances: false }) });
+    const [unread, files] = withoutBalances(m, true);
+    const bare = check({ ...unread, bank: undefined, cases: undefined }, files);
     assert.ok(bare.items.every((i) => i.doubt === 'balances'));
     const said = text({ ...bare, unexplained: [] });
     says(said, /These files cannot prove what became of your payments/);
     says(said, /It does not show whether it is complete\./);
     says(said, /Unknown\. \d+ settlements?, together GHS [\d,.]+, left the account for your bank\. We have no file of the bank/);
     says(said, /Nobody told us how long your team worked on these payments, so the full cost is unknown/);
+    const right = bare.items.filter((i) => i.code === 'AGREED' && i.order.said === 'paid').length;
+    says(said, new RegExp(` ${right} payments went through as ordered\\. For ${right} of them these files do not prove it\\.`));
     assert.ok(!/your records and the account agree\.|need an answer/.test(said), 'it calls something right or wrong');
+  });
+
+  test('what nobody ordered is told as clearly when nothing else is wrong, and a finding when nothing is without an order', () => {
+    const paid: [string, string, string, string, string, string] = ['W', 'a', 'payout', '1.00', '11-02 10:00:00', 'paid'];
+    const month = (...lines: [string, string, string, number][]): string => text(check(...byHand([paid], lines)));
+    const left: [string, string, string, number] = ['11-02 10:00:10', 'a', 'Payout', -1];
+    says(month(left, ['11-10 09:00:00', 'b', 'Payout', -7]),
+      / 1 payment needs an answer GHS 7\.00 is at stake\. It is on the account, and your file has no order for it\. For 1 of the 1 payment that was ordered in November, /);
+    says(month(left, ['11-10 09:00:00', 'b', 'Payout', -7], ['11-11 09:00:00', 'c', 'Deposit', 7]),
+      / 2 payments need an answer GHS 14\.00 is at stake\. They are on the account, and your file has no order for them\. /);
+    says(month(['11-10 09:00:00', '', 'Top up', 7]), / 1 payment needs an answer GHS 1\.00 is at stake\. Where .* The findings one by one Paid in your system, but not on the account /);
+  });
+
+  test('of the bank the page says only what the bank\'s file shows', () => {
+    const sent: [string, string, string, number][] = [['11-03 09:00:00', 'set-1', 'Withdrawal', -100], ['11-04 09:00:00', 'set-2', 'Withdrawal', -200]];
+    const month = (lines: typeof sent, bank?: string[][]): Report => {
+      const [settings, files] = byHand([['W', 'a', 'payout', '1.00', '11-01 10:00:00', 'failed']], lines);
+      return check({ ...settings, ...(bank ? { bank: { file: 'bank.csv' } } : {}) }, { ...files, 'bank.csv': writeCsv([['date', 'amount', 'reference'], ...bank ?? []]) });
+    };
+    const cancelled = [...sent, ['11-05 09:00:00', 'set-1', 'Cancelled withdrawal reversal', 100]] as typeof sent;
+    const missing = / A receipt that is missing from it looks like a settlement that never arrived\./;
+    says(text(month(sent)), /Unknown\. 2 settlements, together GHS 300\.00, left the account for your bank\. We have no file of the bank, so we cannot say whether they arrived\./);
+    says(text(month(cancelled)), /Unknown\. 2 settlements, together GHS 300\.00, left the account for your bank, and 1 of them came back\. We have no file of the bank, so we cannot say whether the others arrived\./);
+    says(text(month(sent, [['2026-11-04', '100.00', ''], ['2026-11-05', '200.00', '']])), /All 2 settlements arrived as they should, or it is too early to say\./);
+    says(text(month(cancelled, [['2026-11-05', '200.00', '']])), /According to your bank's file, 1 of 2 settlements did not arrive as it should\. .* 3 Nov, 09:00 100\.00 came back to the account 4 Nov, 09:00 200\.00 arrived 200\.00 1 /);
+    const lost = month(sent, [['2026-11-05', '150.00', 'set-2 is here']]);
+    says(text(lost), /According to your bank's file, 2 of 2 settlements did not arrive as they should\. .* 3 Nov, 09:00 100\.00 not in the bank's file .* 4 Nov, 09:00 200\.00 another amount arrived 150\.00 1 /);
+    says(text(lost), missing);
+    says(text(month(sent, [['2026-11-04', '100.00', ''], ['2026-11-05', '200.00', ''], ['2026-11-02', '7.00', '']])),
+      /arrived as they should, .* 1 receipt at the bank belongs to no settlement on this statement: GHS 7\.00 on 2 Nov\. It may have come from somewhere else, or was sent before the statement begins\./);
+    assert.doesNotMatch(text(month(sent)), missing);
+    const list = (r: Report): string[] => parseCsv(renderList(r)).rows.filter((row) => row.cells[4] === 'settlement').map(({ cells }) => `${cells[3]} ${cells[1]!.split(':')[0]} ${cells[8]}`);
+    assert.deepEqual([list(lost), list(month(cancelled, [])), list(month(cancelled))], [['set-1 no 100.00', 'set-2 no 50.00'], ['set-1 yes 0.00', 'set-2 no 200.00'], ['set-1 yes 0.00']],
+      'a receipt could be missing from the bank\'s file, and what came back is on the account');
   });
 
   test('the program writes two files beside the merchant\'s own, and reads no other file than those of the folder', () => {
@@ -416,7 +727,10 @@ describe('a month of payments: the report', () => {
       for (const [name, text] of Object.entries(given)) writeFileSync(join(folder, name), text);
       const said: string[] = [];
       run(folder, (line) => said.push(line));
-      assert.match(said[0]!, /^\d+ payments: \d+ agree, \d+ contradict, \d+ without an answer, \d+ not provable; 2 movements without an order; 0 gaps in the statement$/);
+      const r = check(m.settings, m.files);
+      const [agree, contradict, open, unproved] = ['agreed', 'contradicted', 'open', 'unproved'].map((of) => r.items.filter((i) => standing(i) === of).length);
+      assert.ok(agree && contradict && open && agree > contradict && contradict > open);
+      assert.equal(said[0], `${r.items.length} payments: ${agree} agree, ${contradict} contradict, ${open} without an answer, ${unproved} not provable; 2 movements without an order; 0 gaps in the statement`);
       assert.deepEqual(readdirSync(folder).sort(), [...Object.keys(given), 'findings.csv', 'report.html'].sort());
       for (const [name, text] of Object.entries(given)) assert.equal(readFileSync(join(folder, name), 'utf8'), text, `${name} was changed`);
       assert.ok(readFileSync(join(folder, 'report.html'), 'utf8').startsWith('<!doctype html>'));
@@ -452,6 +766,26 @@ describe('a month of payments: the report', () => {
         assert.throws(() => run(folder, () => {}), /findings\.csv has notes in it/);
         assert.equal(readFileSync(list, 'utf8'), text);
       }
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  test('the command says what is wrong in one line, and does not hide an error of its own', () => {
+    const command = (...args: string[]): [number | null, string] => {
+      const { status, stderr } = spawnSync(process.execPath, [join(import.meta.dirname, '../../scripts/month-check.ts'), ...args], { encoding: 'utf8' });
+      return [status, stderr];
+    };
+    const usage = 'No report: usage: npm run month -- FOLDER, or npm run month -- --example\n';
+    const folder = mkdtempSync(join(tmpdir(), 'vr-month-'));
+    try {
+      assert.deepEqual([command(), command(folder, 'more'), command(folder)], [[2, usage], [2, usage], [2, 'No report: month.json is not in the folder\n']]);
+      const m = inventMonth(2, { payouts: 5, deposits: 5, troubles: 1 });
+      for (const [name, text] of Object.entries({ ...m.files, 'month.json': JSON.stringify(m.settings) })) writeFileSync(join(folder, name), text);
+      mkdirSync(join(folder, 'report.html'));
+      const [status, said] = command(folder);
+      assert.equal(status, 1);
+      assert.match(said, /EISDIR/);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

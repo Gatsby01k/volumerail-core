@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 774 killed, 51 held, 825 in total.**
+**Result: every variant behaved as expected — 778 killed, 51 held, 829 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -840,6 +840,10 @@ These variants show that these particular defects are detected. They do not show
 | U823 | A merchant's files may lie in a git repository | A folder that git could commit is refused: the data of a merchant must never be published | KILLED | **KILLED** |
 | U824 | A new run writes a new list over the notes of the team | What the team has found out is never erased | KILLED | **KILLED** |
 | U825 | A payment that came back twice is called money that left | A finding is true of what the account shows, and what is at stake is the difference between the two sides | KILLED | **KILLED** |
+| U826 | A settlement that came back takes the receipt of another one | What came back to the account did not reach the bank, so the receipt there belongs to another settlement of the same amount | KILLED | **KILLED** |
+| U827 | What the bank's file does not show is called proved | Without balances nobody can see whether the bank's file is whole, so a missing receipt proves nothing | KILLED | **KILLED** |
+| U828 | The bank's file of another account makes every settlement look lost | If the bank's file has none of the settlements, the file is wrong, and not the settlements | KILLED | **KILLED** |
+| U829 | Orders that are missing from the merchant's file make the payments look like nobody's | If most payouts or deposits on the statement have no order, the file of the orders is wrong, and not the payments | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -16496,12 +16500,12 @@ AssertionError [ERR_ASSERTION]: money that left without an answer, a payment tha
   {
     answered: {
 +     count: 3,
-+     minutes: 70
++     minutes: 75
 -     count: 1,
--     minutes: 10
+-     minutes: 15
     },
-    count: 4,
-    minutes: 150
+    count: 6,
+    minutes: 158
   }
 ```
 
@@ -16555,5 +16559,78 @@ Edits:
 Probe `tests/unit/month-check.test.ts` › whatever went and came back, the finding is true of it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: out-failed-8 (10,-20): FAILED_BUT_LEFT -1000
+AssertionError [ERR_ASSERTION]: out-failed-10 (10,-20): FAILED_BUT_LEFT 1000
+```
+
+## U826 — A settlement that came back takes the receipt of another one
+
+Mirrors the foundation's control: Paid merchant experiment: "Independently label disagreements".
+
+Edits:
+
+- `modules/month-check/check.ts: const returns = (s: StatementLine): void => { back.add(s); }; // UNSAFE: a receipt of its amount is still taken for its own`
+
+Probe `tests/unit/month-check.test.ts` › settlements of the same amount are told apart: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: what came back does not take the receipt of another
++ actual - expected
+
++ 'missing, returned'
+- 'received, returned'
+```
+
+## U827 — What the bank's file does not show is called proved
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/page.ts: false /* UNSAFE: the bank would have shown it */ ? 'no:`
+
+Probe `tests/unit/month-check.test.ts` › of the bank the page says only what the bank: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a receipt could be missing from the bank's file, and what came back is on the account
++ actual - expected
+
+  [
+    [
++     'set-1 yes 100.00',
++     'set-2 yes 50.00'
+-     'set-1 no 100.00',
+-     'set-2 no 50.00'
+    ],
+    [
+      'set-1 yes 0.00',
++     'set-2 yes 200.00'
+-     'set-2 no 200.00'
+```
+
+## U828 — The bank's file of another account makes every settlement look lost
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/check.ts: if (false) { // UNSAFE: what is not at the bank is lost`
+
+Probe `tests/unit/month-check.test.ts` › files that do not belong together are refused: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a bank that takes a fee
+```
+
+## U829 — Orders that are missing from the merchant's file make the payments look like nobody's
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/check.ts: if (false) { // UNSAFE: each of them is one that nobody ordered`
+
+Probe `tests/unit/month-check.test.ts` › files that do not belong together are refused: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: orders of ten days
 ```

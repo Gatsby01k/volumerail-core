@@ -61,9 +61,9 @@ function leads(before: bigint, l: StatementLine): 1 | -1 | undefined {
 const same = (l: StatementLine): string => JSON.stringify([l.time, l.transaction, l.type, `${l.amount}`, l.sign, `${l.fee}`, `${l.balance}`]);
 
 export function follow(file: StatementLine[], settings: Settings['statement'], hoursToShow: number): Account {
-  const balances = file.length > 0 && file.every((l) => l.balance !== undefined);
+  const balances = file.every((l) => l.balance !== undefined);
   // An export may begin with the newest line.
-  const ordered = file.length > 0 && file[0]!.time > file.at(-1)!.time ? file.toReversed() : file;
+  const ordered = file[0]!.time > file.at(-1)!.time ? file.toReversed() : file;
   const lines: StatementLine[] = [];
   const repeated: number[] = [];
   const gaps: Gap[] = [];

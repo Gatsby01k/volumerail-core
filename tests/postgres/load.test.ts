@@ -13,7 +13,7 @@ test('merchants pay while results, fees, statements, notifications and timers co
   assert.equal(o.history, 75);
   for (const c of ['accept_payout', 'commit_dispatch', 'record_dispatch_outcome', 'record_observation', 'record_observations',
     'recognize_observation of EXECUTED', 'recognize_observation of NO_EXECUTION', 'recognize_observation of FEE', 'open_observations',
-    'record_statement', 'compare_statement', 'claim_notifications', 'payment_status', 'payout_headroom', 'merchant_position',
+    'record_statement', 'compare_statement', 'claim_notifications', 'payment_status', 'payout_headroom', 'merchant_position', 'merchant_work',
     'work_queue']) {
     assert.ok(o.times.has(c), `${c} never ran`);
   }

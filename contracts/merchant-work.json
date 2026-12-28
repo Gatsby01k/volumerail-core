@@ -1,0 +1,40 @@
+{
+  "$comment": "What vr_api.merchant_work (migration 0060) answers a merchant: one entry in books for each of its accounts at a processor, all of one moment (as_of). payments are those whose next step is the merchant's own and nobody else's, the same ones that the queue of operations gives to the merchant (contracts/work-queue.json). settlements are on their way to the merchant's bank; their outstanding amounts together are what merchant_position calls settling. Amounts are strings of minor units and times are UTC. A list shows at most as many items as the caller asks for, those whose time comes first, and more_payments and more_settlements say how many it leaves out. After a restore there is no answer before the merchant has resumed (VR423). Source: Master Foundation v1.2.0, product, operations and security, \"Product architecture\".",
+  "version": "p0-2026-12-28.5",
+  "book": {
+    "book_id": "the book of this account, as the commands name it",
+    "asset_id": "its currency",
+    "payments": "what waits for the merchant itself, the one whose hold ends first before the others",
+    "more_payments": "how many more there are",
+    "settlements": "what was sent to the merchant's bank and has not arrived in full, the one that is due first before the others",
+    "more_settlements": "how many more there are"
+  },
+  "payment": {
+    "order_id": "the payment, as cancel_order and payment_status take it",
+    "merchant_ref": "the merchant's own name for it",
+    "direction": "PAYOUT or REFUND",
+    "amount": "what the payee is to get",
+    "fee_cap": "what is held for the processor's fee beside it",
+    "method": "how the payee gets it, as register_beneficiary was told; null for a refund, which goes back to whoever paid",
+    "destination_digest": "the digest of the payee's account, as register_beneficiary was told, so that a checker can compare it; null for a refund",
+    "next_action": "one of next_action",
+    "waits_since": "since when it holds its money",
+    "until": "when the hold ends: after that the payment does not go out any more, and its money is released",
+    "instruction_id": "what approve_payout and reject_payout take",
+    "payload_digest": "what they take with it: the approval is of exactly this payment",
+    "review": "why it needs a checker, as accept_payout answered; null if it does not wait for one"
+  },
+  "next_action": {
+    "APPROVE": { "commands": ["approve_payout", "reject_payout"], "what": "a person with a checker's key approves it or rejects it" },
+    "CANCEL": { "commands": ["cancel_order"], "what": "it cannot go out any more and still holds its money; payment_status says why" }
+  },
+  "settlement": {
+    "batch_id": "the settlement",
+    "total": "what was sent",
+    "arrived": "what the bank has shown of it",
+    "outstanding": "what has not arrived yet",
+    "sent_at": "when it was sent",
+    "due_at": "when it should have arrived",
+    "overdue": "that time has come"
+  }
+}

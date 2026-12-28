@@ -8,7 +8,7 @@ import { describe, test } from 'node:test';
 import { MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { COMMANDS, type Command } from '../../modules/finance/kernel.ts';
 import {
-  admin, beneficiary, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith, row, sha, uid, uuid, type WorkContract,
+  admin, beneficiary, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith, reviewOf, row, sha, uid, uuid, type WorkContract,
 } from './harness.ts';
 
 interface Chart { accounts: Record<string, { book_class: string; role: string; normal_side: string; floor: string; enabled: boolean }> }
@@ -171,6 +171,19 @@ describe('contracts', () => {
       `SELECT pg_get_expr(d.adbin, d.adrelid) AS d FROM pg_attrdef d JOIN pg_attribute a ON (a.attrelid, a.attnum) = (d.adrelid, d.adnum)
         WHERE d.adrelid = 'vr.statement_comparison'::regclass AND a.attname = 'state'`)).rows[0]!.d;
     assert.deepEqual([...states.matchAll(/'([A-Z]+)'/g)].map((m) => m[1]!).sort(), ['INCOMPLETE', ...Object.keys(c.comparison!)].sort());
+  });
+
+  test('what merchant_work may answer equals contracts/merchant-work.json, and it gives the merchant the steps of the queue', async () => {
+    type Steps = Record<string, { owner?: string; commands: string[] }>;
+    const c = readJson<Record<'book' | 'payment' | 'settlement', object> & { next_action: Steps }>('contracts/merchant-work.json');
+    const body = (await admin.query<{ d: string }>(
+      `SELECT pg_get_functiondef('vr.merchant_work_of_book(vr.tenant,vr.book,timestamptz,integer)'::regprocedure) AS d`)).rows[0]!.d;
+    const names = [...body.slice(body.indexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
+    assert.deepEqual(names.sort(), [...Object.keys(c.book), ...Object.keys(c.payment), ...Object.keys(c.settlement), ...Object.keys(reviewOf())].sort());
+    const { queues } = readJson<{ queues: Record<string, { steps: Steps }> }>('contracts/work-queue.json');
+    const commands = (steps: [string, Steps[string]][]) => Object.fromEntries(steps.map(([name, s]) => [name, s.commands]));
+    assert.deepEqual(commands(Object.entries(c.next_action)),
+                     commands(Object.values(queues).flatMap((q) => Object.entries(q.steps)).filter(([, s]) => s.owner === 'merchant')));
   });
 
   test('what an adapter has to know and to say equals contracts/integration.json', async () => {

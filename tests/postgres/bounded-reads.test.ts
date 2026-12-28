@@ -128,6 +128,7 @@ async function pay(m: Merchant): Promise<void> {
   await asked(failed);
   await w.api.call('payout_headroom', [w.book, to]);
   await w.api.call('merchant_position', []);
+  await w.api.call('merchant_work', []);
   const c = await collect(w, '1000');
   await collectionFee(w, c, '5');
   const refund = await w.api.call<Accepted>('accept_refund', [`idem-${uid()}`, `refund-${uid()}`, c.collectionId, '300', '0']);

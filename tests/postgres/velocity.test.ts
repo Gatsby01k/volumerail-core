@@ -131,6 +131,9 @@ describe('payout velocity caps', () => {
     const w = await merchantWorld({ payoutReview: SMALL_UNCHECKED, payoutVelocity: { amount: '10000', count: 5, seconds: 3600 } });
     await prefund(w, '2000000');
     const bob = await checker(w);
+    // The payouts fall into one minute of the clock. What U668 shows depends on it.
+    const left = 60 - await scalar<number>('SELECT extract(second FROM clock_timestamp())::float8');
+    if (left < 10) await sleep(left * 1000);
 
     // An executed payout counts, and so does one the provider reports not executed.
     const p1 = await payout(w, { amount: '4000' });

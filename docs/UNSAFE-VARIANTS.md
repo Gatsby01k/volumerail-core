@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 783 killed, 51 held, 834 in total.**
+**Result: every variant behaved as expected — 792 killed, 51 held, 843 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -849,6 +849,15 @@ These variants show that these particular defects are detected. They do not show
 | U832 | What was sent long after it was ordered is called missing too early | A payment may leave until the merchant's system had its answer, so the statement has to go on for some time after that | KILLED | **KILLED** |
 | U833 | The account of the deposits proves that every payout is lost | An account without any payout is perhaps not the one from which the payouts are paid, so it proves nothing about them | KILLED | **KILLED** |
 | U834 | Amounts in another currency are added up with the others | An amount in another currency than that of the report is left out with its order, and refused on the account and at the bank | KILLED | **KILLED** |
+| U835 | A line about a movement that the books know is done, whatever it says of it | Evidence is done by itself only if the books say the same in every word | KILLED | **KILLED** |
+| U836 | A returned payment that is said again is done without its evidence | Only what its command would answer without changing anything is done by itself | KILLED | **KILLED** |
+| U837 | What is refused in a group is left out, and the rest is recorded | A group is recorded whole or not at all, so nobody has to find out how far it came | KILLED | **KILLED** |
+| U838 | A field that the kernel does not know is dropped without a word | What a program says is recorded or refused, and never lost in part | KILLED | **KILLED** |
+| U839 | The answers come in the order in which the group was recorded | Each answer belongs to the observation at its place in the group | KILLED | **KILLED** |
+| U840 | A group is recorded in the order in which it was given | Two programs that record the same messages wait for each other, and neither has to begin again | KILLED | **KILLED** |
+| U841 | The worker compares a statement without asking about the lines that the books do not hold | A movement that nobody reported comes into the books from the statement | KILLED | **KILLED** |
+| U842 | A group with one line that is refused is given up | A good fact does not wait for one that is refused | KILLED | **KILLED** |
+| U843 | The order of the message IDs is taken for the order in which the facts came | What was said before a payment ended, and was not final, says nothing against it | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -16730,4 +16739,177 @@ Probe `tests/unit/month-check.test.ts` › what is not known, not needed or not 
 
 ```text
 AssertionError [ERR_ASSERTION]: a statement in two currencies
+```
+
+## U835 — A line about a movement that the books know is done, whatever it says of it
+
+Mirrors the foundation's control: Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt".
+
+Edits:
+
+- `vr.books_say_so: (vr.movement_now(o.perimeter_id, o.movement_ref)).movement_ref IS NOT NULL; -- UNSAFE`
+
+Probe `tests/postgres/evidence-groups.test.ts` › what the books hold word for word is done when it is recorded: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: PREFUND_RECEIPT with another amount
+
+'DONE' !== 'OPEN'
+```
+
+## U836 — A returned payment that is said again is done without its evidence
+
+Mirrors the foundation's control: Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt".
+
+Edits:
+
+- `vr.books_say_so: /* UNSAFE */`
+
+Probe `tests/postgres/evidence-groups.test.ts` › fees of zero and what nobody has proved are never done by themselves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: EXECUTION_REVERSAL is asked about, whatever the books say
++ actual - expected
+
+  [
++   'DONE',
+-   'OPEN',
+    false
+  ]
+```
+
+## U837 — What is refused in a group is left out, and the rest is recorded
+
+Mirrors the foundation's control: Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt".
+
+Edits:
+
+- `vr_api.record_observations: BEGIN -- UNSAFE: nobody is told of what was left out`
+
+Probe `tests/postgres/evidence-groups.test.ts` › a group is recorded whole or not at all: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Got unwanted rejection: an amount
+Actual message: "expected VR422 /^record_observations: VR4(09|22) observation 3 of the group: /, but the command succeeded: [{"state":"DONE","replayed":false,"observation_id":"<uuid>"},{"state":"DONE","replayed":false,"observation_id":"<uuid>"},null]"
+```
+
+## U838 — A field that the kernel does not know is dropped without a word
+
+Mirrors the foundation's control: Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt".
+
+Edits:
+
+- `vr_api.record_observations: /* UNSAFE */ EXISTS`
+
+Probe `tests/postgres/evidence-groups.test.ts` › a group is recorded whole or not at all: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Got unwanted rejection: a field that nobody knows
+Actual message: "expected VR422 /^record_observations: VR4(09|22) observation 2 of the group: it is not an object of strings with the fields of record_observation/, but the command succeeded: [{"state":"DONE","replayed":false,"observation_id":"<uuid>"},{"state":"DONE","replayed":false,"observation_id":"<uuid>"}]"
+```
+
+## U839 — The answers come in the order in which the group was recorded
+
+Mirrors the foundation's control: Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt".
+
+Edits:
+
+- `vr_api.record_observations: v_all[(SELECT count(y) + 1 FROM unnest(v_all) AS u (y))] := vr.keep_observation( /* UNSAFE */`
+
+Probe `tests/postgres/evidence-groups.test.ts` › the answers come in the order of the group: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
++   '<uuid>',
+```
+
+## U840 — A group is recorded in the order in which it was given
+
+Mirrors the foundation's control: Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt".
+
+Edits:
+
+- `vr_api.record_observations: ORDER BY e.nr LOOP -- UNSAFE`
+
+Probe `tests/postgres/evidence-groups.test.ts` › the answers come in the order of the group: **failed**
+
+```text
+error: deadlock detected
+```
+
+## U841 — The worker compares a statement without asking about the lines that the books do not hold
+
+Mirrors the foundation's control: Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt".
+
+Edits:
+
+- `modules/execution/evidence.ts: // UNSAFE: the comparison will show it`
+
+Probe `tests/unit/evidence-worker.test.ts` › the lines of a statement go in groups: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'open_observations p true ',
+    'recognize_observation m-0003',
+    'recognize_observation m-0500',
++   'open_observations p true m-0500',
+    'recognize_observation m-1200',
+-   'open_observations p true ',
+    'compare_statement s-1'
+  ]
+```
+
+## U842 — A group with one line that is refused is given up
+
+Mirrors the foundation's control: Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt".
+
+Edits:
+
+- `modules/execution/evidence.ts: throw err; // UNSAFE: somebody will repair the statement`
+
+Probe `tests/unit/evidence-worker.test.ts` › if one line of a group is refused, those before it are recorded: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: The validation function is expected to return "true". Received false
+
+Caught error:
+
+KernelError: record_observations: VR422 observation 2 of the group: no
+```
+
+## U843 — The order of the message IDs is taken for the order in which the facts came
+
+Mirrors the foundation's control: Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt".
+
+Edits:
+
+- `vr_api.record_observations: clock_timestamp()); -- UNSAFE`
+
+Probe `tests/postgres/evidence-groups.test.ts` › the facts of a group came in the order in which they were given: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the rejection came first
++ actual - expected
+
+  [
++   'CONTRADICTS_EXECUTION',
++   'FROZEN'
+-   'OVERTAKEN',
+-   'OPEN'
+  ]
 ```

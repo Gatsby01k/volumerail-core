@@ -520,6 +520,7 @@ describe('what became of the evidence', { concurrency: 6 }, () => {
     const w = await merchantWorld();
     const [shown, other] = [`prefund-${uid()}`, `prefund-${uid()}`];
     const evidence = await observe(w, { source: 'STATEMENT', assertion: 'PREFUND_RECEIPT', amount: '10', movementRef: shown });
+    const same = await observe(w, { assertion: 'PREFUND_RECEIPT', amount: '10', movementRef: shown });
     const s = await exportStatement(w, [credited(shown, '10')]);
     const before = () => rejectsWith(compareStatement(w, s), 'VR412', new RegExp(`evidence of ${shown}, which this statement shows, is open`));
     await before();
@@ -527,18 +528,19 @@ describe('what became of the evidence', { concurrency: 6 }, () => {
       ['OPEN', 0]);
     // A command that refuses in its own name keeps no answer; it has none to keep if it acts.
     await ask(w, evidence);
-    // Evidence of nothing that this statement shows does not hold it up, and neither does what another message has brought already.
-    await observe(w, { assertion: 'PREFUND_RECEIPT', amount: '20', movementRef: other });
-    await observe(w, { assertion: 'PREFUND_RECEIPT', amount: '10', movementRef: shown });
+    // Evidence of nothing that this statement shows does not hold it up, and neither does what another message has brought already:
+    // the second one came before the books had it, so it is open, and nobody has asked about it.
+    const elsewhere = await observe(w, { assertion: 'PREFUND_RECEIPT', amount: '20', movementRef: other });
+    assert.deepEqual((await listed(w)).observations.map((o) => [o.observation_id, o.tried_at]), [[same, null], [elsewhere, null]]);
     assert.deepEqual((({ state, breaks }) => [state, breaks])(await compareStatement(w, s)), ['MATCHED', 0]);
+    await ask(w, same);
     await assertBookIntegrity(w.book);
 
     // What was refused is known: the comparison finds the contradiction and stops the account.
     const next = await exportStatement(w, [credited(other, '21')], { from: s.to, opening: s.closing });
     const wrong = await observe(w, { source: 'STATEMENT', assertion: 'PREFUND_RECEIPT', amount: '21', movementRef: other });
     await rejectsWith(compareStatement(w, next), 'VR412', /recognize_observation comes before the comparison/);
-    const [first] = (await listed(w)).observations;
-    await ask(w, first!.observation_id);
+    await ask(w, elsewhere);
     await rejectsWith(w.recon.call('recognize_prefund', [wrong]), 'VR409');
     await rejectsWith(compareStatement(w, next), 'VR412', /no answer to it is kept/);
     assert.equal(await ask(w, wrong), 'REFUSED VR409');

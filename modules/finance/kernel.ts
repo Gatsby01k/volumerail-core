@@ -21,7 +21,7 @@ export const COMMANDS = [
   // gateway
   'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold',
   // evidence
-  'record_observation', 'record_statement',
+  'record_observation', 'record_observations', 'record_statement',
   // reconciliation
   'recognize_prefund', 'recognize_collection', 'release_collection', 'recognize_collection_fee',
   'recognize_execution', 'recognize_no_execution', 'recognize_fee', 'register_bank_receipt', 'allocate_receipt',

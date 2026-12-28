@@ -1279,6 +1279,19 @@ export async function askAll(w: MerchantWorld): Promise<string[]> {
   return answers;
 }
 
+/** One observation of a group (0058), and what the kernel says when it has recorded it. */
+export type Fact = Record<'source' | 'message_id' | 'assertion' | 'asset_id' | 'amount' | 'movement_ref' | 'provider_execution_id'
+  | 'related_movement_ref' | 'payer_ref' | 'raw_hash' | 'authenticity', string | null>;
+export interface Recorded { observation_id: string; replayed: boolean; state: 'OPEN' | 'DONE' | 'CLOSED' | null }
+export const recordGroup = async (w: MerchantWorld, facts: unknown, k = w.evidence): Promise<Recorded[]> =>
+  (await k.call<{ observations: Recorded[] }>('record_observations', [w.perimeter, JSON.stringify(facts)])).observations;
+/** What was said about an account and is done, as lines of a statement that nobody has seen yet, in the order in which it came. */
+export const saidAgain = async (w: MerchantWorld, db: pg.Pool = admin): Promise<Fact[]> => (await db.query<Fact>(
+  `SELECT 'STATEMENT' AS source, 'line-' || gen_random_uuid() AS message_id, o.assertion, o.asset_id, o.amount::text, o.movement_ref,
+          o.provider_execution_id, o.related_movement_ref, o.payer_ref, o.raw_hash, o.authenticity
+     FROM vr.observation o JOIN vr.inbox x USING (observation_id)
+    WHERE o.perimeter_id = $1 AND x.state = 'DONE' ORDER BY o.received_at, o.observation_id`, [w.perimeter])).rows;
+
 /** What is open about an account, in the order in which it came, and why. */
 export const openEvidence = async (w: MerchantWorld, db: pg.Pool = admin): Promise<string[]> => (await db.query<{ x: string }>(
   `SELECT o.assertion || ' ' || coalesce(x.code, 'never tried') AS x FROM vr.inbox x JOIN vr.observation o USING (observation_id)

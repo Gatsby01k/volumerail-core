@@ -276,7 +276,8 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
       const taken = await c.worker.take([credit!, fee!]);
       assert.deepEqual([outcomes(taken), taken[1]!.result!.outcome], [['COLLECTION_CREDIT ACTED', 'COLLECTION_FEE ACTED'], 'FEE_RECORDED']);
       assert.deepEqual(await nonZero(c.w.book), { P110: 4_900n, M210: 4_900n });
-      assert.deepEqual((await c.worker.take([told!, release!])).map((t) => t.result!.outcome), ['ALREADY_RECORDED', undefined]);
+      // The books hold the first of them already, so nobody asks about it.
+      assert.deepEqual((await c.worker.take([told!, release!])).map((t) => [t.outcome, t.result !== undefined]), [['ACTED', false], ['ACTED', true]]);
       assert.equal((await statement(c)).compared.state, 'MATCHED');
       await agrees(c);
 
@@ -598,7 +599,7 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
       }
     })));
     if (RUNS >= 12 && STEPS >= 40) {
-      assert.deepEqual([...seen].sort(), ['asked', 'came back', 'died', 'heard', 'money in', 'paid again', 'paid out', 'posted',
+      assert.deepEqual([...seen].sort(), ['asked', 'came back', 'died', 'heard', 'held already', 'money in', 'paid again', 'paid out', 'posted',
         'recorded only', 'resent', 'statement', 'time passed', 'two senders']);
     }
   });
@@ -757,8 +758,10 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
     for (let i = 0; i < n && undelivered.length; i++) {
       const [o] = undelivered.splice(int(0, undelivered.length - 1), 1);
       if (rnd() < 0.15) {
-        await assert.rejects(dying.take([o!]), died);
-        seen.add('recorded only');
+        // What the books hold already is done as soon as it is recorded: there is nothing left to ask, and nothing to die at.
+        const t = await dying.take([o!]).catch((err: Error) => { assert.ok(died(err)); });
+        if (t) assert.deepEqual(outcomes(t), [`${o!.assertion} ACTED`]);
+        seen.add(t ? 'held already' : 'recorded only');
         continue;
       }
       const [t] = await c.worker.take([o!]);

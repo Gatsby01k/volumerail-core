@@ -14,14 +14,29 @@ const ACTED = { outcome: 'ACTED', result: { outcome: 'EXECUTED' } };
  * A worker whose recognitions end like this, one after another, and then with an answer; and what the kernel was asked. What was
  * recorded is open until an answer says that it was acted on, was refused or is closed.
  */
-function worker(...ends: (Error | object)[]): { w: EvidenceWorker; asked: string[]; open: Set<string> } {
+function worker(...ends: (Error | object)[]) {
   const asked: string[] = [];
   const open = new Set<string>();
+  /** What the books hold already, and what a person has closed. */
+  const known = new Map<string, 'DONE' | 'CLOSED'>();
+  const groups: number[] = [];
+  /** Messages that the kernel refuses. */
+  const malformed = new Set<string>();
+  const record = (id: string, authenticity: string): object => {
+    if (malformed.has(id)) throw new KernelError('record_observation', 'VR422', `${id} is malformed`);
+    const state = authenticity === 'VERIFIED' ? known.get(id) ?? 'OPEN' : null;
+    if (state === 'OPEN') open.add(id);
+    return { observation_id: id, state };
+  };
   const evidence = {
-    call: async (command: string, args: { p_message_id: string }) => {
+    call: async (command: string, args: { p_message_id: string; p_authenticity: string } | [string, string]) => {
       if (command === 'record_statement') return { statement_id: 's-1' };
-      open.add(args.p_message_id);
-      return { observation_id: args.p_message_id };
+      if (!Array.isArray(args)) return record(args.p_message_id, args.p_authenticity);
+      const group = JSON.parse(args[1]) as { message_id: string; authenticity: string }[];
+      groups.push(group.length);
+      const bad = group.findIndex((o) => malformed.has(o.message_id));
+      if (bad >= 0) throw new KernelError(command, 'VR422', `observation ${bad + 1} of the group: no`);
+      return { observations: group.map((o) => record(o.message_id, o.authenticity)) };
     },
   };
   const recon = {
@@ -39,7 +54,7 @@ function worker(...ends: (Error | object)[]): { w: EvidenceWorker; asked: string
       return end;
     },
   };
-  return { w: new EvidenceWorker(evidence as unknown as Kernel, recon as unknown as Kernel, { perimeter_id: 'p', account_ref: 'account' }), asked, open };
+  return { w: new EvidenceWorker(evidence as unknown as Kernel, recon as unknown as Kernel, { perimeter_id: 'p', account_ref: 'account' }), asked, open, known, groups, malformed };
 }
 const PAYMENT = 'recognize_observation m-1';
 const DUE = 'open_observations p false ';
@@ -92,6 +107,44 @@ describe('evidence worker', () => {
       assert.equal((await w.statement(statement)).compared.state, 'MATCHED');
       assert.deepEqual(asked.slice(3), [PAYMENT, ALL, 'compare_statement s-1']);
     }
+  });
+
+  test('the lines of a statement go in groups, and the kernel is asked only about what its books do not hold', async () => {
+    const { w, asked, known, groups } = worker();
+    const id = (i: number): string => `m-${String(i).padStart(4, '0')}`;
+    const observations = Array.from({ length: 1201 }, (_, i) => ({ ...PAID, source: 'STATEMENT', message_id: id(i) }) as Observation);
+    for (const o of observations) known.set(o.message_id, 'DONE');
+    for (const i of [3, 500, 1200]) known.delete(id(i));
+    known.set(id(7), 'CLOSED');
+    const { taken, compared } = await w.statement({ account_ref: 'account', lines: [], observations } as unknown as StatementExport);
+    assert.deepEqual([groups, compared.state], [[500, 500, 201], 'MATCHED']);
+    assert.deepEqual(asked, [3, 500, 1200].map((i) => `recognize_observation ${id(i)}`).concat(ALL, 'compare_statement s-1'));
+    assert.deepEqual(taken.map((t) => t.observation_id), observations.map((o) => o.message_id), 'each line has its answer, in its place');
+    assert.deepEqual(Map.groupBy(taken, (t) => t.outcome).get('CLOSED')?.map((t) => t.observation_id), [id(7)]);
+    assert.equal(taken.filter((t) => t.outcome === 'ACTED').length, 1200);
+  });
+
+  test('if one line of a group is refused, those before it are recorded and acted on, and the statement is not compared', async () => {
+    const { w, asked, open, groups, malformed } = worker();
+    const observations = ['m-1', 'm-2', 'm-3'].map((message_id) => ({ ...PAID, source: 'STATEMENT', message_id }) as Observation);
+    malformed.add('m-2');
+    const statement = { account_ref: 'account', lines: [], observations } as unknown as StatementExport;
+    await assert.rejects(w.statement(statement), (e: Error) => e instanceof KernelError && /^record_observation: VR422 m-2 is malformed$/.test(e.message));
+    assert.deepEqual([groups, asked, open.size], [[3], [PAYMENT], 0]);
+  });
+
+  test('a message that comes again is not asked about if the kernel has acted on it', async () => {
+    const { w, asked, known } = worker();
+    known.set('m-1', 'DONE');
+    assert.deepEqual([await w.take([PAID]), asked], [[{ observation_id: 'm-1', assertion: 'EXECUTED', outcome: 'ACTED' }], []]);
+  });
+
+  test('evidence about another account is not recorded, nor is anything that came with it', async () => {
+    const { w, open, groups } = worker();
+    const foreign = [PAID, { ...PAID, message_id: 'm-2', account_ref: 'another' }];
+    await assert.rejects(w.take(foreign), /another account/);
+    await assert.rejects(w.statement({ account_ref: 'account', lines: [], observations: foreign } as unknown as StatementExport), /another account/);
+    assert.deepEqual([open.size, groups], [0, []]);
   });
 
   test('a mistake of the program is neither', async () => {

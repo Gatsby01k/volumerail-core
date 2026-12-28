@@ -729,6 +729,9 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
   const int = (lo: number, hi: number): number => lo + Math.floor(rnd() * (hi - lo + 1));
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
   const ben = await beneficiary(c.w);
+  // The account is not empty at the beginning. In a short run most steps would wait for money otherwise.
+  c.processor.deposit(5_000n);
+  await hear(c);
   const course = (): Course => ({
     request: pick(['arrives', 'arrives', 'arrives', 'late', 'lost']), answer: pick(['arrives', 'arrives', 'lost']),
     ...(rnd() < 0.1 ? { stopped: pick([400, 409, 500, 503]) } : {}),
@@ -847,6 +850,7 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
         seen.add(what);
       }
     } else if (what === 'posted') {
+      await agreesButForReturns(await statement(c)); // two people post only what a statement shows
       if (await postReturns(c, f)) seen.add(what);
     } else {
       await agreesButForReturns(await statement(c));

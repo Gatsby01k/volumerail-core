@@ -75,6 +75,7 @@ export interface UnsafeReport {
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const IDENT = /^[a-z_][a-z0-9_]*$/;
+const TRIAL = 'vr_unsafe_trial';
 
 /** Identifiers and digests differ per run; replace them so a retained counterexample is stable. */
 export function normalise(text: string): string {
@@ -90,7 +91,7 @@ export function normalise(text: string): string {
     .replace(/\b[0-9a-f]{24,}\b/g, '<hex>')
     .replace(/\b(t_[a-z]+_)[0-9a-f]{12}\b/g, '$1<id>')
     // A name that a test made up for this run, whatever it calls it.
-    .replace(/\b([a-z]+-)[0-9a-f]{12}\b/g, '$1<id>');
+    .replace(/\b([a-z]+-|[A-Z][a-z]+ )[0-9a-f]{12}\b/g, '$1<id>');
 }
 
 /** A line of the stack of an error that an assertion message shows among the values that it compares. */
@@ -285,18 +286,27 @@ async function applyEdit(db: pg.Client, e: Exclude<Edit, SourceEdit>): Promise<v
 const definitionIn = async (db: pg.Client, fn: string): Promise<string> =>
   (await db.query<{ def: string }>('SELECT pg_get_functiondef($1::regprocedure) AS def', [fn])).rows[0]!.def;
 
-/** What is wrong with these variants, asked of the database that they are copied from. */
-async function misfitsIn(state: DbState, variants: UnsafeVariant[]): Promise<string[]> {
-  const db = new pg.Client({
-    host: state.host, port: state.port, user: state.superuser, password: state.superPassword, database: state.database,
-  });
+/** What is wrong with these variants, asked of one copy: a guard that is not there exactly once, or a change that PostgreSQL refuses. */
+const misfitsIn = (state: DbState, variants: UnsafeVariant[]): Promise<string[]> => withCopy(state, TRIAL, [], async () => {
+  const db = new pg.Client({ host: state.host, port: state.port, user: state.superuser, password: state.superPassword, database: TRIAL });
   await db.connect();
   try {
-    return await misfits(variants, (fn) => definitionIn(db, fn));
+    const wrong = await misfits(variants, (fn) => definitionIn(db, fn));
+    if (wrong.length) return wrong;
+    for (const v of variants) {
+      await db.query('BEGIN');
+      try {
+        for (const e of v.edits) if (e.kind !== 'source') await applyEdit(db, e);
+      } catch (err) {
+        wrong.push(`${v.id}: ${(err as Error).message}`);
+      }
+      await db.query('ROLLBACK');
+    }
+    return wrong;
   } finally {
     await db.end();
   }
-}
+});
 
 /** Whether a probe reads a database. The others are spared the copy, and find none if they look for one after all. */
 const readsDatabase = (p: Probe): boolean => p.file.startsWith('tests/postgres/');

@@ -108,7 +108,7 @@ npm run test:unit
 - the typecheck and unit tests;
 - a fresh PostgreSQL 18 with bootstrap and migrations;
 - every PostgreSQL test;
-- every unsafe variant, after the tests have passed. Each runs in a copy of the database as it was before the tests, several at a time. Each must first find what it changes, exactly once; whatever no longer fits is named before anything runs. The run says which counterexamples differ from the committed ones, and shows them.
+- every unsafe variant, after the tests have passed. Each runs in a copy of the database as it was before the tests, several at a time. Each must first find what it changes, exactly once, and PostgreSQL must take the change; whatever no longer fits is named before anything runs. The run says which counterexamples differ from the committed ones, and shows them.
 
 It removes the database at the end, also on failure. It keeps the evidence of the run in `.tmp/evidence/`:
 

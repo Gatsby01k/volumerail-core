@@ -2,9 +2,11 @@
 // produced, and copies tested at the same time give the report of a run one by one.
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
-import { changedVariants, edited, jobs, normalise, pooled } from '../../scripts/unsafe-variants.ts';
+import { changedVariants, edited, jobs, normalise, parseShare, pooled, shareOf, variantsOf } from '../../scripts/unsafe-variants.ts';
 import { cutShort } from '../postgres/shown.ts';
+import { VARIANTS } from '../unsafe/variants.ts';
 
 describe('the text of a counterexample', () => {
   test('a time is replaced, whole or cut short anywhere by the end of the message', () => {
@@ -44,20 +46,28 @@ describe('the edit of a variant', () => {
 });
 
 describe('variants at the same time', () => {
-  test('no more run at once than allowed, and the results keep the order of the list', async () => {
+  test('no more run at once than allowed, of the large ones only one, and the results keep the order of the list', async () => {
     const items = Array.from({ length: 23 }, (_, i) => i);
-    for (const limit of [1, 4, 50]) {
-      let running = 0;
-      let most = 0;
-      const results = await pooled(items, limit, async (n, index) => {
-        assert.equal(index, n);
-        most = Math.max(most, ++running);
-        await new Promise((r) => setTimeout(r, (n * 7) % 5));
-        running--;
-        return n * 2;
-      });
-      assert.deepEqual(results, items.map((n) => n * 2));
-      assert.equal(most, Math.min(limit, items.length));
+    for (const large of [() => false, (n: number) => n > 18]) {
+      const together = items.length - Math.max(0, items.filter(large).length - 1);
+      for (const limit of [1, 4, 50]) {
+        const running = new Set<number>();
+        const started: number[] = [];
+        let most = 0;
+        const results = await pooled(items, limit, async (n, index) => {
+          assert.equal(index, n);
+          started.push(n);
+          running.add(n);
+          most = Math.max(most, running.size);
+          assert.ok([...running].filter(large).length <= 1, `${[...running].join(', ')} at the same time`);
+          await new Promise((r) => setTimeout(r, (n * 7) % 5));
+          running.delete(n);
+          return n * 2;
+        }, large);
+        assert.deepEqual(results, items.map((n) => n * 2));
+        assert.equal(most, Math.min(limit, together));
+        assert.equal(started[0], items.find(large) ?? 0);
+      }
     }
     assert.deepEqual(await pooled([], 4, async () => 1), []);
   });
@@ -81,6 +91,35 @@ describe('variants at the same time', () => {
     assert.equal(jobs('1', 8), 1);
     assert.equal(jobs('12', 2), 12);
     for (const wrong of ['0', '-1', '2.5', 'all', '100']) assert.throws(() => jobs(wrong, 8), /VR_UNSAFE_JOBS/, wrong);
+  });
+});
+
+describe('variants on several servers', () => {
+  test('every item is in one share, in the order of the list, neighbours together and the large ones dealt out', () => {
+    const items = Array.from({ length: 40 }, (_, i) => i);
+    const large = (n: number) => n >= 30;
+    assert.deepEqual([1, 2, 3].map((nth) => shareOf(items, { nth, of: 3 }, large)), [
+      [...items.slice(0, 10), 30, 33, 36, 39], [...items.slice(10, 20), 31, 34, 37], [...items.slice(20, 30), 32, 35, 38]]);
+    assert.deepEqual(shareOf(items, { nth: 1, of: 1 }, large), items);
+    assert.deepEqual(shareOf([1, 2], { nth: 2, of: 3 }, () => true), [2]);
+    assert.deepEqual(shareOf([], { nth: 1, of: 2 }, large), []);
+  });
+
+  test('a share has a name, and any other name is refused', () => {
+    assert.deepEqual(parseShare('variants-2-of-3'), { nth: 2, of: 3 });
+    for (const wrong of ['variants', 'variants-0-of-3', 'variants-4-of-3', 'variants-1-of-10', 'variants-1-of-3 ', 'test', '']) {
+      assert.throws(() => parseShare(wrong), /no share of the variants/, wrong);
+    }
+  });
+
+  test('the jobs of CI are together the tests and every variant once', () => {
+    const workflow = readFileSync(new URL('../../.github/workflows/verify.yml', import.meta.url), 'utf8');
+    const parts = /^ {8}part: \[(.+)\]$/m.exec(workflow)![1]!.split(', ');
+    assert.ok(workflow.includes('run: npm run verify -- --part=${{ matrix.part }}\n'));
+    assert.deepEqual(parts.filter((p) => !p.startsWith('variants')), ['tests']);
+    const shared = parts.filter((p) => p !== 'tests').flatMap((p) => variantsOf(parseShare(p)).map((v) => v.id));
+    assert.deepEqual(shared.sort(), VARIANTS.map((v) => v.id).sort());
+    assert.equal(variantsOf(undefined), VARIANTS);
   });
 });
 

@@ -9,9 +9,11 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, assertBookIntegrity, beneficiary, bound, dispatch, executed, merchantWorld, notExecuted, payout, person,
-  prefund, provisioner, rejectsWith, reviewOf, row, scalar, sleep, uid, waitsForLock, type Accepted, type MerchantWorld,
+  admin, assertBookIntegrity, assertVelocity, behindTheTriggers, beneficiary, bound, dispatch, executed, merchantWorld,
+  notExecuted, payout, person, prefund, provisioner, rejectsWith, reviewOf, row, scalar, sleep, uid, waitsForLock, type Accepted,
+  type MerchantWorld,
 } from './harness.ts';
+import { ADD_UP_PAYOUTS } from './history.ts';
 
 interface Headroom {
   book_id: string; as_of: string; payout_review_from: string; new_beneficiary_review_from: string;
@@ -174,6 +176,9 @@ describe('payout velocity caps', () => {
     assert.equal(p7.review, null);
     assert.deepEqual(await taken(w), ['10000', 3, '0', 2]);
     assert.deepEqual((await payout(w, { amount: '1' })).review, OVER);
+    // One that waits for a checker has taken nothing, so it gives nothing back when it is cancelled.
+    await w.api.call('cancel_order', [p6.order_id]);
+    assert.deepEqual(await taken(w), ['10000', 3, '0', 2]);
     await assertBookIntegrity(w.book);
   });
 
@@ -195,6 +200,37 @@ describe('payout velocity caps', () => {
     // A replay returns the review the payout had when it was accepted.
     const replay = await payout(w, third);
     assert.deepEqual([replay.replayed, replay.review], [true, OVER]);
+  });
+
+  test('the window counts to the unit wherever it begins: within a minute, on a minute or an hour, or a microsecond beside it; '
+     + 'also in a session half an hour off, and once a payout of an earlier hour is cancelled', async () => {
+    const w = await merchantWorld({ payoutReview: SMALL_UNCHECKED, payoutVelocity: { amount: '1000000', count: 1000, seconds: 18_000 } });
+    await prefund(w, '1000000');
+    const ben = await beneficiary(w);
+    // Payouts of the last hours, each of another amount: on an hour, on a minute, a microsecond beside both, and anywhere.
+    const moments = ['0', '1 microsecond', '-1 microsecond', '-1 hour', '-1 hour 1 microsecond', '-59 minutes 59.999999 seconds',
+      '-2 hours', '-2 hours -1 microsecond', '-100 minutes', '-100 minutes 1 microsecond', '-101 minutes 0.000001 seconds',
+      '-99 minutes 59.999999 seconds', '-90 minutes', '-90.5 minutes', '-150 minutes 17.25 seconds', '-3 hours -29 minutes', '-7 hours'];
+    const earlier: Accepted[] = [];
+    for (const [i] of moments.entries()) earlier.push(await payout(w, { amount: String(101 + i), beneficiary: ben }));
+    await behindTheTriggers(
+      `UPDATE vr.payment_order o SET created_at = date_bin('1 hour', now(), 'epoch') + m.at
+         FROM unnest($1::uuid[], $2::interval[]) AS m (order_id, at) WHERE o.order_id = m.order_id`,
+      [earlier.map((p) => p.order_id), moments]);
+    await behindTheTriggers(ADD_UP_PAYOUTS, []);
+    await assertVelocity(w.book, admin, moments.length);
+    // All but the last one are within the five hours.
+    assert.deepEqual((await taken(w)).slice(0, 2), [String(16 * 101 + 15 * 8), 16]);
+
+    const india = await bound('api', w.tenant, null,
+      { beforeCommand: async (c) => { await c.query(`SET LOCAL TimeZone = 'Asia/Kolkata'`); } });
+    for (const i of [0, 3, 7, 14]) await (i % 2 ? india : w.api).call('cancel_order', [earlier[i]!.order_id]);
+    for (const k of [india, w.api, india]) await payout(w, { amount: '7', beneficiary: ben, kernel: k });
+    await assertVelocity(w.book, admin, moments.length);
+    const left = [16 * 101 + 15 * 8 - (101 + 104 + 108 + 115) + 3 * 7, 16 - 4 + 3];
+    assert.deepEqual((await taken(w)).slice(0, 2), [String(left[0]), left[1]]);
+    assert.deepEqual(await taken(w), await taken({ ...w, api: india }));
+    await assertBookIntegrity(w.book);
   });
 
   test('payouts accepted at the same time cannot pass the caps together: each waits for the one before it and '

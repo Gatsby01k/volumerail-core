@@ -14,8 +14,8 @@ import { statement, type Kernel } from '../../modules/finance/kernel.ts';
 import { verifySignature } from '../../modules/notifications/signature.ts';
 import { deliverOnce, type Claimed, type Outgoing, type Transport } from '../../modules/notifications/worker.ts';
 import {
-  admin, beneficiary, bound, merchantWorld, notificationChannel, payout, prefund, rejectsWith, resume, row, scalar, sleep,
-  uid, uuid, type MerchantWorld,
+  admin, behindTheTriggers, beneficiary, bound, merchantWorld, notificationChannel, payout, prefund, rejectsWith, resume, row,
+  scalar, sleep, uid, uuid, type MerchantWorld,
 } from './harness.ts';
 
 const KEY_ID = 'key-2026-12';
@@ -294,6 +294,32 @@ describe('notification delivery', () => {
     assert.equal(new Set(ids).size, 12);
     assert.equal(await scalar<number>(
       `SELECT count(*)::int FROM vr.notification_attempt WHERE tenant_id = $1`, [w.tenant]), 12);
+  });
+
+  test('a claim takes what has been due the longest, whichever channel it is for: the backlog of one channel holds up no other, '
+     + 'and that of a disabled one is passed over', async () => {
+    const w = await merchantWorld();
+    const channels = [];
+    for (const name of ['busy', 'quiet', 'gone']) channels.push(await channel(w, name, ['order.reserved']));
+    await prefund(w, '1000');
+    const ben = await beneficiary(w);
+    for (let i = 0; i < 4; i++) await payout(w, { amount: '1', beneficiary: ben });
+    // By how long each has been due: gone 4 times, busy 3 times, quiet twice, busy, quiet twice.
+    const due = ['gone', 'gone', 'gone', 'gone', 'busy', 'busy', 'busy', 'quiet', 'quiet', 'busy', 'quiet', 'quiet'];
+    await behindTheTriggers(
+      `UPDATE vr.notification_delivery d SET next_attempt_at = now() - make_interval(secs => 1000 - x.place)
+         FROM (SELECT y.delivery_id, p.place
+                 FROM (SELECT z.delivery_id, c.name, row_number() OVER (PARTITION BY z.channel_id ORDER BY z.created_at DESC) AS nth
+                         FROM vr.notification_delivery z JOIN vr.notification_channel c USING (channel_id) WHERE z.tenant_id = $1) y
+                 JOIN (SELECT n.name, n.place, row_number() OVER (PARTITION BY n.name ORDER BY n.place) AS nth
+                         FROM unnest($2::text[]) WITH ORDINALITY AS n (name, place)) p USING (name, nth)) x
+        WHERE d.delivery_id = x.delivery_id`, [w.tenant, due]);
+    await w.ops.call('disable_notification_channel', [channels[2]!.channel_id, 'the merchant moved to a new endpoint']);
+    const taken: string[][] = [];
+    for (const limit of [2, 3, 2, 10]) taken.push(await claimed(w.recon, 60, limit));
+    const [busy, quiet] = ['busy, attempt 1', 'quiet, attempt 1'];
+    assert.deepEqual(taken, [[busy, busy], [busy, quiet, quiet], [busy, quiet], [quiet]]);
+    assert.deepEqual(await claimed(w.recon), []);
   });
 
   test('a stolen payout key can neither add, disable nor read the people behind a channel, nor claim or forge a '

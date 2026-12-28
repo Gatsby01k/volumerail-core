@@ -14,8 +14,9 @@
 // probe failure is caused by the edit alone.
 //
 // Several copies are tested at the same time: VR_UNSAFE_JOBS, or half of the processors, from two
-// to four. Copies share the server, but no data and no login. Results are reported in the order of
-// the list, however the runs finish.
+// to four. Copies share the server, but no data and no login. Those whose probe writes a long history
+// need much of the server's disk, so they come first and one after another. Results are reported in
+// the order of the list, however the runs finish. CI shares the variants among several servers.
 //
 //   node scripts/unsafe-variants.ts               against the server of `npm run db:up`
 //   node scripts/unsafe-variants.ts --write-doc   also rewrite docs/UNSAFE-VARIANTS.md
@@ -118,16 +119,20 @@ export function jobs(setting = process.env.VR_UNSAFE_JOBS, processors = availabl
 }
 
 /**
- * `work` on every item, at most `limit` at a time; the results are in the order of the items. After a
- * failure no further item starts, and those under way finish first, so each drops its copy.
+ * `work` on every item, at most `limit` at a time; the results are in the order of the items. The `large`
+ * ones come first and one after another, with others beside them. After a failure no further item starts,
+ * and those under way finish first, so each drops its copy.
  */
-export async function pooled<T, R>(items: readonly T[], limit: number, work: (item: T, index: number) => Promise<R>): Promise<R[]> {
+export async function pooled<T, R>(items: readonly T[], limit: number, work: (item: T, index: number) => Promise<R>,
+                                   large: (item: T) => boolean = () => false): Promise<R[]> {
   const results = new Array<R>(items.length);
   const errors: unknown[] = [];
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length && errors.length === 0) {
-      const index = next++;
+  const oneByOne = [...items.keys()].filter((i) => large(items[i]!));
+  const others = [...items.keys()].filter((i) => !large(items[i]!));
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async (_, worker) => {
+    while (errors.length === 0) {
+      const index = (worker === 0 ? oneByOne.shift() : undefined) ?? others.shift();
+      if (index === undefined) return;
       try {
         results[index] = await work(items[index]!, index);
       } catch (err) {
@@ -151,6 +156,23 @@ function runNode(args: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<{
   });
 }
 
+/** One of several runs that have the variants among them. */
+export interface Share { nth: number; of: number }
+
+/** The share that "variants-2-of-3" names. */
+export function parseShare(name: string): Share {
+  const [nth, of] = (/^variants-([1-9])-of-([1-9])$/.exec(name)?.slice(1) ?? []).map(Number);
+  if (nth === undefined || of === undefined || nth > of) throw new Error(`no share of the variants: ${JSON.stringify(name)}`);
+  return { nth, of };
+}
+
+/** The items of one share. Neighbours stay together, because they have their probes in common; the `large` ones are dealt out. */
+export function shareOf<T>(items: readonly T[], { nth, of }: Share, large: (item: T) => boolean): T[] {
+  const others = items.filter((x) => !large(x)).length;
+  let [dealt, passed] = [0, 0];
+  return items.filter((x) => (large(x) ? dealt++ % of : Math.floor((passed++ * of) / others)) === nth - 1);
+}
+
 interface Copy { stateFile: string; root: string }
 
 async function runProbe({ stateFile, root }: Copy, probe: Probe): Promise<ProbeResult> {
@@ -168,6 +190,8 @@ async function runProbe({ stateFile, root }: Copy, probe: Probe): Promise<ProbeR
 function describeEdit(e: Edit): string {
   if (e.kind === 'policy') return `policy ${e.policy} on ${e.table}: USING (${e.using})`;
   if (e.kind === 'grant') return `GRANT SELECT ON ${e.table} TO ${e.role}`;
+  if (e.kind === 'index') return `DROP INDEX ${e.index}`;
+  if (e.kind === 'statistics') return `ALTER TABLE ${e.table} ALTER COLUMN tenant_id RESET (n_distinct)`;
   const where = e.kind === 'source' ? e.file : e.fn.replace(/\(.*$/, '');
   return `${where}: ${e.replace.split('\n').find((l) => l.includes('UNSAFE'))?.trim() ?? 'edited'}`;
 }
@@ -206,6 +230,17 @@ async function applyEdit(db: pg.Client, e: Exclude<Edit, SourceEdit>): Promise<v
       throw new Error(`a grant edit names a kernel table and a runtime group, not ${e.table} and ${e.role}`);
     }
     await db.query(`GRANT SELECT ON ${e.table} TO ${e.role}`);
+    return;
+  }
+  if (e.kind === 'index' || e.kind === 'statistics') {
+    const name = e.kind === 'index' ? e.index : e.table;
+    if (!/^vr\.[a-z_]+$/.test(name)) throw new Error(`an ${e.kind} edit names an index or a table of the kernel, not ${name}`);
+    // The same words as in the document. Without the setting that it takes away it would change nothing.
+    if (e.kind === 'statistics') {
+      const set = await db.query(`SELECT 1 FROM pg_attribute WHERE attrelid = $1::regclass AND attname = 'tenant_id' AND attoptions IS NOT NULL`, [name]);
+      if (set.rowCount !== 1) throw new Error(`${name} says nothing of its merchants; review the variant against the migration`);
+    }
+    await db.query(describeEdit(e));
     return;
   }
   const r = await db.query<{ def: string }>('SELECT pg_get_functiondef($1::regprocedure) AS def', [e.fn]);
@@ -269,13 +304,22 @@ function uniqueProbes(variants: UnsafeVariant[]): Probe[] {
   return [...seen.values()];
 }
 
-export async function runUnsafeVariants(state: DbState, log: (line: string) => void = console.log): Promise<UnsafeReport> {
+const isLarge = (v: UnsafeVariant): boolean => v.probes.some((p) => p.large === true);
+
+/** The variants of a share, or all of them. */
+export function variantsOf(share: Share | undefined): UnsafeVariant[] {
+  return share ? shareOf(VARIANTS, share, isLarge) : VARIANTS;
+}
+
+export async function runUnsafeVariants(state: DbState, log: (line: string) => void = console.log,
+                                        share?: Share): Promise<UnsafeReport> {
   mkdirSync(WORK, { recursive: true });
   const limit = jobs();
-  const probes = uniqueProbes(VARIANTS);
+  const chosen = variantsOf(share);
+  const probes = uniqueProbes(chosen);
   log(`control: ${probes.length} probe tests, each against its own unmodified copy; ${limit} at a time`);
   const control = await pooled(probes, limit, (p, i) =>
-    withCopy(state, `vr_unsafe_control_${i + 1}`, [], (copy) => runProbe(copy, p)));
+    withCopy(state, `vr_unsafe_control_${i + 1}`, [], (copy) => runProbe(copy, p)), (p) => p.large === true);
   const broken = control.filter((p) => !p.passed);
   if (broken.length) {
     for (const p of broken) log(`  control FAILED: ${p.file} › ${p.test}\n${p.counterexample ?? ''}`);
@@ -284,7 +328,7 @@ export async function runUnsafeVariants(state: DbState, log: (line: string) => v
 
   const finished: VariantResult[] = [];
   let logged = 0;
-  const variants = await pooled(VARIANTS, limit, async (v, i) => {
+  const variants = await pooled(chosen, limit, async (v, i) => {
     const results = await withCopy(state, `vr_unsafe_${v.id.toLowerCase()}`, v.edits, async (copy) => {
       const each: ProbeResult[] = [];
       for (const p of v.probes) each.push(await runProbe(copy, p));
@@ -300,7 +344,7 @@ export async function runUnsafeVariants(state: DbState, log: (line: string) => v
       log(`${r.id} ${r.outcome.toUpperCase().padEnd(6)}${r.asExpected ? '' : ` — expected ${r.expect.toUpperCase()}`}  ${r.title}`);
     }
     return result;
-  });
+  }, isLarge);
   return { passed: variants.every((v) => v.asExpected), jobs: limit, control, variants };
 }
 
@@ -312,7 +356,7 @@ export function renderDoc(report: UnsafeReport, generatedAt: string): string {
     '',
     `Generated by \`node scripts/unsafe-variants.ts --write-doc\` on ${generatedAt}. \`npm run verify\` runs the same check.`,
     '',
-    'P0 acceptance requires a retained failing unsafe-model counterexample. Each variant below deliberately breaks one guard of the kernel, or one layered pair of guards; some of the last ones break the sender, the evidence worker or the adapter instead. It runs in a disposable copy of the migrated database, or of the sources, and the acceptance tests that must notice are run against it.',
+    'P0 acceptance requires a retained failing unsafe-model counterexample. Each variant below deliberately breaks one guard of the kernel, or one layered pair of guards; some of the last ones break the sender, the evidence worker or the adapter instead, and U674–U677 leave every result right and make a command read more than it needs. It runs in a disposable copy of the migrated database, or of the sources, and the acceptance tests that must notice are run against it.',
     '',
     '- **KILLED:** a probe test failed. The failure shown is the retained counterexample.',
     '- **HELD:** every probe still passed, because another control kept the property. The variant names that control.',

@@ -35,6 +35,9 @@ export const HOST = '127.0.0.1';
 export const PORT = 55432;
 export const DATABASE = 'volumerail';
 const RAM_DISK_BYTES = 1024 * 1024 * 1024;
+// The data lives in memory of that size. PostgreSQL would let its write-ahead log grow to half of it before a
+// checkpoint, and copies of a database with a long history need the room.
+const WAL_LIMIT = 'max_wal_size=128MB';
 // Errors and warnings only; never statement text with parameters or bind values. Times in UTC,
 // so the log does not reveal the machine's time zone.
 const LOGGING = ['log_min_messages=warning', 'log_statement=none', 'log_parameter_max_length=0',
@@ -96,6 +99,7 @@ function upDocker(state: DbState): void {
     '-e', 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256 --encoding=UTF8 --locale=C',
     IMAGE,
     '-c', 'max_connections=300',
+    '-c', WAL_LIMIT,
     ...LOGGING.flatMap((setting) => ['-c', setting]),
     '-c', 'lock_timeout=0',
   ], { POSTGRES_PASSWORD: state.superPassword });
@@ -199,6 +203,7 @@ async function upNative(state: DbState): Promise<void> {
     `-c port=${state.port}`,
     `-c unix_socket_directories=${mount}`,
     '-c max_connections=300',
+    `-c ${WAL_LIMIT}`,
     ...LOGGING.map((setting) => `-c ${setting}`),
     '-c lock_timeout=0',
   ].join(' ');

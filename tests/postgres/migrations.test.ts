@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0050).
+// rows written before them (0030 to 0051).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '..
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
-  approveUnfreeze, assertBookIntegrity, batchFacts, beneficiary, bound, collect, collectedAmount, collectionFee,
+  approveUnfreeze, assertBookIntegrity, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount, collectionFee,
   collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement,
   dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, financeFor,
   IDENTITY_COLUMNS_SQL, integrate, integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted,
@@ -900,6 +900,56 @@ describe('migrations', () => {
     const same = await compareStatement(rejected.w, rejected.s);
     assert.deepEqual([same.replayed, same.waiting, same.froze], [true, 0, false]);
     for (const x of [waits, rejected]) await assertBookIntegrity(x.w.book, db);
+  });
+
+  test('0051 applies over the payouts of every merchant: each has taken as much of its limits as before, and a payout from before it '
+     + 'gives that back when it is cancelled', async () => {
+    const database = await databaseAt('vr_upgrade', '0050');
+    const db = adminFor(database);
+    const worlds = await Promise.all([1, 2].map((n) => merchantWorld({
+      database, payoutReview: { from: '1000000', newBeneficiaryFrom: '1000000' },
+      payoutVelocity: { amount: '10000', count: 100, seconds: 7200 }, beneficiaryVelocity: { amount: '9000', count: 100 + n },
+    })));
+    const taken = (w: MerchantWorld, ben: string) => w.api.call<Record<string, unknown>>('payout_headroom', [w.book, ben])
+      .then(({ as_of, ...h }) => { assert.ok(as_of); return h; });
+    const all = [];
+    for (const w of worlds) {
+      await prefund(w, '100000');
+      const ben = await beneficiary(w);
+      const ask = (amount: string) => payout(w, { amount, beneficiary: ben });
+      const [out, back, cancelled, old, waits] = [await ask('1000'), await ask('500'), await ask('300'), await ask('2000'), await ask('9000')];
+      await dispatch(w, out.instruction_id);
+      await executed(w, out.provider_execution_id, '1000');
+      await dispatch(w, back.instruction_id);
+      await notExecuted(w, back.provider_execution_id);
+      await w.api.call('cancel_order', [cancelled.order_id]);
+      assert.deepEqual([out, back, old].map((p) => p.review), [null, null, null]);
+      assert.deepEqual(waits.review, reviewOf('over_velocity', 'over_beneficiary_velocity'));
+      // One of them is from another hour.
+      await behindTheTriggers(`UPDATE vr.payment_order SET created_at = created_at - interval '61 minutes' WHERE order_id = $1`, [old.order_id], db);
+      await behindTheTriggers(`UPDATE vr.execution_instruction SET created_at = created_at - interval '61 minutes' WHERE order_id = $1`,
+        [old.order_id], db);
+      all.push({ w, ben, old, waits, before: await taken(w, ben) });
+    }
+    const facts = async () => Object.fromEntries(await Promise.all(['payment_order', 'execution_instruction', 'payout_review', 'journal',
+      'reservation', 'notification_delivery'].map(async (t) =>
+      [t, (await db.query(`SELECT to_jsonb(x) AS x FROM vr.${t} x ORDER BY to_jsonb(x)::text`)).rows])));
+    const before = await facts();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0051_bounded_reads');
+    assert.deepEqual(await facts(), before);
+    for (const { w, ben, old, waits, before: had } of all) {
+      assert.deepEqual([had.used_amount, had.used_count], ['3500', 3]);
+      assert.deepEqual(await taken(w, ben), had);
+      await assertBookIntegrity(w.book, db);
+      await w.api.call('cancel_order', [old.order_id]);
+      await w.api.call('cancel_order', [waits.order_id]);
+      const now = await taken(w, ben);
+      assert.deepEqual([now.used_amount, now.used_count], ['1500', 2]);
+      assert.equal((await payout(w, { amount: '7500', beneficiary: ben })).review, null);
+      assert.notEqual((await payout(w, { amount: '7501', beneficiary: ben })).review, null);
+      await assertBookIntegrity(w.book, db);
+    }
   });
 
   test('the migrator cannot act as the owner without SET ROLE and is not privileged', async () => {

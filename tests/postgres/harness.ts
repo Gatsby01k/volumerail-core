@@ -1146,7 +1146,9 @@ export async function outboxTypes(tenant: string, aggregateId?: string): Promise
  *  - every journal has >= 2 lines and balances;
  *  - every balance projection equals the recomputation from its entries;
  *  - no protected (NONNEGATIVE) balance is negative;
- *  - debit-normal balances equal credit-normal balances in total (the book balances).
+ *  - debit-normal balances equal credit-normal balances in total (the book balances);
+ *  - each instruction is as far as its payment;
+ *  - what payouts have taken of the velocity limits is their sum, wherever the window begins (0051).
  */
 export async function assertBookIntegrity(book: string, db: pg.Pool = admin): Promise<void> {
   const unbalanced = await db.query(
@@ -1177,6 +1179,47 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin): Pr
             coalesce(sum(b.balance) FILTER (WHERE a.normal_side = 'C'), 0)::text AS c
        FROM vr.account a JOIN vr.account_balance b USING (account_id) WHERE a.book_id = $1`, [book], db);
   assert.equal(sides.d, sides.c, 'debit-normal and credit-normal balances must be equal');
+
+  const apart = await db.query(
+    `SELECT o.order_id, o.state, i.state AS instruction
+       FROM vr.payment_order o LEFT JOIN vr.execution_instruction i ON i.order_id = o.order_id
+      WHERE o.book_id = $1 AND i.state IS DISTINCT FROM CASE o.state
+              WHEN 'RESERVED' THEN 'PREPARED' WHEN 'CANCELLED' THEN 'CANCELLED_BEFORE_DISPATCH' WHEN 'PROCESSING' THEN 'ACKNOWLEDGED'
+              WHEN 'NOT_EXECUTED' THEN 'NO_EXECUTION_PROVEN' ELSE o.state END`, [book]);
+  assert.equal(apart.rowCount, 0, `instructions that are not as far as their payments: ${JSON.stringify(apart.rows)}`);
+  await assertVelocity(book, db);
+}
+
+/** What a payout still may take of the book's window (0017), against the payouts themselves: the totals of 0051, and the window
+ *  that begins at, just before or just after each of the first and the last `payouts`, or at the minute or the hour of one. It
+ *  may also begin beside a payout that takes nothing: one that was cancelled, or that a checker has to approve. */
+export async function assertVelocity(book: string, db: pg.Pool = admin, payouts = 5): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regclass('vr.payout_total') IS NOT NULL`, [], db)) return; // a database before 0051
+  const COUNTED = `counted AS (SELECT o.amount, o.created_at FROM vr.payment_order o
+                                WHERE o.book_id = $1 AND o.direction = 'PAYOUT' AND o.state <> 'CANCELLED'
+                                  AND NOT EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.order_id = o.order_id))`;
+  const totals = await db.query(
+    `WITH ${COUNTED},
+          added AS (SELECT s.seconds, date_bin(make_interval(secs => s.seconds), c.created_at, 'epoch') AS starts_at,
+                           sum(c.amount) AS amount, count(*) AS payouts
+                      FROM counted c, (VALUES (60), (3600)) AS s (seconds) GROUP BY 1, 2)
+     SELECT seconds, t.amount::text AS total, t.payouts AS of, a.amount::text, a.payouts::integer
+       FROM added a FULL JOIN (SELECT * FROM vr.payout_total WHERE book_id = $1) t USING (seconds, starts_at)
+      WHERE (coalesce(t.amount, 0), coalesce(t.payouts, 0)) <> (coalesce(a.amount, 0), coalesce(a.payouts, 0))
+      ORDER BY seconds, starts_at`, [book]);
+  assert.deepEqual(totals.rows, [], 'the totals differ from the payouts');
+  const windows = await db.query(
+    `WITH ${COUNTED},
+          near AS ((SELECT created_at AS at FROM vr.payment_order WHERE book_id = $1 AND direction = 'PAYOUT' ORDER BY created_at LIMIT $2)
+                   UNION (SELECT created_at FROM vr.payment_order WHERE book_id = $1 AND direction = 'PAYOUT' ORDER BY created_at DESC LIMIT $2)),
+          since AS (SELECT DISTINCT x.at + d.d AS at
+                      FROM near n, LATERAL (VALUES (n.at), (date_bin('1 minute', n.at, 'epoch')), (date_bin('1 hour', n.at, 'epoch'))) AS x (at),
+                           (VALUES (interval '0'), (interval '1 microsecond'), (interval '-1 microsecond')) AS d (d))
+     SELECT u.used_amount::text, u.used_count, f.amount::text, f.payouts
+       FROM since s, LATERAL vr.payout_velocity_used($1, s.at) u,
+            LATERAL (SELECT coalesce(sum(c.amount), 0) AS amount, count(*)::integer AS payouts FROM counted c WHERE c.created_at > s.at) f
+      WHERE (u.used_amount, u.used_count) <> (f.amount, f.payouts) ORDER BY s.at`, [book, payouts]);
+  assert.deepEqual(windows.rows, [], 'what the window has taken differs from the payouts in it');
 }
 
 /** Run promises concurrently and split outcomes. */

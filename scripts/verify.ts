@@ -6,6 +6,10 @@
 //   node scripts/verify.ts            everything, database removed at the end (also on failure)
 //   node scripts/verify.ts --reuse    run tests against the database started by `npm run db:up`
 //   node scripts/verify.ts --keep     keep the fresh database afterwards (remove with `npm run db:down`)
+//   node scripts/verify.ts --part=tests             steps 1 to 4 only
+//   node scripts/verify.ts --part=variants-1-of-3   a third of step 5 only
+//
+// CI runs the parts side by side, each on a server of its own; together they are everything.
 //
 // The engine is Docker unless VR_PG_BIN names local PostgreSQL 18 binaries (see scripts/db.ts).
 //
@@ -13,7 +17,7 @@
 // this run's passwords, secret-shaped strings, personal data and local paths. A random canary
 // is planted in the console log, both test reports and the server log. The run fails unless
 // each of them shows the canary redacted, and no evidence file holds a secret or anything that
-// redaction would still change.
+// redaction would still change. A share of the variants has only the console log to plant it in.
 
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -24,7 +28,7 @@ import { format } from 'node:util';
 import { loadMigrations } from '../db/migrate.ts';
 import { marker, Redactor, type Finding } from '../modules/redaction/redact.ts';
 import { down, readState, serverLog, serverRunning, up, type DbState } from './db.ts';
-import { changedVariants, keepPristine, renderDoc, runUnsafeVariants } from './unsafe-variants.ts';
+import { changedVariants, keepPristine, parseShare, renderDoc, runUnsafeVariants } from './unsafe-variants.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const EVIDENCE = resolve(ROOT, '.tmp/evidence');
@@ -32,12 +36,14 @@ const DOC = resolve(ROOT, 'docs/UNSAFE-VARIANTS.md');
 const args = new Set(process.argv.slice(2));
 const reuse = args.has('--reuse');
 const keep = args.has('--keep') || reuse;
+const part = [...args].find((a) => a.startsWith('--part='))?.slice('--part='.length);
+const share = part === undefined || part === 'tests' ? undefined : parseShare(part);
 
 // Everything shown or kept passes through the redactor first.
 const redactor = new Redactor({ root: ROOT });
 const canary = `vr-canary-${randomBytes(12).toString('hex')}`;
 redactor.addSecret(canary, 'canary');
-const CANARY_SINKS = ['verify.log', 'unit.junit.xml', 'postgres.junit.xml', 'postgres-server.log'];
+const CANARY_SINKS = share ? ['verify.log'] : ['verify.log', 'unit.junit.xml', 'postgres.junit.xml', 'postgres-server.log'];
 const transcript: string[] = [];
 
 function emit(stream: NodeJS.WriteStream, text: string): void {
@@ -147,13 +153,15 @@ console.log(`redaction canary for this run: ${canary}`);
 const results: Record<string, unknown> = {};
 let failed = false;
 
-failed ||= (await step('typecheck', resolve(ROOT, 'node_modules/.bin/tsc'), ['--noEmit', '-p', '.'])) !== 0;
-const unitJunit = resolve(EVIDENCE, 'unit.junit.xml');
-failed ||= (await step('unit tests', process.execPath, ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout',
-  '--test-reporter=junit', `--test-reporter-destination=${unitJunit}`, 'tests/unit/**/*.test.ts',
-  'tests/contract/**/*.test.ts'])) !== 0;
-redactFile(unitJunit);
-results.unit = junitCounts(unitJunit);
+if (!share) {
+  failed ||= (await step('typecheck', resolve(ROOT, 'node_modules/.bin/tsc'), ['--noEmit', '-p', '.'])) !== 0;
+  const unitJunit = resolve(EVIDENCE, 'unit.junit.xml');
+  failed ||= (await step('unit tests', process.execPath, ['--test', '--test-reporter=spec', '--test-reporter-destination=stdout',
+    '--test-reporter=junit', `--test-reporter-destination=${unitJunit}`, 'tests/unit/**/*.test.ts',
+    'tests/contract/**/*.test.ts'])) !== 0;
+  redactFile(unitJunit);
+  results.unit = junitCounts(unitJunit);
+}
 
 let state: DbState | undefined;
 let pristine: DbState | undefined;
@@ -168,25 +176,31 @@ try {
   }
   redactor.addSecret(state.superPassword);
   redactor.addSecret(state.migratorPassword);
-  const pgJunit = resolve(EVIDENCE, 'postgres.junit.xml');
-  const started = Date.now();
-  failed ||= (await step('postgres acceptance tests', process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=180000',
-    '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=junit',
-    `--test-reporter-destination=${pgJunit}`, 'tests/postgres/*.test.ts'])) !== 0;
-  redactFile(pgJunit);
-  results.postgres = { ...junitCounts(pgJunit), seconds: Math.round((Date.now() - started) / 1000) };
+  if (!share) {
+    const pgJunit = resolve(EVIDENCE, 'postgres.junit.xml');
+    const started = Date.now();
+    failed ||= (await step('postgres acceptance tests', process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=180000',
+      '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=junit',
+      `--test-reporter-destination=${pgJunit}`, 'tests/postgres/*.test.ts'])) !== 0;
+    redactFile(pgJunit);
+    results.postgres = { ...junitCounts(pgJunit), seconds: Math.round((Date.now() - started) / 1000) };
+  }
 
-  if (failed) {
+  if (part === 'tests') {
+    results.unsafe = 'not in this part';
+  } else if (failed) {
     results.unsafe = 'skipped: an earlier step failed';
   } else {
     console.log('\n=== unsafe variants ===');
     const startedUnsafe = Date.now();
-    const unsafe = await runUnsafeVariants(pristine ?? state);
+    const unsafe = await runUnsafeVariants(pristine ?? state, console.log, share);
     writeEvidence('unsafe-variants.json', JSON.stringify(unsafe, null, 2) + '\n');
     const seconds = Math.round((Date.now() - startedUnsafe) / 1000);
     // Only copies of a fresh database show the counterexamples of the committed document. A difference
-    // does not fail the run, but it says that the document is stale or cannot be reproduced.
-    const differs = pristine && changedVariants(readFileSync(DOC, 'utf8'), redactor.redact(renderDoc(unsafe, '0000-00-00')));
+    // does not fail the run, but it says that the document is stale or cannot be reproduced. A share knows its own only.
+    const own = new Set(unsafe.variants.map((v) => v.id));
+    const differs = pristine && changedVariants(readFileSync(DOC, 'utf8'), redactor.redact(renderDoc(unsafe, '0000-00-00')))
+      .filter((id) => !share || own.has(id));
     results.unsafe = {
       variants: unsafe.variants.length,
       killed: unsafe.variants.filter((v) => v.outcome === 'killed').length,
@@ -249,6 +263,7 @@ function provenance() {
 const summary = {
   generated_at: new Date().toISOString(),
   result: failed ? 'FAILED' : 'PASSED',
+  part: part ?? 'everything',
   provenance: provenance(),
   node: process.version,
   postgres: state
@@ -273,7 +288,7 @@ const summary = {
 };
 writeEvidence('summary.json', JSON.stringify(summary, null, 2) + '\n');
 console.log(`\n${JSON.stringify(summary.tests)}\nredaction: ${summary.redaction.files_scanned} files scanned, `
-  + `${summary.redaction.findings} findings\nverification ${summary.result}; evidence in .tmp/evidence/`);
+  + `${summary.redaction.findings} findings\nverification${part ? ` of ${part}` : ''} ${summary.result}; evidence in .tmp/evidence/`);
 writeFileSync(resolve(EVIDENCE, 'verify.log'), transcript.join('\n') + '\n');
 
 const last = report(scan([resolve(EVIDENCE, 'verify.log'), resolve(EVIDENCE, 'summary.json')], ['verify.log']));

@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1017 killed, 61 held, 1078 in total.**
+**Result: every variant behaved as expected — 1034 killed, 62 held, 1096 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1093,6 +1093,24 @@ These variants show that these particular defects are detected. They do not show
 | U1076 | What waits for a person is asked for its step, payment by payment | What a command reads does not grow with what waits | KILLED | **KILLED** |
 | U1077 | What the processor calls executed is asked for its money, payment by payment | What a command reads does not grow with what waits | KILLED | **KILLED** |
 | U1078 | A gateway that goes on behind a payment in doubt is told of the ones before it again | A gateway goes through all payments in doubt, and the old ones do not hide the others | KILLED | **KILLED** |
+| U1079 | Nobody asks what became of a payment in doubt | What the books do not know yet is asked about, and nothing else | KILLED | **KILLED** |
+| U1080 | Nobody asks what became of a payment that the processor has accepted | What the books do not know yet is asked about, and nothing else | KILLED | **KILLED** |
+| U1081 | The fee of a payment that may cost nothing is asked for, for good | What the books do not know yet is asked about, and nothing else | KILLED | **KILLED** |
+| U1082 | The fee of a payment is asked for before it has ended | What the books do not know yet is asked about, and nothing else | KILLED | **KILLED** |
+| U1083 | Money that can be used is asked about | What the books do not know yet is asked about, and nothing else | KILLED | **KILLED** |
+| U1084 | Whoever goes on behind a payment without an end is told of the ones before it again | Every question is asked in its turn, however long others stay open | KILLED | **KILLED** |
+| U1085 | Whoever goes on behind a fee that is not known is told of the ones before it again | Every question is asked in its turn, however long others stay open | KILLED | **KILLED** |
+| U1086 | Whoever goes on behind a credit that is pending is told of the ones before it again | Every question is asked in its turn, however long others stay open | KILLED | **KILLED** |
+| U1087 | The answer does not say that more questions are open | Every question is asked in its turn, however long others stay open | KILLED | **KILLED** |
+| U1088 | The worker begins with the oldest questions each time | Every question is asked in its turn, however long others stay open | KILLED | **KILLED** |
+| U1089 | After a restore the worker goes on behind a payment that the database does not know | Every question is asked in its turn, however long others stay open | KILLED | **KILLED** |
+| U1090 | An answer that the kernel does not take ends the round | Every question is asked in its turn, however long others stay open | KILLED | **KILLED** |
+| U1091 | A worker may ask about an account of any merchant | Nobody learns anything about another merchant | HELD | **HELD** |
+| U1092 | A worker may ask about an account of any merchant, and row-level security does not hide it | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U1093 | The questions go on behind a credit of another account | Every question is asked in its turn, however long others stay open | KILLED | **KILLED** |
+| U1094 | Payments whose fee is not known are found without an order | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
+| U1095 | Credits whose money cannot be used yet are found without an order | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
+| U1096 | The place behind which the answer goes on is worked out in the comparison | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -12912,7 +12930,7 @@ Mirrors the foundation's control: Safe retry and authority table, provider compl
 
 Edits:
 
-- `modules/execution/evidence.ts: i.terminal_at IS NULL /* UNSAFE: the payment has ended */`
+- `modules/execution/evidence.ts: questions.filter((x) => x.about !== 'FEE' /* UNSAFE: the payment has ended */ && (o.due?.(x) ?? true))`
 
 Probe `tests/postgres/processor.test.ts` › what no callback said is asked for: **failed**
 
@@ -14690,7 +14708,20 @@ Edits:
 Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of a table until PostgreSQL has looked at it
+AssertionError [ERR_ASSERTION]: a migration that analyzes an empty table has to say this again, as 0054 does
++ actual - expected
+
++ [
++   'approval_consumption.tenant_id',
++   'approval_proposal.tenant_id',
++   'bank_receipt.tenant_id',
++   'beneficiary_version.tenant_id',
++   'collection.tenant_id',
++   'collection_correction.tenant_id',
++   'credit_note.tenant_id',
++   'credit_refund.tenant_id',
++   'debit_correction.tenant_id',
++   'discharge.tenant_id',
 ```
 
 ## U729 — A plan of a new database expects a merchant to have one row in two hundred
@@ -14704,7 +14735,20 @@ Edits:
 Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of a table until PostgreSQL has looked at it
+AssertionError [ERR_ASSERTION]: a migration that analyzes an empty table has to say this again, as 0054 does
++ actual - expected
+
++ [
++   'approval_consumption.tenant_id',
++   'approval_proposal.tenant_id',
++   'bank_receipt.tenant_id',
++   'beneficiary_version.tenant_id',
++   'collection.tenant_id',
++   'collection_correction.tenant_id',
++   'credit_note.tenant_id',
++   'credit_refund.tenant_id',
++   'debit_correction.tenant_id',
++   'discharge.tenant_id',
 ```
 
 ## U730 — A plan of a new database knows of the merchants and of nothing else
@@ -16162,7 +16206,7 @@ Mirrors the foundation's control: Flows, pay-in: "Execution evidence creates pro
 
 Edits:
 
-- `modules/execution/evidence.ts: ...open.rows /* UNSAFE: the processor says when it can be used */, ...([] as { movement_ref: string }[])`
+- `modules/execution/evidence.ts: questions.filter((x) => x.about !== 'RELEASE' /* UNSAFE: the processor says when it can be used */ && (o.due?.(x) ?? true))`
 
 Probe `tests/postgres/processor.test.ts` › money of a payer that can be used is released although nobody heard that it can: **failed**
 
@@ -16236,9 +16280,9 @@ Mirrors the foundation's control: Flows, pay-in: "Execution evidence creates pro
 
 Edits:
 
-- `modules/execution/evidence.ts: this.last = OLDEST; // UNSAFE: the oldest are the most urgent`
+- `modules/execution/evidence.ts: for (const about of more) if (about !== 'RELEASE' /* UNSAFE: the oldest are the most urgent */) this.last[about] =`
 
-Probe `tests/postgres/processor.test.ts` › the worker asks about a few credits at a time: **failed**
+Probe `tests/postgres/processor.test.ts` › the worker asks about a few things at a time: **failed**
 
 ```text
 AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
@@ -16258,9 +16302,9 @@ Mirrors the foundation's control: Flows, pay-in: "Execution evidence creates pro
 
 Edits:
 
-- `modules/execution/evidence.ts: this.last = rows.at(-1) ?? this.last; // UNSAFE: the answer is known`
+- `modules/execution/evidence.ts: this.last.RELEASE = questions.findLast((q) => q.about === 'RELEASE')?.subject_id ?? RELEASE; // UNSAFE: the answer is known`
 
-Probe `tests/postgres/processor.test.ts` › the worker asks about a few credits at a time: **failed**
+Probe `tests/postgres/processor.test.ts` › the worker asks about a few things at a time: **failed**
 
 ```text
 AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
@@ -22084,4 +22128,384 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 +   ]
 -   []
   ]
+```
+
+## U1079 — Nobody asks what became of a payment in doubt
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: ('ACKNOWLEDGED') /* UNSAFE */) AS s`
+
+Probe `tests/postgres/open-questions.test.ts` › a payment from the moment it was sent until it has an end: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   {
+-     about: 'RESULT',
+-     movement_ref: null,
+-     provider_execution_id: '<uuid>',
+-     since: '<time>',
+-     subject_id: '<uuid>'
+-   }
+- ]
+```
+
+## U1080 — Nobody asks what became of a payment that the processor has accepted
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: ('UNKNOWN') /* UNSAFE */) AS s`
+
+Probe `tests/postgres/open-questions.test.ts` › a payment from the moment it was sent until it has an end: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   {
+-     about: 'RESULT',
+-     movement_ref: null,
+-     provider_execution_id: '<uuid>',
+-     since: '<time>',
+-     subject_id: '<uuid>'
+-   }
+- ]
+```
+
+## U1081 — The fee of a payment that may cost nothing is asked for, for good
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/open-questions.test.ts` › a payment that is proven not executed may still have cost something: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'FEE failed',
++   'FEE free'
+  ]
+```
+
+## U1082 — The fee of a payment is asked for before it has ended
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/open-questions.test.ts` › a payment from the moment it was sent until it has an end: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody can know what has not left
++ actual - expected
+
+  {
+    book_id: '<uuid>',
+    more: [],
++   questions: [
++     {
++       about: 'FEE',
++       movement_ref: null,
++       provider_execution_id: '<uuid>',
++       since: null,
++       subject_id: '<uuid>'
++     }
+```
+
+## U1083 — Money that can be used is asked about
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/open-questions.test.ts` › a credit until its money can be used: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+      about: 'RELEASE',
++     movement_ref: 'collection-<id>',
++     provider_execution_id: null,
++     since: '<time>',
++     subject_id: '<uuid>'
++   },
++   {
++     about: 'RELEASE',
+      movement_ref: 'collection-<id>',
+```
+
+## U1084 — Whoever goes on behind a payment without an end is told of the ones before it again
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/open-questions.test.ts` › the oldest first, at most so many of each kind: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'RESULT r0',
+      'RESULT r1',
+      'FEE f0',
+...
+    [
++     'RESULT r0',
++     'RESULT r1',
+-     'RESULT r2',
+```
+
+## U1085 — Whoever goes on behind a fee that is not known is told of the ones before it again
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/open-questions.test.ts` › the oldest first, at most so many of each kind: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'RESULT r0',
+      'RESULT r1',
+      'FEE f0',
+...
+      'RESULT r3',
++     'FEE f0',
++     'FEE f1',
+-     'FEE f2',
+```
+
+## U1086 — Whoever goes on behind a credit that is pending is told of the ones before it again
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/open-questions.test.ts` › the oldest first, at most so many of each kind: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'RESULT r0',
+      'RESULT r1',
+      'FEE f0',
+...
+      'FEE f2',
++     'RELEASE c0',
++     'RELEASE c1',
++     'RELEASE',
+```
+
+## U1087 — The answer does not say that more questions are open
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: FILTER (WHERE false /* UNSAFE */)`
+
+Probe `tests/postgres/open-questions.test.ts` › the oldest first, at most so many of each kind: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'RESULT r0',
+      'RESULT r1',
+      'FEE f0',
+...
+      'RELEASE c1',
+-     'FEE',
+-     'RELEASE',
+-     'RESULT'
+```
+
+## U1088 — The worker begins with the oldest questions each time
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `modules/execution/evidence.ts: // UNSAFE: the older ones will be answered soon`
+
+Probe `tests/postgres/processor.test.ts` › the worker asks about a few things at a time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   0,
++   1
+-   2,
+-   3
+  ]
+```
+
+## U1089 — After a restore the worker goes on behind a payment that the database does not know
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `modules/execution/evidence.ts: edited`
+- `modules/execution/evidence.ts: this.last = { RESULT: null, FEE: null, RELEASE: null }; // UNSAFE: only when the kernel has answered`
+
+Probe `tests/unit/evidence-worker.test.ts` › after a round that failed it begins with the oldest again: **failed**
+
+```text
+Error [KernelError]: open_questions: VR403 no
+```
+
+## U1090 — An answer that the kernel does not take ends the round
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `modules/execution/evidence.ts: throw err; // UNSAFE: somebody has to look at it`
+
+Probe `tests/unit/evidence-worker.test.ts` › an answer of the processor that the kernel does not take: **failed**
+
+```text
+Error [KernelError]: record_observation: VR422 no
+```
+
+## U1091 — A worker may ask about an account of any merchant
+
+Edits:
+
+- `vr_api.open_questions: /* UNSAFE */ AND x.book_class = 'SERVICING'`
+
+Held: row-level security on vr.book, forced on the kernel's owner, still shows a login only its own tenant's books.
+
+Probe `tests/postgres/open-questions.test.ts` › a worker asks about one account of its own merchant: **passed**
+
+## U1092 — A worker may ask about an account of any merchant, and row-level security does not hide it
+
+Edits:
+
+- `vr_api.open_questions: /* UNSAFE */ AND x.book_class = 'SERVICING'`
+- `policy tenant_scope on vr.book: USING (true)`
+
+Probe `tests/postgres/open-questions.test.ts` › a worker asks about one account of its own merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /funding perimeter is not in the caller's scope/, but the command succeeded: {"more":[],"as_of":"<time>","book_id":"<uuid>","questions":[]}
+```
+
+## U1093 — The questions go on behind a credit of another account
+
+Edits:
+
+- `vr_api.open_questions: WHERE x.collection_id = p_release_after AND x.tenant_id = c.tenant_id /* UNSAFE */`
+
+Probe `tests/postgres/open-questions.test.ts` › a worker asks about one account of its own merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /go on behind a payment or a credit of this account/, but the command succeeded: {"more":[],"as_of":"<time>","book_id":"<uuid>","questions":[]}
+```
+
+## U1094 — Payments whose fee is not known are found without an order
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.reservation_fee_open; CREATE INDEX reservation_fee_open ON vr.reservation (tenant_id, book_id) WHERE fee_state = 'HELD' AND principal_state IN ('CONSUMED', 'RELEASED') AND fee_cap > 0`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a worker is told of the oldest questions: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a worker that is told of a hundred reads them all
++ actual - expected
+
++ [
++   'open_questions reservation'
++ ]
+- []
+```
+
+## U1095 — Credits whose money cannot be used yet are found without an order
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.collection_pending; CREATE INDEX collection_pending ON vr.collection (tenant_id, book_id) WHERE state = 'PROVISIONAL'`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a worker is told of the oldest questions: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a worker that is told of a hundred reads them all
++ actual - expected
+
++ [
++   'open_questions collection'
++ ]
+- []
+```
+
+## U1096 — The place behind which the answer goes on is worked out in the comparison
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.open_questions_of_book: AND (x.created_at, x.collection_id) > (coalesce(p_release_at, '-infinity') /* UNSAFE */, p_release)`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a worker is told of the oldest questions: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a worker that is told of a hundred reads them all
++ actual - expected
+
++ [
++   'open_questions collection'
++ ]
+- []
 ```

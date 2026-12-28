@@ -18,6 +18,7 @@ import pg from 'pg';
 import { createKernelDatabase, databaseAccessSql, purposeGroup, type Purpose } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate } from '../../db/migrate.ts';
 import { scramVerifier } from '../../db/scram.ts';
+import type { Question } from '../../modules/execution/evidence.ts';
 import { type Command, Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
 import { COMPLETE_STATEMENTS, EXECUTION_DAYS, FEE_DAYS, ORDER_DAYS } from './history.ts';
@@ -1265,6 +1266,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertPosition(book, db);
   await assertMerchantWork(book, db);
   await assertGatewayWork(book, db);
+  await assertOpenQuestions(book, db);
   await assertFees(book, db);
   await assertLists(book, db);
   await assertFigures(book, db);
@@ -1465,6 +1467,38 @@ export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 4
       .filter((x) => told.closed_by.length === 0 || !x.startsWith('SEND '));
     const waiting = new Set(open.filter((x) => x.steps.includes('RELEASE_HOLD')).map((x) => x.id));
     if (all) assert.deepEqual(named.filter((x) => waiting.has(x.split(' ')[1]!)).sort(), inQueue.sort(), 'the queue leaves other payments to the gateway');
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
+}
+
+/** What the worker that asks a processor is told (contracts/open-questions.json). */
+export interface OpenQuestions { as_of: string; book_id: string; questions: Question[]; more: Question['about'][] }
+export type { Question };
+
+/** What a processor has to be asked about (0069): what waits in these queues of operations, and nothing else. */
+const QUEUES = { UNKNOWN_RESULT: 'RESULT', FEE: 'FEE', COLLECTION: 'RELEASE' };
+export async function assertOpenQuestions(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.open_questions') IS NOT NULL`, [], db)) return; // a database before 0069
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const { rows: [r] } = await c.query<{ perimeter: string; recon: string | null; queue: string[] }>(`
+      SELECT b.perimeter_id AS perimeter,
+             (SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
+               WHERE l.tenant_id = b.tenant_id AND l.purpose = 'reconciliation') AS recon,
+             ARRAY(SELECT ($2::jsonb->>(q->>'queue')) || ' ' || coalesce(i.instruction_id::text, q->>'subject_id')
+                     FROM jsonb_array_elements(vr.work_of_book(t, b, clock_timestamp(), '7 days', '7 days', 100000)->'items') q
+                          LEFT JOIN vr.execution_instruction i ON i.order_id = (q->>'subject_id')::uuid
+                    WHERE $2::jsonb ? (q->>'queue')) AS queue
+        FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book, JSON.stringify(QUEUES)]);
+    if (!r?.recon) return;
+    await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(r.recon)}`);
+    const { rows: [told] } = await c.query<{ a: OpenQuestions }>('SELECT vr_api.open_questions($1, p_limit => 1000) AS a', [r.perimeter]);
+    const { questions, more } = told!.a;
+    if (more.length > 0) return;
+    assert.deepEqual(questions.map((q) => `${q.about} ${q.subject_id}`).sort(), r.queue.sort(), 'the queue waits for other answers of the processor');
   } finally {
     await c.query('ROLLBACK');
     c.release();

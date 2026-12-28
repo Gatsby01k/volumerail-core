@@ -450,11 +450,11 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     await agrees(c);
   });
 
-  test('the worker asks about a few credits at a time: each time about the next ones, and after the newest about the oldest again', async () => {
+  test('the worker asks about a few things at a time: each time about the next ones, and after the newest about the oldest again', async () => {
     const c = await link();
     const credits = Array.from({ length: 5 }, () => c.processor.collect(100n, 0n, 1, { pending: true }).id);
     await hear(c);
-    const worker = new EvidenceWorker(c.w.evidence, c.w.recon, { perimeter_id: c.w.perimeter, account_ref: c.processor.account }, { credits: 2 });
+    const worker = new EvidenceWorker(c.w.evidence, c.w.recon, { perimeter_id: c.w.perimeter, account_ref: c.processor.account }, { questions: 2 });
     let asked: number[] = [];
     const adapter = Object.assign(Object.create(c.adapter) as FakeProcessorV1, {
       queryCollection: (ref: string) => {

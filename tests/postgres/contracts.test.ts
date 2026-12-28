@@ -196,6 +196,17 @@ describe('contracts', () => {
                      commands(Object.values(queues).flatMap((q) => Object.entries(q.steps)).filter(([, s]) => s.owner === 'merchant')));
   });
 
+  test('what open_questions may answer equals contracts/open-questions.json, and each kind waits in a queue of operations', async () => {
+    const c = readJson<Record<'answer' | 'question', object> & { about: Record<string, { queue: string }> }>('contracts/open-questions.json');
+    const { list } = await row<{ list: string }>(`SELECT pg_get_functiondef(
+      'vr.open_questions_of_book(vr.book,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,integer)'::regprocedure) AS list`);
+    const names = [...list.slice(list.indexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
+    assert.deepEqual(['as_of', 'book_id', ...names].sort(), [...Object.keys(c.answer), ...Object.keys(c.question)].sort());
+    assert.deepEqual([...list.matchAll(/\(SELECT \d(?: AS kind)?, '([A-Z]+)'/g)].map((m) => m[1]!), Object.keys(c.about));
+    const { queues } = readJson<{ queues: Record<string, object> }>('contracts/work-queue.json');
+    assert.deepEqual(Object.values(c.about).map((x) => x.queue).filter((q) => !(q in queues)), []);
+  });
+
   test('what dispatch_work may answer equals contracts/dispatch-work.json, its steps take every command of the gateway, and among them are '
      + 'those that the queue leaves to the gateway', async () => {
     type Steps = Record<string, { owner?: string; commands: string[] }>;

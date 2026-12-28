@@ -155,7 +155,7 @@ const T = {
   figures: 'tests/postgres/payment-figures.test.ts',
   late: 'tests/postgres/late-work.test.ts',
   setAside: 'tests/postgres/set-aside.test.ts',
-  dispatchWork: 'tests/postgres/dispatch-work.test.ts',
+  dispatchWork: 'tests/postgres/dispatch-work.test.ts', openQuestions: 'tests/postgres/open-questions.test.ts',
   settlementReturns: 'tests/postgres/settlement-returns.test.ts',
   lists: 'tests/postgres/merchant-lists.test.ts',
 } as const;
@@ -852,7 +852,7 @@ const STILL_SAID = { file: T.inbox, test: 'closing what was said against a payme
 const USABLE = 'Flows, pay-in: "Execution evidence creates provisional claim; statement/contractual accessibility releases usable '
              + 'position"';
 const NOBODY_HEARD = { file: T.processor, test: 'money of a payer that can be used is released although nobody heard that it can' };
-const A_FEW_CREDITS = { file: T.processor, test: 'the worker asks about a few credits at a time' };
+const A_FEW_THINGS = { file: T.processor, test: 'the worker asks about a few things at a time' };
 const RELEASED_AGAIN = { file: T.processor, test: 'money of a payer that could be used after the backup, and was paid out then, is there again' };
 const ONLY_RELEASED = { file: T.adapter, test: 'RELEASED is the only word that says that the money of a payer can be used' };
 const SAID_IS_SHOWN = { file: T.resume, test: 'whoever lifts a stop sees what was said and the books do not hold' };
@@ -943,6 +943,15 @@ const GATEWAY_WORK =
   'vr.dispatch_work_of_book(vr.tenant,vr.book,timestamp with time zone,timestamp with time zone,uuid[],timestamp with time zone,uuid,integer)';
 const DISPATCH_MIGRATION = 'db/migrations/0068_dispatch_work.sql';
 const DISPATCH_WORK = 'vr_api.dispatch_work(uuid,uuid[],integer,integer,uuid)';
+const QUESTIONS_OF_BOOK = 'vr.open_questions_of_book(vr.book,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,integer)';
+const OPEN_QUESTIONS = 'vr_api.open_questions(uuid,uuid,uuid,uuid,integer)';
+const LOST_MESSAGE = 'Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile"';
+const FROM_SENT_TO_KNOWN = { file: T.openQuestions, test: 'a payment from the moment it was sent until it has an end' };
+const MAY_HAVE_COST = { file: T.openQuestions, test: 'a payment that is proven not executed may still have cost something' };
+const UNTIL_IT_CAN_BE_USED = { file: T.openQuestions, test: 'a credit until its money can be used' };
+const THE_OLDEST_FIRST = { file: T.openQuestions, test: 'the oldest first, at most so many of each kind' };
+const OF_ITS_OWN_MERCHANT = { file: T.openQuestions, test: 'a worker asks about one account of its own merchant' };
+const TOLD_OF_A_HUNDRED = { file: T.boundedReads, test: 'a worker is told of the oldest questions' };
 const NO_BLIND_REPLAY = 'Network boundary: "non-idempotent POSTs have no blind automatic replay"';
 const FROM_READY_TO_ARRIVED = { file: T.dispatchWork, test: 'from the moment it may go out until its request has arrived' };
 const WAITS_FOR_A_PERSON = { file: T.dispatchWork, test: 'a payment that waits for a person does not wait for the gateway' };
@@ -9133,8 +9142,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: RECOGNIZE_ONCE,
     edits: [{
       kind: 'source', file: WORKER,
-      find: `(i.terminal_at IS NULL OR r.fee_state = 'HELD')`,
-      replace: 'i.terminal_at IS NULL /* UNSAFE: the payment has ended */',
+      find: 'questions.filter((x) => o.due?.(x) ?? true)',
+      replace: "questions.filter((x) => x.about !== 'FEE' /* UNSAFE: the payment has ended */ && (o.due?.(x) ?? true))",
     }],
     probes: [ASKED_FOR],
     expect: 'killed',
@@ -9146,10 +9155,10 @@ const LISTED: UnsafeVariant[] = [
     foundation: SILENCE,
     edits: [{
       kind: 'source', file: WORKER,
-      find: `why: (err as Error).message });
+      find: `        unanswered(err);
         continue;
 `,
-      replace: `why: (err as Error).message });
+      replace: `        unanswered(err);
         break; // UNSAFE: it does not answer today
 `,
     }],
@@ -11091,8 +11100,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: USABLE,
     edits: [{
       kind: 'source', file: WORKER,
-      find: '...open.rows, ...await this.pending()',
-      replace: '...open.rows /* UNSAFE: the processor says when it can be used */, ...([] as { movement_ref: string }[])',
+      find: 'questions.filter((x) => o.due?.(x) ?? true)',
+      replace: "questions.filter((x) => x.about !== 'RELEASE' /* UNSAFE: the processor says when it can be used */ && (o.due?.(x) ?? true))",
     }],
     probes: [NOBODY_HEARD, RELEASED_AGAIN],
     expect: 'killed',
@@ -11117,10 +11126,10 @@ const LISTED: UnsafeVariant[] = [
     foundation: USABLE,
     edits: [{
       kind: 'source', file: WORKER,
-      find: 'this.last = rows.length < this.credits ? OLDEST : rows.at(-1)!;',
-      replace: 'this.last = OLDEST; // UNSAFE: the oldest are the most urgent',
+      find: 'for (const about of more) this.last[about] = ',
+      replace: "for (const about of more) if (about !== 'RELEASE' /* UNSAFE: the oldest are the most urgent */) this.last[about] = ",
     }],
-    probes: [A_FEW_CREDITS],
+    probes: [A_FEW_THINGS],
     expect: 'killed',
   },
   {
@@ -11130,10 +11139,11 @@ const LISTED: UnsafeVariant[] = [
     foundation: USABLE,
     edits: [{
       kind: 'source', file: WORKER,
-      find: 'this.last = rows.length < this.credits ? OLDEST : rows.at(-1)!;',
-      replace: 'this.last = rows.at(-1) ?? this.last; // UNSAFE: the answer is known',
+      find: '    for (const about of more) this.last[about] = ',
+      replace: `    this.last.RELEASE = questions.findLast((q) => q.about === 'RELEASE')?.subject_id ?? RELEASE; // UNSAFE: the answer is known
+    for (const about of more) this.last[about] = `,
     }],
-    probes: [A_FEW_CREDITS, NOBODY_HEARD],
+    probes: [A_FEW_THINGS, NOBODY_HEARD],
     expect: 'killed',
   },
   {
@@ -14551,6 +14561,230 @@ const LISTED: UnsafeVariant[] = [
       replace: '/* UNSAFE */',
     }],
     probes: [ENDS_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1079',
+    title: 'Nobody asks what became of a payment in doubt',
+    property: 'What the books do not know yet is asked about, and nothing else',
+    foundation: LOST_MESSAGE,
+    edits: [{
+      kind: 'function', fn: QUESTIONS_OF_BOOK,
+      find: `('ACKNOWLEDGED'), ('UNKNOWN')) AS s`,
+      replace: `('ACKNOWLEDGED') /* UNSAFE */) AS s`,
+    }],
+    probes: [FROM_SENT_TO_KNOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1080',
+    title: 'Nobody asks what became of a payment that the processor has accepted',
+    property: 'What the books do not know yet is asked about, and nothing else',
+    foundation: LOST_MESSAGE,
+    edits: [{ kind: 'function', fn: QUESTIONS_OF_BOOK, find: `('ACKNOWLEDGED'), ('UNKNOWN')) AS s`, replace: `('UNKNOWN') /* UNSAFE */) AS s` }],
+    probes: [FROM_SENT_TO_KNOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1081',
+    title: 'The fee of a payment that may cost nothing is asked for, for good',
+    property: 'What the books do not know yet is asked about, and nothing else',
+    foundation: LOST_MESSAGE,
+    edits: [{ kind: 'function', fn: QUESTIONS_OF_BOOK, find: ' AND x.fee_cap > 0', replace: ' /* UNSAFE */' }],
+    probes: [MAY_HAVE_COST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1082',
+    title: 'The fee of a payment is asked for before it has ended',
+    property: 'What the books do not know yet is asked about, and nothing else',
+    foundation: LOST_MESSAGE,
+    edits: [{ kind: 'function', fn: QUESTIONS_OF_BOOK, find: ` AND x.principal_state IN ('CONSUMED', 'RELEASED')`, replace: ' /* UNSAFE */' }],
+    probes: [FROM_SENT_TO_KNOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1083',
+    title: 'Money that can be used is asked about',
+    property: 'What the books do not know yet is asked about, and nothing else',
+    foundation: LOST_MESSAGE,
+    edits: [{ kind: 'function', fn: QUESTIONS_OF_BOOK, find: ` AND x.state = 'PROVISIONAL'`, replace: ' /* UNSAFE */' }],
+    probes: [UNTIL_IT_CAN_BE_USED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1084',
+    title: 'Whoever goes on behind a payment without an end is told of the ones before it again',
+    property: 'Every question is asked in its turn, however long others stay open',
+    foundation: LOST_MESSAGE,
+    edits: [{
+      kind: 'function', fn: QUESTIONS_OF_BOOK,
+      find: 'AND (x.dispatch_committed_at, x.instruction_id) > (p_result_at, p_result)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [THE_OLDEST_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1085',
+    title: 'Whoever goes on behind a fee that is not known is told of the ones before it again',
+    property: 'Every question is asked in its turn, however long others stay open',
+    foundation: LOST_MESSAGE,
+    edits: [{
+      kind: 'function', fn: QUESTIONS_OF_BOOK,
+      find: 'AND (x.created_at, x.reservation_id) > (p_fee_at, p_fee)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [THE_OLDEST_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1086',
+    title: 'Whoever goes on behind a credit that is pending is told of the ones before it again',
+    property: 'Every question is asked in its turn, however long others stay open',
+    foundation: LOST_MESSAGE,
+    edits: [{
+      kind: 'function', fn: QUESTIONS_OF_BOOK,
+      find: 'AND (x.created_at, x.collection_id) > (p_release_at, p_release)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [THE_OLDEST_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1087',
+    title: 'The answer does not say that more questions are open',
+    property: 'Every question is asked in its turn, however long others stay open',
+    foundation: LOST_MESSAGE,
+    edits: [{ kind: 'function', fn: QUESTIONS_OF_BOOK, find: 'FILTER (WHERE q.place > p_limit)', replace: 'FILTER (WHERE false /* UNSAFE */)' }],
+    probes: [THE_OLDEST_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1088',
+    title: 'The worker begins with the oldest questions each time',
+    property: 'Every question is asked in its turn, however long others stay open',
+    foundation: LOST_MESSAGE,
+    edits: [{
+      kind: 'source', file: 'modules/execution/evidence.ts',
+      find: '    for (const about of more) this.last[about] = questions.findLast((q) => q.about === about)!.subject_id;',
+      replace: '    // UNSAFE: the older ones will be answered soon',
+    }],
+    probes: [A_FEW_THINGS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1089',
+    title: 'After a restore the worker goes on behind a payment that the database does not know',
+    property: 'Every question is asked in its turn, however long others stay open',
+    foundation: LOST_MESSAGE,
+    edits: [
+      {
+        kind: 'source', file: 'modules/execution/evidence.ts',
+        find: `    this.last = { RESULT: null, FEE: null, RELEASE: null };
+`,
+        replace: '',
+      },
+      {
+        kind: 'source', file: 'modules/execution/evidence.ts',
+        find: '    for (const about of more) this.last[about] = questions.findLast((q) => q.about === about)!.subject_id;',
+        replace: `    this.last = { RESULT: null, FEE: null, RELEASE: null }; // UNSAFE: only when the kernel has answered
+    for (const about of more) this.last[about] = questions.findLast((q) => q.about === about)!.subject_id;`,
+      },
+    ],
+    probes: [{ file: T.worker, test: 'after a round that failed it begins with the oldest again' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1090',
+    title: 'An answer that the kernel does not take ends the round',
+    property: 'Every question is asked in its turn, however long others stay open',
+    foundation: LOST_MESSAGE,
+    edits: [{
+      kind: 'source', file: 'modules/execution/evidence.ts',
+      find: `        if (!malformed(err)) throw err;
+        unanswered(err);`,
+      replace: '        throw err; // UNSAFE: somebody has to look at it',
+    }],
+    probes: [{ file: T.worker, test: 'an answer of the processor that the kernel does not take' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1091',
+    title: 'A worker may ask about an account of any merchant',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: OPEN_QUESTIONS,
+      find: `AND x.tenant_id = c.tenant_id AND x.book_class = 'SERVICING'`,
+      replace: `/* UNSAFE */ AND x.book_class = 'SERVICING'`,
+    }],
+    probes: [OF_ITS_OWN_MERCHANT],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U1092',
+    title: 'A worker may ask about an account of any merchant, and row-level security does not hide it',
+    property: 'Nobody learns anything about another merchant',
+    edits: [
+      {
+        kind: 'function', fn: OPEN_QUESTIONS,
+        find: `AND x.tenant_id = c.tenant_id AND x.book_class = 'SERVICING'`,
+        replace: `/* UNSAFE */ AND x.book_class = 'SERVICING'`,
+      },
+      { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' },
+    ],
+    probes: [OF_ITS_OWN_MERCHANT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1093',
+    title: 'The questions go on behind a credit of another account',
+    property: 'Every question is asked in its turn, however long others stay open',
+    edits: [{
+      kind: 'function', fn: OPEN_QUESTIONS,
+      find: 'WHERE x.collection_id = p_release_after AND x.tenant_id = c.tenant_id AND x.book_id = b.book_id',
+      replace: 'WHERE x.collection_id = p_release_after AND x.tenant_id = c.tenant_id /* UNSAFE */',
+    }],
+    probes: [OF_ITS_OWN_MERCHANT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1094',
+    title: 'Payments whose fee is not known are found without an order',
+    property: 'What a command reads does not grow with what its merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'index', index: 'vr.reservation_fee_open',
+      instead: 'CREATE INDEX reservation_fee_open ON vr.reservation (tenant_id, book_id) '
+             + `WHERE fee_state = 'HELD' AND principal_state IN ('CONSUMED', 'RELEASED') AND fee_cap > 0`,
+    }],
+    probes: [TOLD_OF_A_HUNDRED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1095',
+    title: 'Credits whose money cannot be used yet are found without an order',
+    property: 'What a command reads does not grow with what its merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'index', index: 'vr.collection_pending',
+      instead: `CREATE INDEX collection_pending ON vr.collection (tenant_id, book_id) WHERE state = 'PROVISIONAL'`,
+    }],
+    probes: [TOLD_OF_A_HUNDRED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1096',
+    title: 'The place behind which the answer goes on is worked out in the comparison',
+    property: 'What a command reads does not grow with what its merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: QUESTIONS_OF_BOOK,
+      find: 'AND (x.created_at, x.collection_id) > (p_release_at, p_release)',
+      replace: `AND (x.created_at, x.collection_id) > (coalesce(p_release_at, '-infinity') /* UNSAFE */, p_release)`,
+    }],
+    probes: [TOLD_OF_A_HUNDRED],
     expect: 'killed',
   },
 ];

@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 838 killed, 54 held, 892 in total.**
+**Result: every variant behaved as expected — 864 killed, 54 held, 918 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -907,6 +907,32 @@ These variants show that these particular defects are detected. They do not show
 | U890 | A period may be as long as somebody asks for | One answer tells at most the days of a year | KILLED | **KILLED** |
 | U891 | The answer about fees names the accounts of every merchant | Nobody learns anything about another merchant | HELD | **HELD** |
 | U892 | The answer about fees names the accounts of every merchant, and row-level security hides none of them | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U893 | Whatever is said to have come back is a case | What arrived and what came back are together at most what was sent | KILLED | **KILLED** |
+| U894 | What is reported and not decided yet does not count | What arrived and what came back are together at most what was sent | KILLED | **KILLED** |
+| U895 | The money of one account comes back to another one of the same merchant | What comes back to an account had left that account | KILLED | **KILLED** |
+| U896 | A callback is enough for two people to decide | Nobody decides about a return that the processor's statement does not show | KILLED | **KILLED** |
+| U897 | Money that the books have as something else came back from the bank as well | One credit line of the processor is counted once | KILLED | **KILLED** |
+| U898 | A credit that is already reported may have been another one | One credit line of the processor is counted once | KILLED | **KILLED** |
+| U899 | Two people post what the bank has received since | What arrived and what came back are together at most what was sent | KILLED | **KILLED** |
+| U900 | A receipt of the bank pays for what had come back | What arrived and what came back are together at most what was sent | KILLED | **KILLED** |
+| U901 | What came back is still on its way to the bank | What came back is the merchant's money at the processor, and is on its way no more | KILLED | **KILLED** |
+| U902 | The return of a settlement is told as the return of a disputed debit | Whoever reads the events of a settlement learns that its money came back | KILLED | **KILLED** |
+| U903 | Only the return of a payment may wait | A return that two people have not decided yet stops nothing | KILLED | **KILLED** |
+| U904 | The credit of a settlement that came back is new money of the merchant as well | One credit line of the processor is counted once | KILLED | **KILLED** |
+| U905 | A statement may show that money came back and not that it had left | What came back had left the account, and a statement has to show that it left | KILLED | **KILLED** |
+| U906 | A comparison does not look again at a settlement of which something came back | What came back had left the account, and a statement has to show that it left | KILLED | **KILLED** |
+| U907 | A statement has to explain what came back after it | A statement is asked only for what had happened when its period ended | KILLED | **KILLED** |
+| U908 | What came back of a settlement batch is not recomputed from its lines | What came back of a batch is the sum of what came back of its lines, whoever writes it | KILLED | **KILLED** |
+| U909 | The batch does not follow what came back of its lines, and nobody compares them | What came back of a batch is the sum of what came back of its lines | KILLED | **KILLED** |
+| U910 | Money comes back without a case | What came back of a settlement is what two people have posted, whoever writes it | KILLED | **KILLED** |
+| U911 | A case is posted, and its credit is not among the movements of the account | One credit line of the processor is counted once, and a posted return has its line | KILLED | **KILLED** |
+| U912 | What came back is taken back by writing another total | A return that is posted stays posted | KILLED | **KILLED** |
+| U913 | A merchant is told that money is still on its way which it has back | What came back is not outstanding any more, wherever somebody is told what is | KILLED | **KILLED** |
+| U914 | A merchant is not told how much came back | A merchant sees what became of the money that was sent | KILLED | **KILLED** |
+| U915 | The queue of operations still names what came back | What came back is not outstanding any more, wherever somebody is told what is | KILLED | **KILLED** |
+| U916 | What came back is announced as late | What came back is not outstanding any more, wherever somebody is told what is | KILLED | **KILLED** |
+| U917 | A ledger that holds a settlement which came back is said to lack it | Two people open an account again once the ledger holds every settlement of its receipts | KILLED | **KILLED** |
+| U918 | The adapter reports money that the bank sent back as a deposit | What came back of a settlement is no new money of the merchant | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -979,20 +1005,20 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 Probe `tests/postgres/model.test.ts` › match the abstract model step by step: **failed**
 
 ```text
-Error: seed 20261204, step 21 (accept > prefund > accept > accept > accept > dispatch > prefund > execute > freeze > dispatch > freeze > accept > no-execution > dispatch > accept > prefund > replay-accept > fee > no-execution > fee > dispatch > cancel): Expected values to be strictly deep-equal:
+Error: seed 20261203, step 19 (prefund > accept > accept > cancel > prefund > replay-accept > freeze > dispatch > prefund > accept > replay-accept > accept > execute > fee > dispatch > dispatch > settle > discharge > dispatch > cancel): Expected values to be strictly deep-equal:
 + actual - expected
 
   {
-+   M200: 5518n,
--   M200: 4329n,
-    M220: 40n,
--   M230: 1189n,
-    M250: 260n,
-+   P100: 5518n,
--   P100: 4329n,
-    P120: 40n,
--   P130: 1189n,
-    P150: 260n
++   M200: 3702n,
+-   M200: 2477n,
+    M220: 50n,
++   M230: 1319n,
+-   M230: 2544n,
+    M240: 643n,
+    M250: 152n,
++   P100: 3702n,
+-   P100: 2477n,
+    P120: 50n,
 ```
 
 ## U05 — A reused idempotency key replays the first result for a different request
@@ -2688,9 +2714,9 @@ Mirrors the foundation's control: Merchant settlement workflow: "Partial receipt
 
 Edits:
 
-- `vr.follow_batch_discharge: SET discharged_total = total, /* UNSAFE: one receipt completes the batch */`
-- `vr.follow_batch_discharge: THEN 'RECEIVED' ELSE 'RECEIVED' END, /* UNSAFE: received on any receipt */`
-- `vr.check_settlement_batch: OR false THEN -- UNSAFE: what was received is not recomputed`
+- `vr.follow_batch_discharge: SET discharged_total = s.total /* UNSAFE: one receipt completes the batch */,`
+- `vr.follow_batch_discharge: CASE WHEN true /* UNSAFE: received on any receipt */ THEN 'RECEIVED'`
+- `vr.check_settlement_batch: OR v_returned <> b.returned_total THEN -- UNSAFE: what was received is not recomputed`
 
 Probe `tests/postgres/batches.test.ts` › no batch-wide success on one receipt: **failed**
 
@@ -2717,7 +2743,7 @@ Mirrors the foundation's control: Settlement: "Batch totals are independently re
 
 Edits:
 
-- `vr.check_settlement_batch: OR false THEN -- UNSAFE: what was received is not recomputed`
+- `vr.check_settlement_batch: OR v_returned <> b.returned_total THEN -- UNSAFE: what was received is not recomputed`
 
 Probe `tests/postgres/batches.test.ts` › no batch-wide success on one receipt: **failed**
 
@@ -8615,7 +8641,7 @@ Mirrors the foundation's control: Screens, merchant settlement: "Partial receipt
 
 Edits:
 
-- `vr.overdue_work: b.total /* UNSAFE: receipts do not count */, b.due_at`
+- `vr.overdue_work: b.total /* UNSAFE: receipts do not count */ - b.returned_total, b.due_at`
 
 Probe `tests/postgres/overdue.test.ts` › a settlement past its due time is announced with what remains: **failed**
 
@@ -14296,7 +14322,7 @@ Edits:
 Probe `tests/postgres/model.test.ts` › in which players pay: **failed**
 
 ```text
-Error: seed 20261209, step 34 (prefund > settle > collect > accept > correct-deposit > accept > release > discharge > discharge > settle > accept > collect > say-again > prefund > collect > prefund > say-again > collect > release > refund > collect > accept > say-again > prefund > accept > prefund > correct-deposit > charge > freeze > accept > say-again > prefund > accept > refund > cancel): cancel_order: 23514 new row for relation "collection" violates check constraint "collection_refund_allocated_check"
+Error: seed 20261203, step 19 (accept > prefund > accept > settle > prefund > dispatch > no-execution > correct-deposit > accept > cancel > accept > collect > refund > refund > collect > release > charge > refund > replay-accept > cancel): cancel_order: 23514 new row for relation "collection" violates check constraint "collection_refund_allocated_check"
 ```
 
 ## U719 — A cancelled refund keeps what it had taken from its payment
@@ -14310,7 +14336,15 @@ Edits:
 Probe `tests/postgres/model.test.ts` › in which players pay: **failed**
 
 ```text
-Error: seed 20261209, step 38 (prefund > settle > collect > accept > correct-deposit > accept > release > discharge > discharge > settle > accept > collect > say-again > prefund > collect > prefund > say-again > collect > release > refund > collect > accept > say-again > prefund > accept > prefund > correct-deposit > charge > freeze > accept > say-again > prefund > accept > refund > cancel > refund > replay-accept > prefund > refund): accept_refund: VR402 refund exceeds the refundable remainder 55 of the original payment
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    '856',
++   '2',
+-   '0',
+    'AVAILABLE'
+  ]
 ```
 
 ## U720 — A refund that came to nothing keeps what it had taken from its payment
@@ -14328,9 +14362,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
   [
-    '1220',
-+   '29',
--   '0',
+    '1157',
++   '872',
+-   '159',
     'AVAILABLE'
   ]
 ```
@@ -14573,7 +14607,7 @@ Mirrors the foundation's control: Product architecture: "Operations home is a wo
 
 Edits:
 
-- `vr.waiting_money: x.batch_id, x.total /* UNSAFE: what arrived is missing too */, 0,`
+- `vr.waiting_money: x.batch_id, x.total /* UNSAFE: what arrived is missing too */ - x.returned_total, 0,`
 
 Probe `tests/postgres/work-queue.test.ts` › shows everything that waits, once: **failed**
 
@@ -17457,10 +17491,10 @@ AssertionError [ERR_ASSERTION]: nothing has left for the bank yet
 +     due_at: '<time>',
 +     outstanding: '50',
 +     overdue: true,
++     returned: '0',
 +     sent_at: null,
 +     total: '50'
 +   },
-+   {
 ```
 
 ## U868 — What has arrived is still outstanding
@@ -17469,7 +17503,7 @@ Mirrors the foundation's control: Product architecture, merchant home: "which pa
 
 Edits:
 
-- `vr.merchant_work_of_book: s.total::text /* UNSAFE */`
+- `vr.merchant_work_of_book: (s.total /* UNSAFE */ - s.returned_total)::text`
 
 Probe `tests/postgres/merchant-work.test.ts` › what was sent, what of it has arrived, and whether the rest is late: **failed**
 
@@ -17708,7 +17742,7 @@ Mirrors the foundation's control: Operational controls: "internal command API p9
 
 Edits:
 
-- `db/migrations/0060_merchant_work.sql: interval '1 second', false /* UNSAFE */)`
+- `db/migrations/0062_returned_settlement.sql: interval '1 second', false /* UNSAFE */)`
 
 Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
 
@@ -17949,4 +17983,512 @@ Probe `tests/postgres/merchant-fees.test.ts` › each account has fees of its ow
 AssertionError [ERR_ASSERTION]: the answer does not tell of each account of the merchant once
 
 3 !== 2
+```
+
+## U893 — Whatever is said to have come back is a case
+
+Mirrors the foundation's control: Flows, failed settlement: "Only evidenced received amount discharged".
+
+Edits:
+
+- `vr_api.report_settlement_reversal: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/settlement-returns.test.ts` › never more comes back than is on its way: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /more would have come back than is on its way .*of 500, 200 arrived and 0/, but the command succeeded: {"state":"VALIDATING","amount":"301","replayed":false,"debit_class":"SETTLEMENT","reversal_id":"<uuid>","obligation_id":"<uuid>"}
+```
+
+## U894 — What is reported and not decided yet does not count
+
+Mirrors the foundation's control: State machines, Reversal: "REPORTED → VALIDATING → POSTED or REJECTED_EVIDENCE".
+
+Edits:
+
+- `vr_api.report_settlement_reversal: k.obligation_id = x.obligation_id AND k.state = 'POSTED' /* UNSAFE */`
+
+Probe `tests/postgres/settlement-returns.test.ts` › never more comes back than is on its way: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /200 arrived and 100 is already reported as returned/, but the command succeeded: {"state":"VALIDATING","amount":"201","replayed":false,"debit_class":"SETTLEMENT","reversal_id":"<uuid>","obligation_id":"<uuid>"}
+```
+
+## U895 — The money of one account comes back to another one of the same merchant
+
+Mirrors the foundation's control: Flows, failed settlement: "Residual payable/claim stays open for unreceived part".
+
+Edits:
+
+- `vr_api.report_settlement_reversal: WHERE /* UNSAFE */ y.obligation_id =`
+
+Probe `tests/postgres/settlement-returns.test.ts` › a return names a settlement of its own account: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /a settlement that this ledger does not hold/, got 23503: report_settlement_reversal: 23503 insert or update on table "payment_reversal" violates foreign key constraint "payment_reversal_tenant_id_book_id_execution_journal_id_fkey"
+```
+
+## U896 — A callback is enough for two people to decide
+
+Mirrors the foundation's control: State machines, Reversal: "REPORTED → VALIDATING → POSTED or REJECTED_EVIDENCE".
+
+Edits:
+
+- `vr_api.report_settlement_reversal: IF r.state = 'REPORTED' /* UNSAFE */ THEN`
+
+Probe `tests/postgres/settlement-returns.test.ts` › a callback only reports it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'VALIDATING'
+- 'REPORTED'
+```
+
+## U897 — Money that the books have as something else came back from the bank as well
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr_api.report_settlement_reversal: WHERE false /* UNSAFE */)`
+
+Probe `tests/postgres/settlement-returns.test.ts` › one credit is counted once: as the return of a settlement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different facts/, but the command succeeded: {"state":"VALIDATING","amount":"100","replayed":false,"debit_class":"SETTLEMENT","reversal_id":"<uuid>","obligation_id":"<uuid>"}
+```
+
+## U898 — A credit that is already reported may have been another one
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr_api.report_settlement_reversal: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/settlement-returns.test.ts` › one credit is counted once: as the return of a settlement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /with different facts/, but the command succeeded: {"state":"VALIDATING","amount":"500","replayed":false,"debit_class":"SETTLEMENT","reversal_id":"<uuid>","obligation_id":"<uuid>"}
+```
+
+## U899 — Two people post what the bank has received since
+
+Mirrors the foundation's control: Flows, failed settlement: "Only evidenced received amount discharged".
+
+Edits:
+
+- `vr_api.approve_payment_reversal: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/settlement-returns.test.ts` › if the bank shows the money after all: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /the bank has received 500 of 500 since/, got 23514: approve_payment_reversal: 23514 new row for relation "obligation" violates check constraint "obligation_outstanding"
+```
+
+## U900 — A receipt of the bank pays for what had come back
+
+Mirrors the foundation's control: Flows, failed settlement: "Only evidenced received amount discharged".
+
+Edits:
+
+- `vr_api.allocate_receipt: IF v_obl.discharged_total + v_amount > v_obl.amount /* UNSAFE */ THEN`
+
+Probe `tests/postgres/settlement-returns.test.ts` › never more comes back than is on its way: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /exceeds the remaining obligation 200/, got 23514: allocate_receipt: 23514 new row for relation "obligation" violates check constraint "obligation_outstanding"
+```
+
+## U901 — What came back is still on its way to the bank
+
+Mirrors the foundation's control: Flows, failed settlement: "Residual payable/claim stays open for unreceived part".
+
+Edits:
+
+- `vr_api.approve_payment_reversal: ARRAY['P100', 'M200'], ARRAY['D', 'C'], ARRAY[r.amount, r.amount], /* UNSAFE */`
+
+Probe `tests/postgres/settlement-returns.test.ts` › its line waits for two people and stops nothing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    M200: 1000n,
++   M240: 400n,
+    P100: 1000n,
++   P140: 400n
+  }
+```
+
+## U902 — The return of a settlement is told as the return of a disputed debit
+
+Mirrors the foundation's control: State machines, settlement: "remaining obligation always visible".
+
+Edits:
+
+- `vr.emit_reversal: ELSIF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/settlement-returns.test.ts` › its line waits for two people and stops nothing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'settlement_batch.approved',
++   'settlement_batch.committed'
+-   'settlement_batch.return_reported',
+-   'settlement_batch.return_posted'
+  ]
+```
+
+## U903 — Only the return of a payment may wait
+
+Mirrors the foundation's control: State machines, Reversal: "REPORTED → VALIDATING → POSTED or REJECTED_EVIDENCE".
+
+Edits:
+
+- `vr.return_waits: ('EXECUTION_REVERSAL' /* UNSAFE */, 'CREDIT', c.amount)`
+
+Probe `tests/postgres/settlement-returns.test.ts` › its line waits for two people and stops nothing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'BREAKS',
++   0,
+    1,
++   'FROZEN'
+-   0,
+-   'OPEN'
+  ]
+```
+
+## U904 — The credit of a settlement that came back is new money of the merchant as well
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.movement_replay: 'EXCEPTION_REVERSAL') /* UNSAFE */`
+- `vr_api.recognize_prefund: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/settlement-returns.test.ts` › one credit is counted once: as the return of a settlement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different facts/, but the command succeeded: {"replayed":true,"journal_id":"<uuid>"}
+```
+
+## U905 — A statement may show that money came back and not that it had left
+
+Mirrors the foundation's control: Financial specification: "Missing or conflicting material evidence freezes new outgoing instructions in that funding perimeter while reconciliation continues".
+
+Edits:
+
+- `vr.settlement_until: coalesce(d.arrived, 0) /* UNSAFE */`
+
+Probe `tests/postgres/continued-comparison.test.ts` › what came back of a settlement had left the account: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> and later differs from the whole account
++ actual - expected
+
+  [
+    {
+      amount: null,
+      direction: null,
+      event_type: null,
+      kind: 'MISSING',
+      line_no: null,
+-     movement_ref: '<uuid>',
+-     recorded_amount: 300,
+-     recorded_direction: 'DEBIT',
+-     recorded_event_type: 'SETTLEMENT',
+```
+
+## U906 — A comparison does not look again at a settlement of which something came back
+
+Mirrors the foundation's control: Financial specification: "Missing or conflicting material evidence freezes new outgoing instructions in that funding perimeter while reconciliation continues".
+
+Edits:
+
+- `vr.not_shown: AND false /* UNSAFE */`
+
+Probe `tests/postgres/continued-comparison.test.ts` › what came back of a settlement had left the account: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> and later differs from the whole account
++ actual - expected
+
+  [
+    {
+      amount: null,
+      direction: null,
+      event_type: null,
+      kind: 'MISSING',
+      line_no: null,
+-     movement_ref: '<uuid>',
+-     recorded_amount: 300,
+-     recorded_direction: 'DEBIT',
+-     recorded_event_type: 'SETTLEMENT',
+```
+
+## U907 — A statement has to explain what came back after it
+
+Mirrors the foundation's control: Financial specification: "Missing or conflicting material evidence freezes new outgoing instructions in that funding perimeter while reconciliation continues".
+
+Edits:
+
+- `vr.settlement_until: AND x.state = 'POSTED' /* UNSAFE */`
+
+Probe `tests/postgres/continued-comparison.test.ts` › what came back of a settlement had left the account: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+
++ [
++   {
++     amount: null,
++     direction: null,
++     event_type: null,
++     kind: 'MISSING',
++     line_no: null,
++     movement_ref: '<uuid>',
++     recorded_amount: 300,
++     recorded_direction: 'DEBIT',
++     recorded_event_type: 'SETTLEMENT',
+```
+
+## U908 — What came back of a settlement batch is not recomputed from its lines
+
+Mirrors the foundation's control: State machines, settlement: "remaining obligation always visible".
+
+Edits:
+
+- `vr.check_settlement_batch: v_discharged <> b.discharged_total /* UNSAFE */`
+
+Probe `tests/postgres/settlement-returns.test.ts` › a total without its case: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /does not match its approved lines, their discharges and their returns/, got VR500: obligation <uuid> does not match its posted returns (returned 100, posted 0, without their external movement: none)
+```
+
+## U909 — The batch does not follow what came back of its lines, and nobody compares them
+
+Mirrors the foundation's control: State machines, settlement: "remaining obligation always visible".
+
+Edits:
+
+- `vr.follow_batch_discharge: y.returned_total /* UNSAFE */`
+- `vr.check_settlement_batch: v_discharged <> b.discharged_total /* UNSAFE */`
+
+Probe `tests/postgres/settlement-returns.test.ts` › its line waits for two people and stops nothing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    arrived: '0',
++   back: '0',
++   state: 'COMMITTED'
+-   back: '400',
+-   state: 'FAILED_PROVEN'
+  }
+```
+
+## U910 — Money comes back without a case
+
+Mirrors the foundation's control: State machines, Reversal: "REPORTED → VALIDATING → POSTED or REJECTED_EVIDENCE".
+
+Edits:
+
+- `vr.assert_settlement_returns: IF v_uncounted IS NOT NULL /* UNSAFE */ THEN`
+
+Probe `tests/postgres/settlement-returns.test.ts` › a total without its case: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /does not match its posted returns \(returned 100, posted 0, without their external movement: none\)/, but the command succeeded: undefined
+```
+
+## U911 — A case is posted, and its credit is not among the movements of the account
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.assert_settlement_returns: IF v_shown <> v_posted /* UNSAFE */ THEN`
+
+Probe `tests/postgres/settlement-returns.test.ts` › a total without its case: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /does not match its posted returns \(returned 100, posted 100, without their external movement: <uuid>\)/, but the command succeeded: undefined
+```
+
+## U912 — What came back is taken back by writing another total
+
+Mirrors the foundation's control: State machines, Reversal: "REPORTED → VALIDATING → POSTED or REJECTED_EVIDENCE".
+
+Edits:
+
+- `vr.guard_monotonic: /* UNSAFE */`
+
+Probe `tests/postgres/settlement-returns.test.ts` › a total without its case: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /neither a discharge nor a return can be undone/, got VR500: settlement batch <uuid> does not match its approved lines, their discharges and their returns
+```
+
+## U913 — A merchant is told that money is still on its way which it has back
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: (s.total - s.discharged_total)::text /* UNSAFE */`
+
+Probe `tests/postgres/settlement-returns.test.ts` › name the same amount, and nothing once all is decided: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    late: [
+      1,
+      '35'
+    ],
+...
+        '15',
++       '50',
+-       '35',
+        true
+```
+
+## U914 — A merchant is not told how much came back
+
+Mirrors the foundation's control: Product architecture, merchant home: "which payments need my action; what is due in settlement".
+
+Edits:
+
+- `vr.merchant_work_of_book: 'returned', '0' /* UNSAFE */,`
+
+Probe `tests/postgres/settlement-returns.test.ts` › name the same amount, and nothing once all is decided: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    late: [
+      1,
+      '35'
+    ],
+...
+        '50',
++       '0',
+-       '15',
+        '35',
+```
+
+## U915 — The queue of operations still names what came back
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_money: x.total - x.discharged_total /* UNSAFE */`
+
+Probe `tests/postgres/settlement-returns.test.ts` › name the same amount, and nothing once all is decided: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    late: [
+      1,
+      '35'
+    ],
+...
+      [
++       '50',
+-       '35',
+        'INVESTIGATE'
+```
+
+## U916 — What came back is announced as late
+
+Mirrors the foundation's control: Screens, merchant settlement: "Partial receipt shows remaining amount; no batch-wide success on one receipt; overdue residual value".
+
+Edits:
+
+- `vr.overdue_work: b.total - b.discharged_total /* UNSAFE */`
+
+Probe `tests/postgres/settlement-returns.test.ts` › name the same amount, and nothing once all is decided: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    late: [
+      1,
++     '50'
+-     '35'
+    ],
+    merchant: [
+      [
+        '100',
+        '50',
+```
+
+## U917 — A ledger that holds a settlement which came back is said to lack it
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr.receipt_batch_held: 'RECEIVED') /* UNSAFE */`
+
+Probe `tests/postgres/settlement-returns.test.ts` › two people put back a settlement that the backup lacked: **failed**
+
+```text
+Error [KernelError]: propose_unfreeze: VR423 a recovery found a gap in this funding perimeter (RECOVERY_CONFLICT): a receipt that contradicts the ledger; it stays frozen until an approved reconstruction, which P0 does not implement for it
+```
+
+## U918 — The adapter reports money that the bank sent back as a deposit
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: add('PREFUND_RECEIPT', { amount: toMinor(m.amount), movement_ref: text(m.movementId) }); // UNSAFE: money came in`
+
+Probe `tests/contract/adapter.test.ts` › a settlement that came back is evidence: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'CALLBACK',
++     'PREFUND_RECEIPT',
+-     'SETTLEMENT_REVERSAL',
+      '1500',
+      'm-2',
+-     's-1',
+      null,
++     null
+    ]
 ```

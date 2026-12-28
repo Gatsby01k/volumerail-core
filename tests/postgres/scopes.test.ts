@@ -264,6 +264,7 @@ describe('api key scopes', () => {
         await open.query('BEGIN');
         await open.query('SELECT vr_api.prov_narrow_login_scopes($1, $2)', [k2.login, ['read']]);
         const next = payout(w, { amount: '100', beneficiary: ben, kernel: k2 });
+        next.catch(() => undefined);
         await waitsForLock(k2);
         await open.query('COMMIT');
         await rejectsWith(next, 'VR403', /scopes do not include payout/);

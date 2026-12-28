@@ -32,7 +32,7 @@ export interface Instruction {
 export type Arrival = 'ACKNOWLEDGED' | 'UNKNOWN';
 
 export type Assertion = 'PREFUND_RECEIPT' | 'COLLECTION_CREDIT' | 'COLLECTION_RELEASE' | 'COLLECTION_FEE' | 'EXECUTED'
-  | 'NO_EXECUTION' | 'FEE' | 'BANK_CREDIT' | 'EXECUTION_REVERSAL';
+  | 'NO_EXECUTION' | 'FEE' | 'BANK_CREDIT' | 'EXECUTION_REVERSAL' | 'SETTLEMENT_REVERSAL';
 
 /** One fact in the kernel's words, as record_observation takes it. */
 export interface Observation {

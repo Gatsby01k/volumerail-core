@@ -45,13 +45,15 @@ const text = (v: unknown): string => {
 };
 
 /** A line of a statement: what the kernel calls it, which way the money went, and what it refers to. */
-const LINES = new Map<unknown, { event: Assertion; direction: 'CREDIT' | 'DEBIT'; related?: 'payoutId' | 'relatedId' }>([
+const LINES = new Map<unknown, { event: StatementLine['event_type']; direction: 'CREDIT' | 'DEBIT'; related?: 'payoutId' | 'relatedId' }>([
   ['DEPOSIT', { event: 'PREFUND_RECEIPT', direction: 'CREDIT' }],
   ['COLLECTION', { event: 'COLLECTION_CREDIT', direction: 'CREDIT' }],
   ['COLLECTION_FEE', { event: 'COLLECTION_FEE', direction: 'DEBIT', related: 'relatedId' }],
   ['PAYOUT', { event: 'EXECUTED', direction: 'DEBIT', related: 'payoutId' }],
   ['PAYOUT_FEE', { event: 'FEE', direction: 'DEBIT', related: 'payoutId' }],
   ['PAYOUT_RETURN', { event: 'EXECUTION_REVERSAL', direction: 'CREDIT', related: 'relatedId' }],
+  ['SETTLEMENT', { event: 'SETTLEMENT', direction: 'DEBIT', related: 'relatedId' }],
+  ['SETTLEMENT_RETURN', { event: 'SETTLEMENT_REVERSAL', direction: 'CREDIT', related: 'relatedId' }],
 ]);
 
 export interface FakeProcessorOptions {
@@ -163,6 +165,8 @@ export class FakeProcessorV1 implements Adapter {
       const related = kind.related && text(r[kind.related]);
       lines.push({ movement_ref, event_type: kind.event, direction: kind.direction, amount, occurred_at: text(r.time),
                    ...(related ? { related_ref: related } : {}) });
+      // That a settlement left says nothing of its arrival: for that the kernel asks the bank.
+      if (kind.event === 'SETTLEMENT') continue;
       observations.push({
         source: 'STATEMENT', message_id: `line:${sha256(raw)}`, assertion: kind.event, account_ref, asset_id: this.o.asset,
         amount, movement_ref, provider_execution_id: typeof r.payoutId === 'string' ? r.payoutId : null,
@@ -205,6 +209,9 @@ export class FakeProcessorV1 implements Adapter {
       case 'payout.returned':
         add('EXECUTION_REVERSAL', { provider_execution_id: text(m.payoutId), amount: toMinor(m.amount),
                                     movement_ref: text(m.movementId), related_movement_ref: text(m.relatedId) });
+        break;
+      case 'settlement.returned':
+        add('SETTLEMENT_REVERSAL', { amount: toMinor(m.amount), movement_ref: text(m.movementId), related_movement_ref: text(m.relatedId) });
         break;
       case 'deposit':
         add('PREFUND_RECEIPT', { amount: toMinor(m.amount), movement_ref: text(m.movementId) });

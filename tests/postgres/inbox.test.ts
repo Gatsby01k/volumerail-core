@@ -9,10 +9,11 @@ import type { Assertion, Observation } from '../../modules/execution/adapter.ts'
 import { EvidenceWorker, type Taken } from '../../modules/execution/evidence.ts';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, anotherAccount, assertBookIntegrity, behindTheTriggers, bound, collect, collectionStatement, compareStatement, contradictedPrefund,
-  dispatch, exportStatement, financeFor, integrate, loginId, merchantWorld, nonZero, observe, openEvidence, payout, person, prefund, provisioner,
-  readJson, recognize, rejectsWith, releaseEvidence, row, scalar, settle, sha, stopsAtCommit, uid, uuid, waitsForLock,
-  type Accepted, type Correction, type MerchantWorld, type ObservationInput, type Recognized,
+  admin, anotherAccount, assertBookIntegrity, behindTheTriggers, bound, collect, collectionStatement, commitSettlement,
+  compareStatement, contradictedPrefund, dispatch, exportStatement, financeFor, integrate, loginId, merchantWorld, nonZero, observe,
+  openEvidence, payout, person, prefund, provisioner, readJson, recognize, rejectsWith, releaseEvidence, row, scalar, settle, sha,
+  stopsAtCommit, uid, uuid, waitsForLock, type Accepted, type Correction, type MerchantWorld, type ObservationInput,
+  type Recognized,
 } from './harness.ts';
 
 /** What the kernel keeps of it: how it stands, how often it was asked, and the last refusal. */
@@ -119,6 +120,9 @@ describe('what became of the evidence', { concurrency: 6 }, () => {
     await acts('register_bank_receipt', 'receipt_id', { assertion: 'BANK_CREDIT', source: 'BANK', amount: '50', movementRef: `bank-${uid()}` });
     await acts('report_payment_reversal', 'reversal_id',
       { assertion: 'EXECUTION_REVERSAL', amount: '100', relatedMovementRef: debit, movementRef: `return-${uid()}`, ...ofPaid });
+    const { obligation_id } = await commitSettlement(w, '200');
+    await acts('report_settlement_reversal', 'reversal_id',
+      { assertion: 'SETTLEMENT_REVERSAL', amount: '200', relatedMovementRef: obligation_id, movementRef: `return-${uid()}` });
     const { evidence } = readJson<{ evidence: { assertions: object } }>('contracts/integration.json');
     assert.deepEqual([...acted].sort(), Object.keys(evidence.assertions).sort(), 'every kind that there is');
     await assertBookIntegrity(w.book);

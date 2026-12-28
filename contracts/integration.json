@@ -1,6 +1,6 @@
 {
   "$comment": "What an adapter of a processor has to know and to say (migration 0048). An integration is one adapter with one version of the processor's interface and one method pack, written adapter/interface/pack. Provisioning records, version by version, what is known of its guarantees, each time with the evidence. What nobody recorded is UNKNOWN, and the kernel refuses every command that asks for a guarantee whose answer is not YES. No payment gets around that. The first adapter speaks to the fake processor of the tests and is held to this; P0 has none for a real processor. tests/contract/certification.ts tries each guarantee in a processor's sandbox. asked_by names every command that asks for a guarantee, and a test finds them in the functions of the database. Source: Master Foundation v1.2.0, system architecture §4, §5, §8 and §9, and the questions to a provider (RFI04, RFI05, RFI06 and RFI08).",
-  "version": "p0-2026-12-28.6",
+  "version": "p0-2026-12-28.7",
   "answers": {
     "YES": "documented for this integration and tested; the only answer that permits anything",
     "YES_WITH_CONDITIONS": "holds only under conditions. The kernel cannot check them, so it permits nothing; an adapter that reports only what meets them has the answer YES",
@@ -118,7 +118,8 @@
       "NO_EXECUTION": { "means": "a payment was not executed and never will be", "needs": ["provider_execution_id"], "refuses": ["amount", "movement_ref"] },
       "FEE": { "means": "what the processor took for a payment; 0 has no movement", "needs": ["amount", "provider_execution_id"] },
       "BANK_CREDIT": { "means": "a settlement arrived at the merchant's bank", "needs": ["amount", "movement_ref"] },
-      "EXECUTION_REVERSAL": { "means": "money of a payment came back", "needs": ["amount", "movement_ref", "provider_execution_id", "related_movement_ref"] }
+      "EXECUTION_REVERSAL": { "means": "money of a payment came back", "needs": ["amount", "movement_ref", "provider_execution_id", "related_movement_ref"] },
+      "SETTLEMENT_REVERSAL": { "means": "money of a settlement came back from the merchant's bank; it names the settlement's line", "needs": ["amount", "movement_ref", "related_movement_ref"], "refuses": ["provider_execution_id"] }
     }
   },
   "questions": {
@@ -131,7 +132,7 @@
   "statement": {
     "$comment": "What an adapter brings with record_statement: one export of one period of one account, with its control totals. opening_balance and closing_balance have a sign.",
     "fields": ["perimeter_id", "export_ref", "account_ref", "asset_id", "schema_version", "period_from", "period_to", "opening_balance", "closing_balance", "line_count", "page_count", "page_hashes", "collected_at", "authenticity", "lines"],
-    "line_event_types": ["PREFUND_RECEIPT", "COLLECTION_CREDIT", "COLLECTION_FEE", "EXECUTED", "FEE", "EXECUTION_REVERSAL", "SETTLEMENT"]
+    "line_event_types": ["PREFUND_RECEIPT", "COLLECTION_CREDIT", "COLLECTION_FEE", "EXECUTED", "FEE", "EXECUTION_REVERSAL", "SETTLEMENT", "SETTLEMENT_REVERSAL"]
   },
   "dispatch_receipt": {
     "$comment": "What the sender stores outside the database before a request leaves, and gives back with reconstruct_dispatch after a restore.",

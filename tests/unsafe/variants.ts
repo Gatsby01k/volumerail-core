@@ -152,6 +152,7 @@ const T = {
   position: 'tests/postgres/merchant-position.test.ts',
   home: 'tests/postgres/merchant-work.test.ts',
   fees: 'tests/postgres/merchant-fees.test.ts',
+  settlementReturns: 'tests/postgres/settlement-returns.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -777,6 +778,8 @@ const BEFORE_THE_FIRST = { file: T.position, test: 'nobody has confirmed anythin
 const AS_OLD_AS_THE_LAST = { file: T.position, test: 'it is as old as the last statement that follows the others without a hole' };
 // What waits for a merchant (0060).
 const MERCHANT_WORK = 'db/migrations/0060_merchant_work.sql';
+/** Since 0062 what waits for a merchant names what came back of a settlement: that function is written again there. */
+const WORK_WITH_RETURNS = 'db/migrations/0062_returned_settlement.sql';
 const MERCHANT_LIST = 'vr.merchant_work_of_book(vr.tenant,vr.book,timestamp with time zone,integer)';
 const MERCHANT_ANSWER = 'vr.merchant_work_answer(uuid,timestamp with time zone,integer)';
 const NEEDS_ME = 'Product architecture, merchant home: "which payments need my action; what is due in settlement"';
@@ -799,6 +802,26 @@ const PERIOD = { file: T.fees, test: 'a period has its first and its last day in
 const OWN_FEES = { file: T.fees, test: 'each account has fees of its own' };
 const WHO_MAY_ASK_FEES = { file: T.fees, test: 'a key of the merchant that may read, and nobody else; a period has a first and a last day' };
 const FEES_AFTER_RESTORE = { file: T.fees, test: 'after a restore nobody knows what the fees came to' };
+const REPORT_BACK = 'vr_api.report_settlement_reversal(uuid)';
+const ALLOCATE = 'vr_api.allocate_receipt(uuid,uuid,text,text)';
+const FOLLOW_BATCH = 'vr.follow_batch_discharge()';
+const RECOMPUTED_BATCH = 'vr.check_settlement_batch()';
+const RETURNS_POSTED = 'vr.assert_settlement_returns()';
+const SETTLEMENT_UNTIL = 'vr.settlement_until(vr.statement,text)';
+const FAILED_SETTLEMENT = 'Flows, failed settlement: "Residual payable/claim stays open for unreceived part"';
+const ONLY_EVIDENCED = 'Flows, failed settlement: "Only evidenced received amount discharged"';
+const REMAINING_VISIBLE = 'State machines, settlement: "remaining obligation always visible"';
+const BACK_WAITS = { file: T.settlementReturns, test: 'its line waits for two people and stops nothing' };
+const BACK_AT_MOST = { file: T.settlementReturns, test: 'never more comes back than is on its way' };
+const BACK_ONCE = { file: T.settlementReturns, test: 'one credit is counted once: as the return of a settlement' };
+const BACK_AFTER_ALL = { file: T.settlementReturns, test: 'if the bank shows the money after all' };
+const BACK_SHOWN = { file: T.settlementReturns, test: 'a callback only reports it' };
+const BACK_OWN = { file: T.settlementReturns, test: 'a return names a settlement of its own account' };
+const BACK_OUTSTANDING = { file: T.settlementReturns, test: 'name the same amount, and nothing once all is decided' };
+const BACK_TABLES = { file: T.settlementReturns, test: 'a total without its case' };
+const BACK_RESTORED = { file: T.settlementReturns, test: 'two people put back a settlement that the backup lacked' };
+const HAD_LEFT = { file: T.continued, test: 'what came back of a settlement had left the account' };
+const BACK_TOLD = { file: T.adapter, test: 'a settlement that came back is evidence' };
 const DURABLE_INBOX = 'Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt"';
 const NEXT_ACTION = 'Data model, Inbox/Outbox/Job: "Durable unique message IDs, payload hashes, consumer/version, next action, retries; no '
                   + 'money inferred from job success"';
@@ -2300,16 +2323,16 @@ const LISTED: UnsafeVariant[] = [
     foundation: 'Merchant settlement workflow: "Partial receipt shows remaining amount; no batch-wide success on one receipt"',
     edits: [{
       kind: 'function', fn: 'vr.follow_batch_discharge()',
-      find: '     SET discharged_total = discharged_total + (NEW.discharged_total - OLD.discharged_total),',
-      replace: '     SET discharged_total = total, /* UNSAFE: one receipt completes the batch */',
+      find: 'SET discharged_total = x.arrived,',
+      replace: 'SET discharged_total = s.total /* UNSAFE: one receipt completes the batch */,',
     }, {
       kind: 'function', fn: 'vr.follow_batch_discharge()',
-      find: "THEN 'RECEIVED' ELSE 'PARTIAL' END,",
-      replace: "THEN 'RECEIVED' ELSE 'RECEIVED' END, /* UNSAFE: received on any receipt */",
+      find: "CASE WHEN x.arrived = s.total THEN 'RECEIVED'",
+      replace: "CASE WHEN true /* UNSAFE: received on any receipt */ THEN 'RECEIVED'",
     }, {
       kind: 'function', fn: 'vr.check_settlement_batch()',
-      find: '     OR v_discharged <> b.discharged_total THEN',
-      replace: '     OR false THEN -- UNSAFE: what was received is not recomputed',
+      find: '     OR (v_discharged, v_returned) <> (b.discharged_total, b.returned_total) THEN',
+      replace: '     OR v_returned <> b.returned_total THEN -- UNSAFE: what was received is not recomputed',
     }],
     probes: [PARTIAL_RECEIPT],
     expect: 'killed',
@@ -2321,8 +2344,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: 'Settlement: "Batch totals are independently recomputed; one partial line cannot mark the whole batch complete."',
     edits: [{
       kind: 'function', fn: 'vr.check_settlement_batch()',
-      find: '     OR v_discharged <> b.discharged_total THEN',
-      replace: '     OR false THEN -- UNSAFE: what was received is not recomputed',
+      find: '     OR (v_discharged, v_returned) <> (b.discharged_total, b.returned_total) THEN',
+      replace: '     OR v_returned <> b.returned_total THEN -- UNSAFE: what was received is not recomputed',
     }],
     probes: [PARTIAL_RECEIPT],
     expect: 'killed',
@@ -4394,7 +4417,7 @@ const LISTED: UnsafeVariant[] = [
       kind: 'function', fn: APPROVE_REVERSAL,
       find: '  INSERT INTO vr.approval_consumption',
       replace: '  UPDATE vr.collection SET refund_allocated = refund_allocated - r.amount -- UNSAFE: the budget is freed\n'
-             + '   WHERE collection_id = (SELECT x.refund_of_collection_id FROM vr.payment_order x WHERE x.order_id = r.order_id);\n'
+             + '   WHERE collection_id = (SELECT y.refund_of_collection_id FROM vr.payment_order y WHERE y.order_id = r.order_id);\n'
              + '  INSERT INTO vr.approval_consumption',
     }],
     probes: [RETURNED_REFUND],
@@ -4493,7 +4516,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: ONE_LINE,
     edits: [{
       kind: 'function', fn: MOVEMENT_REPLAY,
-      find: "     OR m.classification IN ('EXECUTION_REVERSAL', 'EXCEPTION_REVERSAL') THEN",
+      find: "     OR m.classification IN ('EXECUTION_REVERSAL', 'EXCEPTION_REVERSAL', 'SETTLEMENT_REVERSAL') THEN",
       replace: '     THEN -- UNSAFE: a return with the facts of a prefund replays as one',
     }],
     probes: [DISPUTED_LINE],
@@ -4786,7 +4809,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: ONE_LINE,
     edits: [{
       kind: 'function', fn: MOVEMENT_REPLAY,
-      find: "     OR m.classification IN ('EXECUTION_REVERSAL', 'EXCEPTION_REVERSAL') THEN",
+      find: "     OR m.classification IN ('EXECUTION_REVERSAL', 'EXCEPTION_REVERSAL', 'SETTLEMENT_REVERSAL') THEN",
       replace: '     THEN -- UNSAFE: a return with the facts of a prefund replays as one',
     }, {
       kind: 'function', fn: 'vr_api.recognize_prefund(uuid)',
@@ -6200,8 +6223,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: OVERDUE_RESIDUAL,
     edits: [{
       kind: 'function', fn: OVERDUE_WORK,
-      find: 'b.total - b.discharged_total, b.due_at',
-      replace: 'b.total /* UNSAFE: receipts do not count */, b.due_at',
+      find: 'b.total - b.discharged_total - b.returned_total, b.due_at',
+      replace: 'b.total /* UNSAFE: receipts do not count */ - b.returned_total, b.due_at',
     }],
     probes: [PAST_DUE],
     expect: 'killed',
@@ -9033,7 +9056,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: CONFLICTING_EVIDENCE,
     edits: [{
       kind: 'function', fn: RETURN_WAITS,
-      find: '((l).event_type, (l).direction, (l).amount) = (\'EXECUTION_REVERSAL\', \'CREDIT\', c.amount)',
+      find: "((l).event_type, (l).direction, (l).amount) = (o.assertion, 'CREDIT', c.amount)",
       replace: 'true /* UNSAFE: its reference is enough */',
     }],
     probes: [EXACT_LINE],
@@ -10080,8 +10103,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: OPERATIONS_HOME,
     edits: [{
       kind: 'function', fn: WAITING_MONEY,
-      find: 'x.batch_id, x.total - x.discharged_total, 0,',
-      replace: 'x.batch_id, x.total /* UNSAFE: what arrived is missing too */, 0,',
+      find: 'x.batch_id, x.total - x.discharged_total - x.returned_total, 0,',
+      replace: 'x.batch_id, x.total /* UNSAFE: what arrived is missing too */ - x.returned_total, 0,',
     }],
     probes: [ALL_THAT_WAITS],
     expect: 'killed',
@@ -11835,7 +11858,8 @@ const LISTED: UnsafeVariant[] = [
     title: 'What has arrived is still outstanding',
     property: 'What is outstanding is what was sent less what has arrived',
     foundation: NEEDS_ME,
-    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: '(s.total - s.discharged_total)::text', replace: 's.total::text /* UNSAFE */' }],
+    edits: [{ kind: 'function', fn: MERCHANT_LIST, find: '(s.total - s.discharged_total - s.returned_total)::text',
+              replace: '(s.total /* UNSAFE */ - s.returned_total)::text' }],
     probes: [ON_ITS_WAY],
     expect: 'killed',
   },
@@ -11962,7 +11986,7 @@ const LISTED: UnsafeVariant[] = [
     title: 'A merchant that asks what waits for it reads every payment that waits for others',
     property: 'What a command reads does not grow in a new database either, before PostgreSQL has looked at it',
     foundation: NOT_IN_TIME,
-    edits: [{ kind: 'source', file: MERCHANT_WORK, find: `interval '1 second', true)`, replace: `interval '1 second', false /* UNSAFE */)` }],
+    edits: [{ kind: 'source', file: WORK_WITH_RETURNS, find: `interval '1 second', true)`, replace: `interval '1 second', false /* UNSAFE */)` }],
     probes: [NEW_DATABASE],
     expect: 'killed',
   },
@@ -12071,6 +12095,354 @@ const LISTED: UnsafeVariant[] = [
       { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' },
     ],
     probes: [OWN_FEES],
+    expect: 'killed',
+  },
+  {
+    id: 'U893',
+    title: 'Whatever is said to have come back is a case',
+    property: 'What arrived and what came back are together at most what was sent',
+    foundation: ONLY_EVIDENCED,
+    edits: [{
+      kind: 'function', fn: REPORT_BACK,
+      find: 'IF x.discharged_total + v_reported + o.amount > x.amount THEN',
+      replace: 'IF false /* UNSAFE */ THEN',
+    }],
+    probes: [BACK_AT_MOST],
+    expect: 'killed',
+  },
+  {
+    id: 'U894',
+    title: 'What is reported and not decided yet does not count',
+    property: 'What arrived and what came back are together at most what was sent',
+    foundation: REVERSAL_STATES,
+    edits: [{
+      kind: 'function', fn: REPORT_BACK,
+      find: `k.obligation_id = x.obligation_id AND k.state <> 'REJECTED_EVIDENCE'`,
+      replace: `k.obligation_id = x.obligation_id AND k.state = 'POSTED' /* UNSAFE */`,
+    }],
+    probes: [BACK_AT_MOST],
+    expect: 'killed',
+  },
+  {
+    id: 'U895',
+    title: 'The money of one account comes back to another one of the same merchant',
+    property: 'What comes back to an account had left that account',
+    foundation: FAILED_SETTLEMENT,
+    edits: [{
+      kind: 'function', fn: REPORT_BACK,
+      find: 'WHERE y.book_id = v_book.book_id AND y.obligation_id =',
+      replace: 'WHERE /* UNSAFE */ y.obligation_id =',
+    }],
+    probes: [BACK_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U896',
+    title: 'A callback is enough for two people to decide',
+    property: `Nobody decides about a return that the processor's statement does not show`,
+    foundation: REVERSAL_STATES,
+    edits: [{
+      kind: 'function', fn: REPORT_BACK,
+      find: `IF r.state = 'REPORTED' AND o.source = 'STATEMENT' THEN`,
+      replace: `IF r.state = 'REPORTED' /* UNSAFE */ THEN`,
+    }],
+    probes: [BACK_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U897',
+    title: 'Money that the books have as something else came back from the bank as well',
+    property: 'One credit line of the processor is counted once',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: REPORT_BACK,
+      find: 'WHERE m.perimeter_id = o.perimeter_id AND m.movement_ref = o.movement_ref)',
+      replace: 'WHERE false /* UNSAFE */)',
+    }],
+    probes: [BACK_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U898',
+    title: 'A credit that is already reported may have been another one',
+    property: 'One credit line of the processor is counted once',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: REPORT_BACK,
+      find: 'IF r.obligation_id IS DISTINCT FROM x.obligation_id OR r.amount <> o.amount THEN',
+      replace: 'IF false /* UNSAFE */ THEN',
+    }],
+    probes: [BACK_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U899',
+    title: 'Two people post what the bank has received since',
+    property: 'What arrived and what came back are together at most what was sent',
+    foundation: ONLY_EVIDENCED,
+    edits: [{
+      kind: 'function', fn: APPROVE_REVERSAL,
+      find: 'IF x.discharged_total + x.returned_total + r.amount > x.amount THEN',
+      replace: 'IF false /* UNSAFE */ THEN',
+    }],
+    probes: [BACK_AFTER_ALL],
+    expect: 'killed',
+  },
+  {
+    id: 'U900',
+    title: 'A receipt of the bank pays for what had come back',
+    property: 'What arrived and what came back are together at most what was sent',
+    foundation: ONLY_EVIDENCED,
+    edits: [{
+      kind: 'function', fn: ALLOCATE,
+      find: 'IF v_obl.discharged_total + v_obl.returned_total + v_amount > v_obl.amount THEN',
+      replace: 'IF v_obl.discharged_total + v_amount > v_obl.amount /* UNSAFE */ THEN',
+    }],
+    probes: [BACK_AT_MOST],
+    expect: 'killed',
+  },
+  {
+    id: 'U901',
+    title: 'What came back is still on its way to the bank',
+    property: `What came back is the merchant's money at the processor, and is on its way no more`,
+    foundation: FAILED_SETTLEMENT,
+    edits: [{
+      kind: 'function', fn: APPROVE_REVERSAL,
+      find: `ARRAY['P100', 'M240', 'P140', 'M200'], ARRAY['D', 'D', 'C', 'C'], ARRAY[r.amount, r.amount, r.amount, r.amount],`,
+      replace: `ARRAY['P100', 'M200'], ARRAY['D', 'C'], ARRAY[r.amount, r.amount], /* UNSAFE */`,
+    }],
+    probes: [BACK_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U902',
+    title: 'The return of a settlement is told as the return of a disputed debit',
+    property: 'Whoever reads the events of a settlement learns that its money came back',
+    foundation: REMAINING_VISIBLE,
+    edits: [{
+      kind: 'function', fn: 'vr.emit_reversal(vr.payment_reversal,text,jsonb)',
+      find: `ELSIF r.debit_class = 'SETTLEMENT' THEN`,
+      replace: 'ELSIF false /* UNSAFE */ THEN',
+    }],
+    probes: [BACK_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U903',
+    title: 'Only the return of a payment may wait',
+    property: 'A return that two people have not decided yet stops nothing',
+    foundation: REVERSAL_STATES,
+    edits: [{
+      kind: 'function', fn: RETURN_WAITS,
+      find: `(o.assertion, 'CREDIT', c.amount)`,
+      replace: `('EXECUTION_REVERSAL' /* UNSAFE */, 'CREDIT', c.amount)`,
+    }],
+    probes: [BACK_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U904',
+    title: 'The credit of a settlement that came back is new money of the merchant as well',
+    property: 'One credit line of the processor is counted once',
+    foundation: ONE_LINE,
+    edits: [
+      {
+      kind: 'function', fn: MOVEMENT_REPLAY,
+      find: `'EXCEPTION_REVERSAL', 'SETTLEMENT_REVERSAL')`,
+      replace: `'EXCEPTION_REVERSAL') /* UNSAFE */`,
+    },
+      {
+      kind: 'function', fn: 'vr_api.recognize_prefund(uuid)',
+      find: `IF m.classification <> 'PREFUND' THEN`,
+      replace: 'IF false /* UNSAFE */ THEN',
+    },
+    ],
+    probes: [BACK_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U905',
+    title: 'A statement may show that money came back and not that it had left',
+    property: 'What came back had left the account, and a statement has to show that it left',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: SETTLEMENT_UNTIL,
+      find: 'coalesce(d.arrived, 0) + coalesce(k.back, 0)',
+      replace: 'coalesce(d.arrived, 0) /* UNSAFE */',
+    }],
+    probes: [HAD_LEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U906',
+    title: 'A comparison does not look again at a settlement of which something came back',
+    property: 'What came back had left the account, and a statement has to show that it left',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: NOT_SHOWN,
+      find: `AND x.classification = 'SETTLEMENT_REVERSAL'`,
+      replace: 'AND false /* UNSAFE */',
+    }],
+    probes: [HAD_LEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U907',
+    title: 'A statement has to explain what came back after it',
+    property: 'A statement is asked only for what had happened when its period ended',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: SETTLEMENT_UNTIL,
+      find: `AND x.state = 'POSTED' AND r.received_at < s.period_to`,
+      replace: `AND x.state = 'POSTED' /* UNSAFE */`,
+    }],
+    probes: [HAD_LEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U908',
+    title: 'What came back of a settlement batch is not recomputed from its lines',
+    property: 'What came back of a batch is the sum of what came back of its lines, whoever writes it',
+    foundation: REMAINING_VISIBLE,
+    edits: [{
+      kind: 'function', fn: RECOMPUTED_BATCH,
+      find: '(v_discharged, v_returned) <> (b.discharged_total, b.returned_total)',
+      replace: 'v_discharged <> b.discharged_total /* UNSAFE */',
+    }],
+    probes: [BACK_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U909',
+    title: 'The batch does not follow what came back of its lines, and nobody compares them',
+    property: 'What came back of a batch is the sum of what came back of its lines',
+    foundation: REMAINING_VISIBLE,
+    edits: [
+      {
+      kind: 'function', fn: FOLLOW_BATCH,
+      find: 'y.returned_total + NEW.returned_total - OLD.returned_total',
+      replace: 'y.returned_total /* UNSAFE */',
+    },
+      {
+      kind: 'function', fn: RECOMPUTED_BATCH,
+      find: '(v_discharged, v_returned) <> (b.discharged_total, b.returned_total)',
+      replace: 'v_discharged <> b.discharged_total /* UNSAFE */',
+    },
+    ],
+    probes: [BACK_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U910',
+    title: 'Money comes back without a case',
+    property: 'What came back of a settlement is what two people have posted, whoever writes it',
+    foundation: REVERSAL_STATES,
+    edits: [{
+      kind: 'function', fn: RETURNS_POSTED,
+      find: 'IF v_shown <> v_posted OR v_uncounted IS NOT NULL THEN',
+      replace: 'IF v_uncounted IS NOT NULL /* UNSAFE */ THEN',
+    }],
+    probes: [BACK_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U911',
+    title: 'A case is posted, and its credit is not among the movements of the account',
+    property: 'One credit line of the processor is counted once, and a posted return has its line',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: RETURNS_POSTED,
+      find: 'IF v_shown <> v_posted OR v_uncounted IS NOT NULL THEN',
+      replace: 'IF v_shown <> v_posted /* UNSAFE */ THEN',
+    }],
+    probes: [BACK_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U912',
+    title: 'What came back is taken back by writing another total',
+    property: 'A return that is posted stays posted',
+    foundation: REVERSAL_STATES,
+    edits: [{
+      kind: 'function', fn: 'vr.guard_monotonic()',
+      find: ' OR NEW.returned_total < OLD.returned_total',
+      replace: ' /* UNSAFE */',
+    }],
+    probes: [BACK_TABLES],
+    expect: 'killed',
+  },
+  {
+    id: 'U913',
+    title: 'A merchant is told that money is still on its way which it has back',
+    property: 'What came back is not outstanding any more, wherever somebody is told what is',
+    foundation: NEEDS_ME,
+    edits: [{
+      kind: 'function', fn: MERCHANT_LIST,
+      find: '(s.total - s.discharged_total - s.returned_total)::text',
+      replace: '(s.total - s.discharged_total)::text /* UNSAFE */',
+    }],
+    probes: [BACK_OUTSTANDING],
+    expect: 'killed',
+  },
+  {
+    id: 'U914',
+    title: 'A merchant is not told how much came back',
+    property: 'A merchant sees what became of the money that was sent',
+    foundation: NEEDS_ME,
+    edits: [{
+      kind: 'function', fn: MERCHANT_LIST,
+      find: `'returned', s.returned_total::text,`,
+      replace: `'returned', '0' /* UNSAFE */,`,
+    }],
+    probes: [BACK_OUTSTANDING],
+    expect: 'killed',
+  },
+  {
+    id: 'U915',
+    title: 'The queue of operations still names what came back',
+    property: 'What came back is not outstanding any more, wherever somebody is told what is',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_MONEY,
+      find: 'x.total - x.discharged_total - x.returned_total',
+      replace: 'x.total - x.discharged_total /* UNSAFE */',
+    }],
+    probes: [BACK_OUTSTANDING],
+    expect: 'killed',
+  },
+  {
+    id: 'U916',
+    title: 'What came back is announced as late',
+    property: 'What came back is not outstanding any more, wherever somebody is told what is',
+    foundation: OVERDUE_RESIDUAL,
+    edits: [{
+      kind: 'function', fn: OVERDUE_WORK,
+      find: 'b.total - b.discharged_total - b.returned_total',
+      replace: 'b.total - b.discharged_total /* UNSAFE */',
+    }],
+    probes: [BACK_OUTSTANDING],
+    expect: 'killed',
+  },
+  {
+    id: 'U917',
+    title: 'A ledger that holds a settlement which came back is said to lack it',
+    property: 'Two people open an account again once the ledger holds every settlement of its receipts',
+    foundation: RESTORED_MONEY,
+    edits: [{ kind: 'function', fn: RECEIPT_BATCH_HELD, find: `'RECEIVED', 'FAILED_PROVEN')`, replace: `'RECEIVED') /* UNSAFE */` }],
+    probes: [BACK_RESTORED],
+    expect: 'killed',
+  },
+  {
+    id: 'U918',
+    title: 'The adapter reports money that the bank sent back as a deposit',
+    property: 'What came back of a settlement is no new money of the merchant',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `add('SETTLEMENT_REVERSAL', { amount: toMinor(m.amount), movement_ref: text(m.movementId), related_movement_ref: text(m.relatedId) });`,
+      replace: `add('PREFUND_RECEIPT', { amount: toMinor(m.amount), movement_ref: text(m.movementId) }); // UNSAFE: money came in`,
+    }],
+    probes: [BACK_TOLD],
     expect: 'killed',
   },
 ];

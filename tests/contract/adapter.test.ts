@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { describe, test } from 'node:test';
 import { FakeProcessorV1, toMajor, toMinor } from '../../adapters/fake-processor/v1.ts';
-import type { HttpAnswer, HttpRequest, Instruction } from '../../modules/execution/adapter.ts';
+import type { HttpAnswer, HttpRequest, Instruction, Observation } from '../../modules/execution/adapter.ts';
 import { signatureHeader, type SigningKey } from '../../modules/notifications/signature.ts';
 
 const KEY: SigningKey = ['k-1', randomBytes(32)];
@@ -145,6 +145,23 @@ describe('the adapter of the fake processor', () => {
     const { movementId: _, ...lacks } = deposit;
     assert.throws(() => heard(lacks), /left out a field/);
     assert.deepEqual(heard(lacks, {}), []);
+  });
+
+  test('a settlement that came back is evidence; one that left is only a line of the statement', async () => {
+    const about = { account: 'wallet-1', currency: 'GHS' };
+    const event = JSON.stringify({ ...about, eventId: 'ev-1', type: 'settlement.returned', movementId: 'm-2', relatedId: 's-1', amount: '15.00' });
+    const time = '2026-12-01T10:00:00Z';
+    const { a } = adapter(() => says(200, {
+      ...about, format: 'v1', exportId: 'ex-1', from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', opening: '40.00', closing: '15.00',
+      rowCount: 2, pageCount: 1, page: 1, rows: [{ id: 'm-1', type: 'SETTLEMENT', amount: '40.00', time, relatedId: 's-1' },
+                                                 { id: 'm-2', type: 'SETTLEMENT_RETURN', amount: '15.00', time, relatedId: 's-1' }] }));
+    const facts = (o: Observation) => [o.source, o.assertion, o.amount, o.movement_ref, o.related_movement_ref, o.provider_execution_id];
+    assert.deepEqual(a.received({ 'x-signature': signatureHeader(event, Math.floor(Date.now() / 1000), [KEY]) }, event).map(facts),
+      [['CALLBACK', 'SETTLEMENT_REVERSAL', '1500', 'm-2', 's-1', null]]);
+    const s = await a.statement('2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z');
+    assert.deepEqual(s.lines.map((l) => [l.movement_ref, l.event_type, l.direction, l.amount, l.related_ref]),
+      [['m-1', 'SETTLEMENT', 'DEBIT', '4000', 's-1'], ['m-2', 'SETTLEMENT_REVERSAL', 'CREDIT', '1500', 's-1']]);
+    assert.deepEqual(s.observations.map(facts), [['STATEMENT', 'SETTLEMENT_REVERSAL', '1500', 'm-2', 's-1', null]]);
   });
 
   test('a statement comes whole or not at all: every page, of one export, with lines that all have a name', async () => {

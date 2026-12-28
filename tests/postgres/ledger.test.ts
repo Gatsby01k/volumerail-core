@@ -6,7 +6,8 @@ import { describe, test } from 'node:test';
 import {
   admin, assertBookIntegrity, balances, beneficiary, collect, collectionFee, commitSettlement, correctedPrefund, debitStatement, dispatch, executed, executedPayout, fee,
   feeStatement, financeFor, journals, lines, merchantWorld, nonZero, notExecuted, observe, payout, payoutFee, platformWorld, prefund,
-  proposeCollectionCorrection, proposeCreditNote, proposePaymentReversal, proposeReturn, readJson, releaseEvidence, rejectsWith, row, sha, uid, uuid,
+  proposeCollectionCorrection, proposeCreditNote, proposePaymentReversal, proposeReturn, readJson, releaseEvidence, rejectsWith,
+  returnSettlement, row, sha, uid, uuid,
   type Line, type Proposed, type RecordedFee,
 } from './harness.ts';
 
@@ -17,7 +18,7 @@ interface JournalContract {
 const contract = readJson<JournalContract>('contracts/journals.json');
 
 describe('ledger', () => {
-  test('every journal kind J01-J18, R01-R09, R11, R12, R18 and X01-X04 posts exactly its contract lines', async () => {
+  test('every journal kind J01-J18, R01-R09, R11-R13, R18 and X01-X04 posts exactly its contract lines', async () => {
     const w = await merchantWorld();
     await prefund(w, '100000');                                                     // J01
     await correctedPrefund(w, '1000', '900');                                       // J01 + R01
@@ -40,6 +41,7 @@ describe('ledger', () => {
     const p3 = await payout(w, { amount: '700', feeCap: '5' });
     await w.api.call('cancel_order', [p3.order_id]);                                // R05
     const f = await financeFor(w.tenant);
+    await returnSettlement(w, f, (await commitSettlement(w, '150')).obligation_id, '150'); // J13, R13
     const back = await proposePaymentReversal(w, f.makerA);                         // J01, J05-J07
     await f.checkerB.call('approve_payment_reversal', [back.proposal_id, back.payload_digest]); // R07
     const lower = await proposeCollectionCorrection(w, f.makerA);                   // J02, J03

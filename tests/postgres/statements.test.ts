@@ -340,7 +340,7 @@ describe('the statement of a period', () => {
       assert.equal(over.state, 'BREAKS');
       assert.deepEqual(over.breaks.sort((p, q) => Number(p.line_no) - Number(q.line_no)),
         [{ ...tooMuch, ...shown(x, 2) }, { ...tooMuch, ...shown(y, 3) }]);
-      // Of nobody's obligation, of another book's, and one that came back, which the books cannot record.
+      // Of nobody's obligation, of another book's, and a credit: money that comes back is a line of its own type (0062).
       const other = await merchantWorld();
       await prefund(other, '100');
       const theirs = (await commitSettlement(other, '100')).obligation_id;

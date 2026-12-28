@@ -21,6 +21,7 @@ export interface Taken {
   /** ACTED: the kernel acted on it. WAITS: not yet. REFUSED: it contradicts what is recorded. CLOSED: a person has decided that
    *  nobody acts on it. KEPT: nobody proved who said it. */
   outcome: 'ACTED' | 'WAITS' | 'REFUSED' | 'CLOSED' | 'KEPT';
+  /** The kernel's answer, if it was asked. What the books hold already is done as soon as it is recorded. */
   result?: Record<string, unknown>;
   refused?: { code: string; message: string };
   /** It waits because the command failed, or because nobody knows what became of it. */
@@ -41,6 +42,21 @@ export interface Compared {
   /** Of the breaks: lines that show the return of a payment and wait for two people to post it. */
   waiting: number;
 }
+
+/** What the kernel says when it has recorded evidence: OPEN if the books do not hold it yet, nothing if nobody has proved it. */
+interface Recorded {
+  observation_id: string;
+  state: 'OPEN' | 'DONE' | 'CLOSED' | null;
+}
+
+/** How many lines of a statement are recorded at once. */
+const GROUP = 500;
+
+const fields = (o: Observation): Record<string, string | null | undefined> => ({
+  source: o.source, message_id: o.message_id, assertion: o.assertion, asset_id: o.asset_id, amount: o.amount, movement_ref: o.movement_ref,
+  provider_execution_id: o.provider_execution_id, related_movement_ref: o.related_movement_ref, payer_ref: o.payer_ref,
+  raw_hash: o.raw_hash, authenticity: o.authenticity,
+});
 
 /** Before the first credit. */
 const OLDEST = { at: '-infinity', id: '00000000-0000-0000-0000-000000000000' };
@@ -63,20 +79,48 @@ export class EvidenceWorker {
     this.credits = o.credits ?? 100;
   }
 
+  /** What one message says. Each fact is recorded and acted on by itself, so a good one does not wait for one that is refused. */
   async take(observations: readonly Observation[]): Promise<Taken[]> {
     const taken: Taken[] = [];
-    for (const o of observations) {
-      if (o.account_ref !== this.accountRef) throw new Error('evidence about another account than the one this worker serves');
-      const { observation_id } = await this.evidence.call<{ observation_id: string }>('record_observation', {
-        p_source: o.source, p_message_id: o.message_id, p_assertion: o.assertion, p_perimeter_id: this.perimeterId,
-        p_asset_id: o.asset_id, p_amount: o.amount, p_movement_ref: o.movement_ref,
-        p_provider_execution_id: o.provider_execution_id, p_related_movement_ref: o.related_movement_ref,
-        p_payer_ref: o.payer_ref, p_raw_hash: o.raw_hash, p_authenticity: o.authenticity,
-      });
-      taken.push(o.authenticity === 'VERIFIED' ? await this.act(observation_id, o.assertion)
-        : { observation_id, assertion: o.assertion, outcome: 'KEPT' });
+    for (const o of this.mine(observations)) {
+      const named = Object.fromEntries(Object.entries(fields(o)).map(([name, value]) => [`p_${name}`, value]));
+      taken.push(await this.follow(await this.evidence.call<Recorded>('record_observation', { ...named, p_perimeter_id: this.perimeterId }), o));
     }
     return taken;
+  }
+
+  /**
+   * The lines of a statement. Nearly all of them say what the books hold already, so the kernel is asked only about the others. A
+   * group is recorded whole or not at all. If one of its lines is refused, those before it are evidence all the same.
+   */
+  private async lines(observations: readonly Observation[]): Promise<Taken[]> {
+    const taken: Taken[] = [];
+    const all = this.mine(observations);
+    for (let from = 0; from < all.length; from += GROUP) {
+      const group = all.slice(from, from + GROUP);
+      let recorded: Recorded[];
+      try {
+        ({ observations: recorded } = await this.evidence.call<{ observations: Recorded[] }>('record_observations',
+          [this.perimeterId, JSON.stringify(group.map(fields))]));
+      } catch (err) {
+        if (!(err instanceof KernelError) || !['VR409', 'VR422'].includes(err.code)) throw err;
+        taken.push(...await this.take(group));
+        continue;
+      }
+      for (const [i, r] of recorded.entries()) taken.push(await this.follow(r, group[i]!));
+    }
+    return taken;
+  }
+
+  private mine(observations: readonly Observation[]): readonly Observation[] {
+    if (observations.some((o) => o.account_ref !== this.accountRef)) throw new Error('evidence about another account than the one this worker serves');
+    return observations;
+  }
+
+  private async follow({ observation_id, state }: Recorded, { assertion, authenticity }: Observation): Promise<Taken> {
+    if (authenticity !== 'VERIFIED') return { observation_id, assertion, outcome: 'KEPT' };
+    if (state === 'OPEN') return this.act(observation_id, assertion);
+    return { observation_id, assertion, outcome: state === 'CLOSED' ? 'CLOSED' : 'ACTED' };
   }
 
   /**
@@ -139,7 +183,7 @@ export class EvidenceWorker {
    */
   async statement(s: StatementExport): Promise<{ taken: Taken[]; compared: Compared }> {
     if (s.account_ref !== this.accountRef) throw new Error('a statement of another account than the one this worker serves');
-    const taken = await this.take(s.observations);
+    const taken = await this.lines(s.observations);
     const { statement_id } = await this.evidence.call<{ statement_id: string }>('record_statement', {
       p_perimeter_id: this.perimeterId, p_export_ref: s.export_ref, p_account_ref: s.account_ref, p_asset_id: s.asset_id,
       p_schema_version: s.schema_version, p_period_from: s.period_from, p_period_to: s.period_to,

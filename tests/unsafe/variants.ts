@@ -148,6 +148,7 @@ const T = {
   client: 'tests/unit/kernel-client.test.ts',
   worker: 'tests/unit/evidence-worker.test.ts',
   month: 'tests/unit/month-check.test.ts',
+  groups: 'tests/postgres/evidence-groups.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -752,6 +753,8 @@ const EACH_ITS_OWN = { file: T.workQueue, test: 'every account of a merchant has
 // 0056
 const INBOX = 'db/migrations/0056_inbox.sql';
 const FOLLOW = 'vr.follow_observation()';
+const BOOKS_SAY_SO = 'vr.books_say_so(vr.observation)';
+const RECORD_GROUP = 'vr_api.record_observations(uuid,jsonb)';
 const LOAD_EVIDENCE = 'vr.load_observation(uuid,uuid,text)';
 const MAY_CHANGE = 'vr.may_change(text)';
 const REPORT_OVERTAKEN = 'vr.overtaken(vr.observation,vr.execution_instruction,text)';
@@ -764,6 +767,13 @@ const DURABLE_INBOX = 'Execution protocol, T3: "durable inbox insert and dedupe 
 const NEXT_ACTION = 'Data model, Inbox/Outbox/Job: "Durable unique message IDs, payload hashes, consumer/version, next action, retries; no '
                   + 'money inferred from job success"';
 const TERMINAL = 'Execution protocol, T3: "A contradictory terminal status opens an incident and freezes affected scope"';
+const WORD_FOR_WORD = { file: T.groups, test: 'what the books hold word for word is done when it is recorded' };
+const NEVER_BY_THEMSELVES = { file: T.groups, test: 'fees of zero and what nobody has proved are never done by themselves' };
+const WHOLE_OR_NOT = { file: T.groups, test: 'a group is recorded whole or not at all' };
+const CAME_IN_ORDER = { file: T.groups, test: 'the facts of a group came in the order in which they were given' };
+const IN_THEIR_ORDER = { file: T.groups, test: 'the answers come in the order of the group' };
+const BEFORE_THE_REFUSED = { file: T.worker, test: 'if one line of a group is refused, those before it are recorded' };
+const ONLY_THE_OTHERS = { file: T.worker, test: 'the lines of a statement go in groups' };
 const UNTIL_ACTED_ON = { file: T.inbox, test: 'it is open until a command has acted on it' };
 const NOTHING_LOST = { file: T.inbox, test: 'a program that ends loses nothing' };
 const REJECTED_FIRST = { file: T.inbox, test: "a rejection before the statement's debit (NO)" };
@@ -8957,9 +8967,11 @@ const LISTED: UnsafeVariant[] = [
     foundation: SILENCE,
     edits: [{
       kind: 'source', file: WORKER,
-      find: `        continue;
+      find: `why: (err as Error).message });
+        continue;
 `,
-      replace: `        break; // UNSAFE: it does not answer today
+      replace: `why: (err as Error).message });
+        break; // UNSAFE: it does not answer today
 `,
     }],
     probes: [ASKED_FOR],
@@ -10388,8 +10400,9 @@ const LISTED: UnsafeVariant[] = [
     foundation: DURABLE_INBOX,
     edits: [{
       kind: 'function', fn: FOLLOW,
-      find: `  INSERT INTO vr.inbox (observation_id, tenant_id, perimeter_id, received_at)
-  VALUES (NEW.observation_id, NEW.tenant_id, NEW.perimeter_id, NEW.received_at);
+      find: `  INSERT INTO vr.inbox (observation_id, tenant_id, perimeter_id, received_at, state)
+  VALUES (NEW.observation_id, NEW.tenant_id, NEW.perimeter_id, NEW.received_at,
+          CASE WHEN vr.books_say_so(NEW) THEN 'DONE' ELSE 'OPEN' END);
 `,
       replace: `  -- UNSAFE: the observation is kept, that is enough
 `,
@@ -11382,6 +11395,134 @@ const LISTED: UnsafeVariant[] = [
       replace: 'const foreign = (_written: string): boolean => false; // UNSAFE: money is money',
     }],
     probes: [REFUSED_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U835',
+    title: 'A line about a movement that the books know is done, whatever it says of it',
+    property: 'Evidence is done by itself only if the books say the same in every word',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'function', fn: BOOKS_SAY_SO,
+      find: '(vr.recorded_as_said(o)).movement_ref IS NOT NULL;',
+      replace: '(vr.movement_now(o.perimeter_id, o.movement_ref)).movement_ref IS NOT NULL; -- UNSAFE',
+    }],
+    probes: [WORD_FOR_WORD],
+    expect: 'killed',
+  },
+  {
+    id: 'U836',
+    title: 'A returned payment that is said again is done without its evidence',
+    property: 'Only what its command would answer without changing anything is done by itself',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'function', fn: BOOKS_SAY_SO,
+      find: 'o.assertion IN (\'PREFUND_RECEIPT\', \'COLLECTION_CREDIT\', \'COLLECTION_FEE\', \'EXECUTED\', \'FEE\')\n     AND ',
+      replace: '/* UNSAFE */ ',
+    }],
+    probes: [NEVER_BY_THEMSELVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U837',
+    title: 'What is refused in a group is left out, and the rest is recorded',
+    property: 'A group is recorded whole or not at all, so nobody has to find out how far it came',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'function', fn: RECORD_GROUP,
+      find: `    v_all[x.nr] := vr.keep_observation(c.tenant_id, x.o ->> 'source', x.o ->> 'message_id', x.o ->> 'assertion', p_perimeter_id,
+      x.o ->> 'asset_id', x.o ->> 'amount', x.o ->> 'movement_ref', (x.o ->> 'provider_execution_id')::uuid,
+      x.o ->> 'related_movement_ref', x.o ->> 'payer_ref', x.o ->> 'raw_hash', x.o ->> 'authenticity',
+      v_now + (x.nr - 1) * interval '1 microsecond');
+`,
+      replace: `    BEGIN -- UNSAFE: nobody is told of what was left out
+    v_all[x.nr] := vr.keep_observation(c.tenant_id, x.o ->> 'source', x.o ->> 'message_id', x.o ->> 'assertion', p_perimeter_id,
+      x.o ->> 'asset_id', x.o ->> 'amount', x.o ->> 'movement_ref', (x.o ->> 'provider_execution_id')::uuid,
+      x.o ->> 'related_movement_ref', x.o ->> 'payer_ref', x.o ->> 'raw_hash', x.o ->> 'authenticity',
+      v_now + (x.nr - 1) * interval '1 microsecond');
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
+`,
+    }],
+    probes: [WHOLE_OR_NOT],
+    expect: 'killed',
+  },
+  {
+    id: 'U838',
+    title: 'A field that the kernel does not know is dropped without a word',
+    property: 'What a program says is recorded or refused, and never lost in part',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'function', fn: RECORD_GROUP,
+      find: 'e.o - ARRAY[\'source\', \'message_id\', \'assertion\', \'asset_id\', \'amount\', \'movement_ref\', \'provider_execution_id\',\n                               \'related_movement_ref\', \'payer_ref\', \'raw_hash\', \'authenticity\'] <> \'{}\'\n                OR EXISTS',
+      replace: '/* UNSAFE */ EXISTS',
+    }],
+    probes: [WHOLE_OR_NOT],
+    expect: 'killed',
+  },
+  {
+    id: 'U839',
+    title: 'The answers come in the order in which the group was recorded',
+    property: 'Each answer belongs to the observation at its place in the group',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'function', fn: RECORD_GROUP,
+      find: 'v_all[x.nr] := vr.keep_observation(',
+      replace: 'v_all[(SELECT count(y) + 1 FROM unnest(v_all) AS u (y))] := vr.keep_observation( /* UNSAFE */',
+    }],
+    probes: [IN_THEIR_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U840',
+    title: 'A group is recorded in the order in which it was given',
+    property: 'Two programs that record the same messages wait for each other, and neither has to begin again',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'function', fn: RECORD_GROUP,
+      find: 'ORDER BY e.o ->> \'source\', e.o ->> \'message_id\', e.nr LOOP',
+      replace: 'ORDER BY e.nr LOOP -- UNSAFE',
+    }],
+    probes: [IN_THEIR_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U841',
+    title: 'The worker compares a statement without asking about the lines that the books do not hold',
+    property: 'A movement that nobody reported comes into the books from the statement',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'source', file: 'modules/execution/evidence.ts',
+      find: 'if (state === \'OPEN\') return this.act(observation_id, assertion);',
+      replace: '// UNSAFE: the comparison will show it',
+    }],
+    probes: [ONLY_THE_OTHERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U842',
+    title: 'A group with one line that is refused is given up',
+    property: 'A good fact does not wait for one that is refused',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'source', file: 'modules/execution/evidence.ts',
+      find: '        taken.push(...await this.take(group));\n        continue;\n',
+      replace: '        throw err; // UNSAFE: somebody will repair the statement\n',
+    }],
+    probes: [BEFORE_THE_REFUSED],
+    expect: 'killed',
+  },
+  {
+    id: 'U843',
+    title: 'The order of the message IDs is taken for the order in which the facts came',
+    property: 'What was said before a payment ended, and was not final, says nothing against it',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'function', fn: RECORD_GROUP,
+      find: 'v_now + (x.nr - 1) * interval \'1 microsecond\');',
+      replace: 'clock_timestamp()); -- UNSAFE',
+    }],
+    probes: [CAME_IN_ORDER],
     expect: 'killed',
   },
 ];

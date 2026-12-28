@@ -218,6 +218,10 @@ try {
     if (differs) {
       console.log(differs.length ? `counterexamples differ from docs/UNSAFE-VARIANTS.md: ${differs.join(', ')}`
         : 'counterexamples: the same as in docs/UNSAFE-VARIANTS.md');
+      // What they are here. A log can be read without the evidence of its run, which CI keeps as an artifact.
+      for (const v of unsafe.variants.filter((x) => differs.includes(x.id))) {
+        for (const p of v.probes) if (p.counterexample) console.log(`${v.id}, ${p.file} › ${p.test}:\n${p.counterexample}`);
+      }
     }
     console.log(`=== unsafe variants: ${unsafe.passed ? 'ok' : 'FAILED'} in ${seconds}s`);
     failed ||= !unsafe.passed;

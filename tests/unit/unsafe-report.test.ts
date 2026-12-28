@@ -4,7 +4,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
-import { changedVariants, edited, failure, jobs, normalise, parseShare, pooled, shareOf, variantsOf } from '../../scripts/unsafe-variants.ts';
+import {
+  changedVariants, edited, failure, jobs, misfits, normalise, parseShare, pooled, shareOf, variantsOf,
+} from '../../scripts/unsafe-variants.ts';
 import { cutShort } from '../postgres/shown.ts';
 import { VARIANTS } from '../unsafe/variants.ts';
 
@@ -80,6 +82,22 @@ describe('the edit of a variant', () => {
     assert.equal(edited('vr.f(uuid)', 'BEGIN IF a < 0 THEN RAISE', e), "BEGIN IF false THEN -- UNSAFE: $& $1 $' RAISE");
     assert.throws(() => edited('vr.f(uuid)', 'BEGIN RAISE', e), /vr\.f\(uuid\): .* occurs 0 times, not once; .* against the migration/);
     assert.throws(() => edited('modules/x.ts', `${e.find}${e.find}`, e), /modules\/x\.ts: .* occurs 2 times, not once; .* against the source/);
+  });
+
+  test('every variant that changes a file finds its guard there once', async () => {
+    assert.deepEqual(await misfits(VARIANTS), []);
+  });
+
+  test('each variant that no longer fits is named with its reason, and an edit is looked for in what the one before it left', async () => {
+    const variant = (id: string, ...finds: string[]) => ({ ...VARIANTS[0]!, id, edits: finds.map((find) => (
+      { kind: 'function' as const, fn: 'vr.f(uuid)', find, replace: '-- UNSAFE' })) });
+    const asked: string[] = [];
+    const definition = async (fn: string) => { asked.push(fn); return 'BEGIN IF a < 0 THEN RAISE; IF b THEN RAISE; END'; };
+    const wrong = await misfits([variant('U1', 'a < 0', 'b THEN'), variant('U2', 'RAISE'), variant('U3', 'c'), variant('U4', 'b', 'b')], definition);
+    assert.deepEqual(wrong.map((w) => /^(U\d): vr\.f\(uuid\): .* occurs (\d) times/.exec(w)?.slice(1)), [['U2', '2'], ['U3', '0'], ['U4', '0']]);
+    assert.deepEqual(asked, ['vr.f(uuid)']);
+    const gone = await misfits([{ ...VARIANTS[0]!, id: 'U5', edits: [{ kind: 'source', file: 'modules/gone.ts', find: 'a', replace: 'b' }] }]);
+    assert.match(gone.join(), /^U5: ENOENT: .*modules\/gone\.ts/);
   });
 });
 
@@ -174,5 +192,11 @@ describe('the committed document against a new report', () => {
     assert.deepEqual(changedVariants(committed, doc('2026-12-24', 'a', '## U02 — two', '', 'c', '')), ['U02']);
     assert.deepEqual(changedVariants(committed, doc('2026-12-24', 'x', '## U03 — three', '', 'b', '')), ['U01', 'U02', 'U03']);
     assert.deepEqual(changedVariants(committed, committed.replace('# Unsafe', '# Safe')), ['summary']);
+  });
+
+  test('the last variant of a share reads as it does in the middle of the document', () => {
+    const committed = doc('2026-12-22', 'a', '## U02 — two', '', 'b', '');
+    assert.deepEqual(changedVariants(committed, doc('2026-12-24', 'a')), ['U02'], 'only what the share does not have');
+    assert.deepEqual(changedVariants(committed, doc('2026-12-24', 'x')), ['U01', 'U02']);
   });
 });

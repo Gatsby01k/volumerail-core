@@ -25,8 +25,8 @@ import {
   commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout, exportStatement, fee, lowerLimits, merchantWorld,
   notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund, proposeBatch, proposeCollectionCorrection,
   proposeCorrection, proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal,
-  proposeResume, proposeReturn, proposeUnfreeze, recognize, reportReturn, scalar, sha, sleep, uid, type Accepted, type Compared, type MerchantWorld,
-  type Proposed, type StatementLine,
+  proposeResume, proposeReturn, proposeUnfreeze, recognize, recordGroup, reportReturn, saidAgain, scalar, sha, sleep, uid, type Accepted,
+  type Compared, type MerchantWorld, type Proposed, type StatementLine,
 } from './harness.ts';
 
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
@@ -234,6 +234,14 @@ async function hear(m: Merchant): Promise<void> {
   const wrong = open.pop()!;
   for (const x of open) assert.equal((await recognize(w, x.observation_id)).outcome, 'ACTED');
   await w.ops.call('close_observation', [wrong.observation_id, 'the processor took it back']);
+  // A statement says the last three of them again, and then something new.
+  const again = (await saidAgain(w, m.db)).filter((f) => f.assertion !== 'COLLECTION_RELEASE').slice(-3);
+  const held = Array.from({ length: 21 }, (_, i) => ({ ...again[i % 3]!, message_id: `line-${uid()}` }));
+  const lines = await recordGroup(w, [...held, {
+    ...held[0]!, message_id: `line-${uid()}`, assertion: 'PREFUND_RECEIPT', amount: '92', movement_ref: `prefund-${uid()}`,
+    provider_execution_id: null, related_movement_ref: null, payer_ref: null }]);
+  assert.deepEqual(lines.map((x) => x.state), [...held.map(() => 'DONE'), 'OPEN']);
+  assert.equal((await recognize(w, lines.at(-1)!.observation_id)).outcome, 'ACTED');
   assert.deepEqual(await openEvidence(w, m.db), []);
 }
 

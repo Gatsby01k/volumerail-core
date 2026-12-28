@@ -8957,9 +8957,11 @@ const LISTED: UnsafeVariant[] = [
     foundation: SILENCE,
     edits: [{
       kind: 'source', file: WORKER,
-      find: `        continue;
+      find: `why: (err as Error).message });
+        continue;
 `,
-      replace: `        break; // UNSAFE: it does not answer today
+      replace: `why: (err as Error).message });
+        break; // UNSAFE: it does not answer today
 `,
     }],
     probes: [ASKED_FOR],

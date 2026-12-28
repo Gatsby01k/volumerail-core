@@ -154,6 +154,7 @@ const T = {
   fees: 'tests/postgres/merchant-fees.test.ts',
   figures: 'tests/postgres/payment-figures.test.ts',
   late: 'tests/postgres/late-work.test.ts',
+  setAside: 'tests/postgres/set-aside.test.ts',
   settlementReturns: 'tests/postgres/settlement-returns.test.ts',
   lists: 'tests/postgres/merchant-lists.test.ts',
 } as const;
@@ -772,6 +773,7 @@ const WAITING_EVIDENCE = 'vr.waiting_evidence(uuid,uuid,timestamp with time zone
 const WAITING_BESIDE = 'vr.waiting_beside_books(vr.tenant,timestamp with time zone,interval,interval,interval)';
 // A merchant's position (0059).
 const POSITION = 'vr.position_of_book(vr.tenant,vr.book,timestamp with time zone)';
+const LAST_COMPARISON = 'vr.last_comparison(uuid)';
 const CLOSED_BY = 'vr.closed_by(vr.tenant,vr.book,timestamp with time zone)';
 const EXPLAINS = 'Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions"';
 const PART_BY_PART = { file: T.position, test: 'part by part, and the most that can go out' };
@@ -924,6 +926,33 @@ const BY_ONE_OF_THREE = { file: T.late, test: 'what the older checks tell is not
 const TOLD_BESIDE = { file: T.late, test: 'what waits beside the accounts is told of the merchant' };
 const TOLD_BY_ACCOUNT = { file: T.late, test: 'every account of a merchant is told of by itself' };
 const TOLD_ITS_OWN = { file: T.late, test: 'is for the reconciliation, of its own merchant' };
+
+// Money that a processor sets aside when it takes a payment (0066).
+const STATUS_MAPPING = 'Execution protocol, T4: "verify evidence provenance/amount/currency/reference/allowed status mapping"';
+const ALREADY_WITHOUT = 'Financial specification: "An external available balance that already excludes a known reservation must not be reduced by '
+                      + 'that same reservation twice"';
+const SET_ASIDE_WRONG = 'vr.set_aside_wrong(uuid,vr.set_aside_line[])';
+const SET_ASIDE_HELD = 'vr.set_aside_held(uuid,uuid[],timestamp with time zone)';
+const SET_ASIDE_CLAIMS = 'vr.set_aside_claims(vr.execution_instruction,uuid,timestamp with time zone,timestamp with time zone)';
+const SET_ASIDE_IN = 'vr.set_aside_in(vr.book,timestamp with time zone,vr.statement_comparison)';
+const PAYMENTS_NAMED = 'vr.payments_named(uuid,text[])';
+const NUMBER_FAILURE = 'vr.number_failure()';
+const ASIDE_FOR_NOW = { file: T.setAside, test: 'for a payment on its way it is explained and nothing is posted' };
+const ONE_DEBIT = { file: T.setAside, test: 'the execution names the line that took the money: they are one debit' };
+const COMES_BACK = { file: T.setAside, test: 'money that comes back ends the payment' };
+const ONLY_THAT_STATEMENT = { file: T.setAside, test: 'keeps only the statement waiting that shows its money back' };
+const NOT_BACK = { file: T.setAside, test: 'if the payment failed and the money does not come back, it is missing' };
+const NOT_EXPLAINED = { file: T.setAside, test: 'a line that no payment explains is a difference' };
+const TAKEN_ELSEWHERE = { file: T.setAside, test: 'money that another account of the merchant is without' };
+const BACK_AFTER = { file: T.setAside, test: 'money comes back after it was taken' };
+const AS_OF_THE_BALANCE = { file: T.setAside, test: 'is told as of the statement that the balance is from' };
+const FAILED_AND_PAID = { file: T.setAside, test: 'a payment that is executed after it failed' };
+const PAID_AND_BACK = { file: T.setAside, test: 'a payment that was executed, and whose money came back' };
+const FAILURES_NUMBERED = { file: T.setAside, test: 'a failure is numbered when it is recognised, under the lock of the book' };
+const GOES_ON_FROM = { file: T.setAside, test: 'a comparison that goes on from an earlier one also asks for payments that failed before it' };
+const TAKES_AT_ONCE = { file: T.processor, test: 'one that takes the money when the request arrives' };
+const PAID_AND_RETURNED = { file: T.processor, test: 'and one that was executed and came back before anybody said so' };
+const ASIDE_TOLD = { file: T.adapter, test: 'money that is set aside for a payment is only a line of the statement' };
 
 // The report about one month of a merchant's payments. It reads files and no database.
 const MONTH = {
@@ -6748,8 +6777,10 @@ const LISTED: UnsafeVariant[] = [
     foundation: NO_TOLERANCE,
     edits: [{
       kind: 'function', fn: PAYMENT_MOVEMENTS,
-      find: '(y.event_type, y.direction, y.amount) = (r.event_type, r.direction, r.amount)',
-      replace: '(y.event_type, y.direction) = (r.event_type, r.direction) /* UNSAFE: whatever the amount */',
+      find: `y.direction, y.amount)
+                                    = (r.event_type, r.direction, r.amount)`,
+      replace: `y.direction)
+                                    = (r.event_type, r.direction) /* UNSAFE: whatever the amount */`,
     }],
     probes: [SHOWN_OTHERWISE],
     expect: 'killed',
@@ -7133,8 +7164,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NO_TOLERANCE,
     edits: [{
       kind: 'function', fn: PAYMENT_ACCOUNTS,
-      find: 'WHERE l.tenant_id = i.tenant_id AND l.event_type',
-      replace: 'WHERE false /* UNSAFE: only its own account */ AND l.event_type',
+      find: `WHERE l.tenant_id = i.tenant_id AND l.event_type IN ('EXECUTED'`,
+      replace: `WHERE false /* UNSAFE: only its own account */ AND l.event_type IN ('EXECUTED'`,
     }],
     probes: [ELSEWHERE],
     expect: 'killed',
@@ -7271,8 +7302,12 @@ const LISTED: UnsafeVariant[] = [
       replace: 'WHERE /* UNSAFE: of every tenant */ o.provider_execution_id',
     }, {
       kind: 'function', fn: PAYMENT_ACCOUNTS,
-      find: 'WHERE l.tenant_id = i.tenant_id AND l.event_type',
-      replace: 'WHERE /* UNSAFE: of every tenant */ l.event_type',
+      find: `WHERE l.tenant_id = i.tenant_id AND l.event_type IN ('EXECUTED'`,
+      replace: `WHERE /* UNSAFE: of every tenant */ l.event_type IN ('EXECUTED'`,
+    }, {
+      kind: 'function', fn: PAYMENT_ACCOUNTS,
+      find: `WHERE l.tenant_id = i.tenant_id AND l.event_type IN ('SET_ASIDE'`,
+      replace: `WHERE /* UNSAFE: of every tenant */ l.event_type IN ('SET_ASIDE'`,
     }, {
       kind: 'function', fn: PAYMENT_CLAIMS,
       find: 'WHERE o.tenant_id = i.tenant_id AND o.provider_execution_id',
@@ -8561,8 +8596,10 @@ const LISTED: UnsafeVariant[] = [
     foundation: RECOGNIZE_ONCE,
     edits: [{
       kind: 'function', fn: PAYMENT_MOVED,
-      find: 'AND l.related_ref = i.provider_execution_id::text))',
-      replace: 'AND false)) -- UNSAFE: a statement comes too late anyway',
+      find: `IN ('EXECUTED', 'FEE', 'EXECUTION_REVERSAL')
+                        AND l.related_ref = i.provider_execution_id::text)`,
+      replace: `IN ('EXECUTED', 'FEE', 'EXECUTION_REVERSAL')
+                        AND false) /* UNSAFE: a statement comes too late anyway */`,
     }],
     probes: [SAID_TO_MOVE],
     expect: 'killed',
@@ -9483,7 +9520,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: MISSING_EVIDENCE,
     edits: [{
       kind: 'function', fn: NOT_SHOWN,
-      find: '  open_from := least(v_movement, v_discharge, seen_until + 1);',
+      find: '  open_from := least(v_movement, v_discharge, v_failed, seen_until + 1);',
       replace: '  open_from := seen_until + 1; -- UNSAFE: as if everything had been compared',
     }],
     probes: [HEARD_LATER],
@@ -10822,9 +10859,11 @@ const LISTED: UnsafeVariant[] = [
     edits: [{
       kind: 'function', fn: COMPARE_STATEMENT,
       find: `  IF FOUND THEN
-    RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = format(`,
+    RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = format(
+      'evidence of %s, which`,
       replace: `  IF false THEN -- UNSAFE
-    RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = format(`,
+    RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = format(
+      'evidence of %s, which`,
     }],
     probes: [ASKED_BEFORE],
     expect: 'killed',
@@ -10836,8 +10875,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: NEXT_ACTION,
     edits: [{
       kind: 'function', fn: COMPARE_STATEMENT,
-      find: 'AND EXISTS (SELECT 1 FROM vr.statement_line l WHERE l.movement_ref = h.movement_ref AND l.statement_id = s.statement_id OFFSET 0)',
-      replace: '/* UNSAFE */',
+      find: 'ELSE EXISTS (SELECT 1 FROM vr.statement_line l WHERE l.movement_ref = h.movement_ref AND l.statement_id = s.statement_id OFFSET 0)',
+      replace: 'ELSE true /* UNSAFE */',
     }],
     probes: [ASKED_BEFORE],
     expect: 'killed',
@@ -11732,10 +11771,10 @@ const LISTED: UnsafeVariant[] = [
     foundation: EXPLAINS,
     edits: [{
       kind: 'function', fn: POSITION,
-      find: 'ORDER BY z.run_no DESC LIMIT 1) k),',
-      replace: `ORDER BY z.run_no DESC LIMIT 1) k
+      find: 'LATERAL vr.last_comparison(s.statement_id) k),',
+      replace: `LATERAL vr.last_comparison(s.statement_id) k
       UNION ALL
-      SELECT jsonb_build_object('until', vr.utc_text(p_at), 'age_seconds', 0, 'balance', '0', 'comparison', 'MATCHED', 'breaks', 0) -- UNSAFE
+      SELECT jsonb_build_object('until', vr.utc_text(p_at), 'age_seconds', 0, 'balance', '0', 'set_aside', '0', 'comparison', 'MATCHED', 'breaks', 0) -- UNSAFE
        LIMIT 1),`,
     }],
     probes: [BEFORE_THE_FIRST],
@@ -11779,7 +11818,7 @@ const LISTED: UnsafeVariant[] = [
     title: 'The first comparison of a statement is the one that is told',
     property: 'What the last comparison found is what the merchant is told',
     foundation: EXPLAINS,
-    edits: [{ kind: 'function', fn: POSITION, find: 'ORDER BY z.run_no DESC', replace: 'ORDER BY z.run_no /* UNSAFE */' }],
+    edits: [{ kind: 'function', fn: LAST_COMPARISON, find: 'ORDER BY k.run_no DESC', replace: 'ORDER BY k.run_no /* UNSAFE */' }],
     probes: [{ file: T.position, test: 'a statement that contradicts the books is shown with its differences' }],
     expect: 'killed',
   },
@@ -12961,8 +13000,12 @@ const LISTED: UnsafeVariant[] = [
     foundation: ONE_GREEN,
     edits: [{
       kind: 'function', fn: CONTRADICTED,
-      find: `WHERE c.book_id = (b).book_id AND c.break_count > 0`,
-      replace: `WHERE c.comparison_id = p_comparison /* UNSAFE */`,
+      find: `WHERE c.book_id = (b).book_id AND c.break_count > 0
+    UNION
+`,
+      replace: `WHERE c.comparison_id = p_comparison /* UNSAFE */
+    UNION
+`,
     }],
     probes: [SHOWN_OR_NOT],
     expect: 'killed',
@@ -13497,6 +13540,487 @@ const LISTED: UnsafeVariant[] = [
     property: 'Nobody learns anything about another merchant',
     edits: [{ kind: 'policy', table: 'vr.late_work', policy: 'tenant_scope', using: 'true' }],
     probes: [TOLD_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1002',
+    title: 'The adapter takes the line that sets the money aside for the execution',
+    property: 'What the processor sets aside is no evidence that a payment was executed',
+    foundation: STATUS_MAPPING,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `if (kind.event === 'SETTLEMENT' || kind.event === 'SET_ASIDE') continue;`,
+      replace: `if (kind.event === 'SETTLEMENT') continue; // UNSAFE`,
+    }],
+    probes: [ASIDE_TOLD, TAKES_AT_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1003',
+    title: 'The adapter does not say that a payment failed when its money comes back',
+    property: 'What a statement says of the end of a payment reaches the books',
+    foundation: STATUS_MAPPING,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `if (kind.event === 'SETTLEMENT' || kind.event === 'SET_ASIDE') continue;`,
+      replace: `if (kind.event === 'SETTLEMENT' || kind.event.startsWith('SET_ASIDE')) continue; // UNSAFE`,
+    }],
+    probes: [ASIDE_TOLD, TAKES_AT_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1004',
+    title: 'A payment whose money the processor has set aside is sent again',
+    property: 'A payment that the processor has taken does not go out a second time',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVED,
+      find: 'OR EXISTS (SELECT 1 FROM vr.set_aside_line l WHERE l.tenant_id',
+      replace: 'OR EXISTS (SELECT 1 FROM vr.set_aside_line l WHERE false /* UNSAFE */ AND l.tenant_id',
+    }],
+    probes: [ASIDE_FOR_NOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U1005',
+    title: 'More may be set aside for a payment than its amount',
+    property: 'A line about money set aside is explained by the payment that it names, or it is a difference',
+    foundation: NO_TOLERANCE,
+    edits: [{ kind: 'function', fn: SET_ASIDE_WRONG, find: 'WHEN l.amount <> i.amount THEN', replace: 'WHEN false /* UNSAFE */ THEN' }],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1006',
+    title: 'Money may be set aside for a payment that nobody has sent',
+    property: 'A line about money set aside is explained by the payment that it names, or it is a difference',
+    foundation: NO_TOLERANCE,
+    edits: [{ kind: 'function', fn: SET_ASIDE_WRONG, find: 'AND i.dispatch_committed_at IS NOT NULL', replace: '/* UNSAFE */' }],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1007',
+    title: 'A payment from another account explains the line',
+    property: 'A line about money set aside is explained by the payment that it names, or it is a difference',
+    foundation: NO_TOLERANCE,
+    edits: [{ kind: 'function', fn: PAYMENTS_NAMED, find: 'WHERE x.perimeter_id = p_account AND ', replace: 'WHERE /* UNSAFE */ ' }],
+    probes: [TAKEN_ELSEWHERE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1008',
+    title: 'A payment of another merchant explains the line, and row-level security does not hide it',
+    property: 'Nobody learns anything about another merchant',
+    foundation: NO_TOLERANCE,
+    edits: [
+      { kind: 'function', fn: PAYMENTS_NAMED, find: 'WHERE x.perimeter_id = p_account AND ', replace: 'WHERE /* UNSAFE */ ' },
+      { kind: 'policy', table: 'vr.execution_instruction', policy: 'tenant_scope', using: 'true' },
+    ],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1009',
+    title: 'The money of one payment may be taken twice, and may come back twice',
+    property: 'A line about money set aside is explained by the payment that it names, or it is a difference',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: SET_ASIDE_WRONG,
+      find: 'WHEN i.instruction_id IS NULL OR o.again',
+      replace: 'WHEN i.instruction_id IS NULL /* UNSAFE */',
+    }],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1010',
+    title: 'The money of a payment that has not failed may come back',
+    property: 'A line about money set aside is explained by the payment that it names, or it is a difference',
+    foundation: STATUS_MAPPING,
+    edits: [{
+      kind: 'function', fn: SET_ASIDE_WRONG,
+      find: `NOT (o.taken AND i.state = 'NO_EXECUTION_PROVEN')`,
+      replace: 'NOT o.taken /* UNSAFE */',
+    }],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1011',
+    title: 'Money comes back that no statement has set aside',
+    property: 'A line about money set aside is explained by the payment that it names, or it is a difference',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: SET_ASIDE_WRONG,
+      find: `NOT (o.taken AND i.state = 'NO_EXECUTION_PROVEN')`,
+      replace: `i.state <> 'NO_EXECUTION_PROVEN' /* UNSAFE */`,
+    }],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1012',
+    title: 'Money comes back that only a later statement sets aside',
+    property: 'A line about money set aside is explained by the payment that it names, or it is a difference',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: SET_ASIDE_WRONG,
+      find: `x.event_type = 'SET_ASIDE' AND x.period_from <= l.period_from`,
+      replace: `x.event_type = 'SET_ASIDE' /* UNSAFE */`,
+    }],
+    probes: [BACK_AFTER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1013',
+    title: 'The debit that the books have for the payment under another reference is not asked about',
+    property: 'One payment leaves the account once',
+    foundation: ONE_LINE,
+    edits: [{
+      kind: 'function', fn: SET_ASIDE_WRONG,
+      find: 'WHERE h.movement_ref IS NULL AND x.instruction_id = i.instruction_id',
+      replace: 'WHERE false /* UNSAFE */ AND x.instruction_id = i.instruction_id',
+    }],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1014',
+    title: 'The line and the execution are one debit whatever their amounts are',
+    property: 'A line about money set aside is explained by the payment that it names, or it is a difference',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'function', fn: SET_ASIDE_WRONG,
+      find: `(h.event_type, h.direction, h.amount, h.related_ref) = ('EXECUTED', l.direction, l.amount, l.related_ref)`,
+      replace: `(h.event_type, h.direction, h.related_ref) = ('EXECUTED', l.direction, l.related_ref) /* UNSAFE */`,
+    }],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1015',
+    title: 'The statement is compared as if the execution that names the line were another debit',
+    property: 'The statement that shows a debit confirms the payment',
+    foundation: MATCH_CLEARS,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVEMENTS,
+      find: `CASE y.event_type WHEN 'SET_ASIDE' THEN 'EXECUTED' ELSE y.event_type END`,
+      replace: 'y.event_type /* UNSAFE */',
+    }],
+    probes: [ONE_DEBIT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1016',
+    title: 'Money that did not come back is not missed',
+    property: 'Money that a processor keeps of a payment that failed is found by the next statement',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: COMPARE_WITH_BOOKS,
+      find: 'vr.set_aside_breaks(s, n.kept)',
+      replace: `vr.set_aside_breaks(s, '{}' /* UNSAFE */)`,
+    }],
+    probes: [NOT_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1017',
+    title: 'Money is missed before the processor had an hour to give it back',
+    property: 'What the clocks and a fast callback explain stops nobody',
+    foundation: DATABASE_TIME,
+    edits: [{
+      kind: 'function', fn: NOT_SHOWN,
+      find: `c.terminal_at < s.period_to - interval '1 hour'`,
+      replace: 'c.terminal_at < s.period_to /* UNSAFE */',
+    }],
+    probes: [NOT_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1018',
+    title: 'A failure for which it was too early is not looked at again',
+    property: 'Money that a processor keeps of a payment that failed is found by the next statement',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: NOT_SHOWN,
+      find: `min(c.failed_seq) FILTER (WHERE c.terminal_at >= s.period_to - interval '1 hour')`,
+      replace: 'NULL::bigint /* UNSAFE */',
+    }],
+    probes: [NOT_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1019',
+    title: 'Money that was missing is forgotten by the next statement',
+    property: 'What is missing stays missing until a statement shows it',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: NOT_SHOWN,
+      find: `WHERE b.comparison_id = k.comparison_id AND b.kind = 'MISSING' AND b.recorded_event_type = 'SET_ASIDE_RETURNED'`,
+      replace: 'WHERE false /* UNSAFE */',
+    }],
+    probes: [NOT_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1020',
+    title: 'Only the payments that this statement names are asked about, and not those of the statements before it',
+    property: 'Money that a processor keeps of a payment that failed is found by the next statement',
+    foundation: MISSING_EVIDENCE,
+    edits: [{
+      kind: 'function', fn: NOT_SHOWN,
+      find: 'AND y.period_from > v_after AND y.period_from <= s.period_from)) x',
+      replace: 'AND y.statement_id = s.statement_id /* UNSAFE */)) x',
+    }],
+    probes: [GOES_ON_FROM],
+    expect: 'killed',
+  },
+  {
+    id: 'U1021',
+    title: 'A failure has no number',
+    property: 'Money that a processor keeps of a payment that failed is found by the next statement',
+    foundation: DB_SEQUENCE,
+    edits: [{
+      kind: 'function', fn: NUMBER_FAILURE,
+      find: `NEW.failed_seq := nextval('vr.db_sequence');`,
+      replace: 'NEW.failed_seq := NULL; -- UNSAFE',
+    }],
+    probes: [FAILURES_NUMBERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1022',
+    title: 'A failure takes its number without the lock of the book',
+    property: 'What a comparison has not seen has a greater number than what it has',
+    foundation: LOCKED_FACTS,
+    edits: [{
+      kind: 'function', fn: NUMBER_FAILURE,
+      find: 'PERFORM 1 FROM vr.book b WHERE b.book_id = NEW.book_id FOR UPDATE;',
+      replace: '-- UNSAFE:',
+    }],
+    probes: [FAILURES_NUMBERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1023',
+    title: 'A statement is compared before anybody has read that the payment failed',
+    property: 'Evidence comes before the comparison that needs it',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: `WHEN 'NO_EXECUTION' THEN EXISTS (`,
+      replace: `WHEN 'NO_EXECUTION' THEN false /* UNSAFE */ AND EXISTS (`,
+    }],
+    probes: [COMES_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1024',
+    title: 'Word of any failure keeps every statement waiting that names the payment',
+    property: 'What a statement does not show does not keep it waiting',
+    foundation: EVERY_PERIOD,
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: `WHERE l.statement_id = s.statement_id AND l.event_type = 'SET_ASIDE_RETURNED')`,
+      replace: 'WHERE l.statement_id = s.statement_id /* UNSAFE */)',
+    }],
+    probes: [ONLY_THAT_STATEMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1025',
+    title: 'A statement that shows the return of a payment is compared before the books have the payment',
+    property: 'What the processor has not said yet stops nobody',
+    foundation: OUT_OF_ORDER,
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: `WHERE i.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN') ORDER BY i.dispatch_committed_at LIMIT 1;`,
+      replace: 'WHERE false /* UNSAFE */ LIMIT 1;',
+    }],
+    probes: [PAID_AND_RETURNED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1026',
+    title: 'The worker does not ask about a payment whose return is all that the statement shows',
+    property: 'What no line says is asked for',
+    foundation: OUT_OF_ORDER,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'of adapter ? returned : [])',
+      replace: 'of [] as typeof returned /* UNSAFE */)',
+    }],
+    probes: [PAID_AND_RETURNED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1027',
+    title: 'Money is still set aside although the books have the debit',
+    property: 'The merchant is told what the balance of the statement is already without',
+    foundation: ALREADY_WITHOUT,
+    edits: [{
+      kind: 'function', fn: SET_ASIDE_HELD,
+      find: 'AND NOT EXISTS (SELECT 1 FROM vr.recorded_debit d WHERE d.instruction_id = i.instruction_id OFFSET 0)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [FAILED_AND_PAID],
+    expect: 'killed',
+  },
+  {
+    id: 'U1028',
+    title: 'The merchant is not told that the money of a payment that failed is not back',
+    property: 'The merchant is told what the balance of the statement is already without',
+    foundation: ALREADY_WITHOUT,
+    edits: [{ kind: 'function', fn: SET_ASIDE_IN, find: 'AND x.failed_seq >= (k).open_from', replace: 'AND false /* UNSAFE */' }],
+    probes: [NOT_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1029',
+    title: 'The merchant is not told of money that was missing before',
+    property: 'The merchant is told what the balance of the statement is already without',
+    foundation: ALREADY_WITHOUT,
+    edits: [{
+      kind: 'function', fn: SET_ASIDE_IN,
+      find: `WHERE y.comparison_id = (k).comparison_id AND y.kind = 'MISSING' AND y.recorded_event_type = 'SET_ASIDE_RETURNED'`,
+      replace: 'WHERE false /* UNSAFE */',
+    }],
+    probes: [NOT_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1030',
+    title: 'What is set aside is told as of now, and the balance as of its statement',
+    property: 'The merchant is told what the balance of the statement is already without',
+    foundation: ALREADY_WITHOUT,
+    edits: [{ kind: 'function', fn: SET_ASIDE_IN, find: ', p_last_from) h', replace: `, 'infinity' /* UNSAFE */) h` }],
+    probes: [AS_OF_THE_BALANCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1031',
+    title: 'A payment is not told of a line about it that nothing explains',
+    property: 'A merchant sees that its payment is contradicted',
+    foundation: SURFACED,
+    edits: [{ kind: 'function', fn: SET_ASIDE_CLAIMS, find: 'WHERE a.lines IS NOT NULL', replace: 'WHERE false /* UNSAFE */' }],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1032',
+    title: 'A payment that failed may be paid again while its money is missing',
+    property: 'Nobody pays again before the difference is explained',
+    foundation: SURFACED,
+    edits: [{
+      kind: 'function', fn: SET_ASIDE_CLAIMS,
+      find: 'WHERE p_account = i.perimeter_id AND ',
+      replace: 'WHERE false /* UNSAFE */ AND ',
+    }],
+    probes: [NOT_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1033',
+    title: 'A payment is not told of a line in the statement of another account',
+    property: 'A merchant sees that its payment is contradicted',
+    foundation: SURFACED,
+    edits: [{
+      kind: 'function', fn: PAYMENT_ACCOUNTS,
+      find: `WHERE l.tenant_id = i.tenant_id AND l.event_type IN ('SET_ASIDE', 'SET_ASIDE_RETURNED')`,
+      replace: 'WHERE false /* UNSAFE */',
+    }],
+    probes: [TAKEN_ELSEWHERE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1034',
+    title: 'The queue does not look at the lines about money set aside',
+    property: 'The queue and the status of a payment say the same',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: STEP_OF_PAYMENT,
+      find: `WHERE x.tenant_id = i.tenant_id AND x.event_type IN ('SET_ASIDE', 'SET_ASIDE_RETURNED')`,
+      replace: 'WHERE false /* UNSAFE */ AND x.tenant_id = i.tenant_id',
+    }],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1035',
+    title: 'An execution counts as confirmed although its money came back',
+    property: 'What the statements contradict is no confirmed success',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: 'vr.statements_say(uuid,text)',
+      find: `WHEN l.same AND r.event_type = 'EXECUTED' AND EXISTS (`,
+      replace: 'WHEN false /* UNSAFE */ AND EXISTS (',
+    }],
+    probes: [PAID_AND_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1036',
+    title: 'The figures do not look for executions whose money came back',
+    property: 'What the statements contradict is no confirmed success',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: CONTRADICTED,
+      find: `AND x.event_type = 'SET_ASIDE_RETURNED')) i,`,
+      replace: 'AND false /* UNSAFE */)) i,',
+    }],
+    probes: [PAID_AND_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1037',
+    title: 'A payment that two lines name is found twice',
+    property: 'A difference is counted once',
+    foundation: ONE_LINE,
+    edits: [{ kind: 'function', fn: PAYMENTS_NAMED, find: 'SELECT DISTINCT CASE', replace: 'SELECT /* UNSAFE */ CASE' }],
+    probes: [NOT_EXPLAINED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1038',
+    title: 'A line in the statement of another account counts for the payment',
+    property: 'What is set aside is told of the account that it was taken from',
+    foundation: ALREADY_WITHOUT,
+    edits: [{ kind: 'function', fn: SET_ASIDE_HELD, find: 'AND l.perimeter_id = p_account AND', replace: '/* UNSAFE */ AND' }],
+    probes: [TAKEN_ELSEWHERE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1039',
+    title: 'The payments that failed are found by reading every payment of the account',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.execution_instruction_failed' }],
+    probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U1040',
+    title: 'What was set aside for a payment is found by reading every line of the merchant',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.statement_line_set_aside' }],
+    probes: [ONE_PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U1041',
+    title: 'Whether a payment has left is asked of its movements and its reports, and not of what was set aside for it',
+    property: 'A payment that the processor has taken does not go out a second time',
+    foundation: NO_REISSUE,
+    edits: [{
+      kind: 'function', fn: PAYMENT_MOVED,
+      find: `IN ('SET_ASIDE', 'SET_ASIDE_RETURNED')
+                        AND l.related_ref = i.provider_execution_id::text)`,
+      replace: `IN ('SET_ASIDE', 'SET_ASIDE_RETURNED')
+                        AND false) /* UNSAFE: nobody looks there */`,
+    }],
+    probes: [ASIDE_FOR_NOW],
     expect: 'killed',
   },
 ];

@@ -164,6 +164,21 @@ describe('the adapter of the fake processor', () => {
     assert.deepEqual(s.observations.map(facts), [['STATEMENT', 'SETTLEMENT_REVERSAL', '1500', 'm-2', 's-1', null]]);
   });
 
+  test('money that is set aside for a payment is only a line of the statement; money that comes back says that the payment failed, and '
+     + 'nothing moved for the books', async () => {
+    const about = { account: 'wallet-1', currency: 'GHS' };
+    const time = '2026-12-01T10:00:00Z';
+    const { a } = adapter(() => says(200, {
+      ...about, format: 'v1', exportId: 'ex-1', from: '2026-12-01T00:00:00Z', to: '2026-12-02T00:00:00Z', opening: '40.00', closing: '40.00',
+      rowCount: 2, pageCount: 1, page: 1, rows: [{ id: 'm-1', type: 'RESERVE', amount: '15.00', time, payoutId: 'p-1' },
+                                                 { id: 'm-2', type: 'RESERVE_RETURN', amount: '15.00', time, payoutId: 'p-1' }] }));
+    const s = await a.statement('2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z');
+    assert.deepEqual(s.lines.map((l) => [l.movement_ref, l.event_type, l.direction, l.amount, l.related_ref]),
+      [['m-1', 'SET_ASIDE', 'DEBIT', '1500', 'p-1'], ['m-2', 'SET_ASIDE_RETURNED', 'CREDIT', '1500', 'p-1']]);
+    assert.deepEqual(s.observations.map((o) => [o.source, o.assertion, o.provider_execution_id, o.amount, o.movement_ref, o.related_movement_ref]),
+      [['STATEMENT', 'NO_EXECUTION', 'p-1', null, null, null]]);
+  });
+
   test('a statement comes whole or not at all: every page, of one export, with lines that all have a name', async () => {
     type Page = Record<string, unknown> & { rows?: unknown };
     const head = { format: 'v1', exportId: 'ex-1', account: 'wallet-1', currency: 'GHS', from: '2026-12-01T00:00:00Z',

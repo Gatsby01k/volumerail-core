@@ -180,10 +180,17 @@ export class EvidenceWorker {
   /**
    * The lines as evidence first: a movement that nobody reported is recorded from the statement, and then they are compared.
    * It fails while a command for something that is open fails. The same statement again goes on from there.
+   *
+   * No line of a processor that takes the money when the request arrives says that a payment was executed (0066), also not if it
+   * came back since. With an adapter the worker asks about those; the kernel does not compare the statement before it knows.
    */
-  async statement(s: StatementExport): Promise<{ taken: Taken[]; compared: Compared }> {
+  async statement(s: StatementExport, adapter?: Adapter): Promise<{ taken: Taken[]; compared: Compared }> {
     if (s.account_ref !== this.accountRef) throw new Error('a statement of another account than the one this worker serves');
     const taken = await this.lines(s.observations);
+    const returned = s.observations.filter((o, i) => o.assertion === 'EXECUTION_REVERSAL' && taken[i]!.outcome === 'WAITS');
+    for (const { provider_execution_id: payment } of adapter ? returned : []) {
+      if (payment !== null) taken.push(...await this.take((await adapter!.query(payment)).observations));
+    }
     const { statement_id } = await this.evidence.call<{ statement_id: string }>('record_statement', {
       p_perimeter_id: this.perimeterId, p_export_ref: s.export_ref, p_account_ref: s.account_ref, p_asset_id: s.asset_id,
       p_schema_version: s.schema_version, p_period_from: s.period_from, p_period_to: s.period_to,

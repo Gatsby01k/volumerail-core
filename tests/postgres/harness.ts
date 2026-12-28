@@ -1269,7 +1269,8 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
 export interface Position {
   book_id: string; asset_id: string; fund_holder: string; account_ref: string; claim: string; available: string; pending: string;
   held: string; in_flight: string; settling: string; frozen: string; missing: string; spendable: string;
-  closed_by: string[]; confirmed: { until: string; age_seconds: number; balance: string; comparison: string; breaks: number } | null;
+  closed_by: string[];
+  confirmed: { until: string; age_seconds: number; balance: string; set_aside?: string; comparison: string; breaks: number } | null;
   statement_needed_by: string | null;
 }
 /** What the gate of every outgoing command says, by the reason that the merchant is told. */
@@ -1297,6 +1298,17 @@ async function toldTo<T>(c: pg.PoolClient, key: string, call: string): Promise<T
  *  without a hole. */
 export async function assertPosition(book: string, db: pg.Pool = admin): Promise<void> {
   if (!await scalar<boolean>(`SELECT to_regproc('vr_api.merchant_position') IS NOT NULL`, [], db)) return; // a database before 0059
+  // Since 0066: what the lines until then set aside and did not give back, for every payment that was sent and of which the books have no debit.
+  const aside = await scalar<boolean>(`SELECT to_regproc('vr.set_aside_in') IS NOT NULL`, [], db) ? `, 'set_aside', (
+      SELECT coalesce(sum(greatest(y.held, 0)), 0)::text FROM (
+        SELECT sum(CASE l.event_type WHEN 'SET_ASIDE' THEN l.amount ELSE -l.amount END) AS held
+          FROM vr.statement_in_force z JOIN vr.statement_line l USING (statement_id)
+          JOIN vr.execution_instruction i ON i.perimeter_id = z.perimeter_id AND i.provider_execution_id::text = l.related_ref
+         WHERE z.perimeter_id = b.perimeter_id AND z.period_from <= s.last_from AND l.event_type IN ('SET_ASIDE', 'SET_ASIDE_RETURNED')
+           AND i.dispatch_committed_at IS NOT NULL AND i.state <> 'EXECUTED'
+           AND NOT EXISTS (SELECT 1 FROM vr.external_movement m JOIN vr.recorded_movement r USING (perimeter_id, movement_ref)
+                            WHERE m.instruction_id = i.instruction_id AND r.event_type = 'EXECUTED')
+         GROUP BY i.instruction_id) y)` : '';
   const c = await db.connect();
   try {
     await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
@@ -1306,7 +1318,7 @@ export async function assertPosition(book: string, db: pg.Pool = admin): Promise
              (SELECT jsonb_object_agg(a.chart_code, x.balance::text) FROM vr.account a JOIN vr.account_balance x USING (account_id)
                WHERE a.book_id = b.book_id) AS money,
              (SELECT jsonb_build_object('until', vr.utc_text(s.until), 'balance', x.closing_balance::text, 'comparison', k.state,
-                                        'breaks', k.break_count)
+                                        'breaks', k.break_count${aside})
                 FROM vr.statement_in_force x JOIN vr.statement_comparison k USING (statement_id)
                WHERE x.perimeter_id = b.perimeter_id AND x.period_from = s.last_from ORDER BY k.run_no DESC LIMIT 1) AS shown
         FROM vr.book b JOIN vr.tenant t USING (tenant_id) LEFT JOIN (${COMPLETE_STATEMENTS}) s
@@ -1577,8 +1589,10 @@ const PAYMENTS_OF_DAYS = `
              JOIN vr.observation r ON r.observation_id = m.first_observation_id LEFT JOIN k ON true,
                   LATERAL (SELECT array_agg(x.corrected_class ORDER BY x.version DESC) AS classes FROM vr.debit_correction x
                             WHERE x.perimeter_id = m.perimeter_id AND x.movement_ref = m.movement_ref) c,
-                  LATERAL (SELECT bool_and((l.event_type, l.direction, l.amount) = ('EXECUTED', 'DEBIT', o.amount)
-                                           AND coalesce(l.related_ref = i.provider_execution_id::text, true)) AS shown
+                  LATERAL (SELECT bool_and(l.event_type IN ('EXECUTED', 'SET_ASIDE') AND (l.direction, l.amount) = ('DEBIT', o.amount)
+                                           AND coalesce(l.related_ref = i.provider_execution_id::text, true))
+                                    AND NOT EXISTS (SELECT 1 FROM l b WHERE b.event_type = 'SET_ASIDE_RETURNED'
+                                                       AND b.related_ref = i.provider_execution_id::text) AS shown
                              FROM l WHERE l.movement_ref = m.movement_ref) y
             WHERE i.order_id = o.order_id AND 'EXECUTION' = ANY (m.classification || c.classes)) e
    WHERE o.book_id = $1 AND (o.created_at AT TIME ZONE 'UTC')::date >= $2`;
@@ -1918,7 +1932,7 @@ export async function assertVelocity(book: string, db: pg.Pool = admin, payouts 
   assert.deepEqual(windows.rows, [], 'what the window has taken differs from the payouts in it');
 }
 
-/** What the comparison of a statement `s` finds, as 0050 defined it: from every line, movement and settlement of its account. */
+/** What the comparison of a statement `s` finds, as 0050 and 0066 defined it: from every line, movement, settlement and payment of its account. */
 const WHOLE_ACCOUNT = `
   WITH shown AS MATERIALIZED (
     SELECT l.* FROM vr.statement_line l JOIN vr.statement_in_force x ON x.statement_id = l.statement_id
@@ -1934,7 +1948,19 @@ const WHOLE_ACCOUNT = `
               UNION ALL -- what came back has left the account before, too
               SELECT c.amount FROM vr.payment_reversal c JOIN vr.observation r ON r.observation_id = c.statement_observation_id
                WHERE c.obligation_id = o.obligation_id AND c.state = 'POSTED' AND r.received_at < s.period_to) y) AS arrived
-      FROM vr.obligation o WHERE o.book_id = s.book_id)
+      FROM vr.obligation o WHERE o.book_id = s.book_id),
+  aside AS MATERIALIZED ( -- lines about money set aside, and the payment that was sent from here under the name that they give
+    SELECT l.*, x.period_from, i.instruction_id, i.state, i.terminal_at, i.amount AS ordered,
+           row_number() OVER (PARTITION BY l.related_ref, l.event_type ORDER BY x.period_from, l.line_no) AS nth,
+           bool_or(l.event_type = 'SET_ASIDE') OVER (PARTITION BY l.related_ref) AS taken
+      FROM shown l JOIN vr.statement x ON x.statement_id = l.statement_id
+      LEFT JOIN vr.execution_instruction i ON i.perimeter_id = s.perimeter_id AND i.provider_execution_id::text = l.related_ref
+                                          AND i.dispatch_committed_at IS NOT NULL
+     WHERE l.event_type IN ('SET_ASIDE', 'SET_ASIDE_RETURNED')),
+  debited AS MATERIALIZED (
+    SELECT DISTINCT ON (m.instruction_id) m.instruction_id, r.*
+      FROM vr.external_movement m JOIN vr.recorded_movement r USING (perimeter_id, movement_ref)
+     WHERE m.perimeter_id = s.perimeter_id AND m.instruction_id IS NOT NULL AND r.event_type = 'EXECUTED' ORDER BY m.instruction_id, m.db_seq)
   SELECT CASE WHEN r.movement_ref IS NOT NULL THEN 'DIFFERENT'
               WHEN vr.return_waits(s.perimeter_id, l) THEN 'WAITING' ELSE 'UNRECORDED' END AS kind,
          l.line_no, l.movement_ref, l.event_type, l.direction, l.amount, l.related_ref, r.event_type AS recorded_event_type,
@@ -1942,8 +1968,32 @@ const WHOLE_ACCOUNT = `
     FROM vr.statement_line l
     LEFT JOIN vr.recorded_movement r ON r.perimeter_id = s.perimeter_id AND r.movement_ref = l.movement_ref
    WHERE l.statement_id = s.statement_id AND (l.event_type <> 'SETTLEMENT' OR r.movement_ref IS NOT NULL)
+     AND l.event_type NOT IN ('SET_ASIDE', 'SET_ASIDE_RETURNED')
      AND (r.movement_ref IS NULL OR (l.event_type, l.direction, l.amount) <> (r.event_type, r.direction, r.amount)
           OR l.related_ref <> r.related_ref)
+  UNION ALL -- a line about money set aside that the books do not explain
+  SELECT CASE WHEN d.event_type IS NOT NULL OR a.fits THEN 'DIFFERENT' ELSE 'UNRECORDED' END, a.line_no, a.movement_ref, a.event_type,
+         a.direction, a.amount, a.related_ref, x.*
+    FROM (SELECT x.*, x.instruction_id IS NOT NULL AND x.nth = 1
+                      AND (x.event_type = 'SET_ASIDE' OR (x.taken AND x.state = 'NO_EXECUTION_PROVEN')) AS fits
+            FROM aside x WHERE x.statement_id = s.statement_id) a
+    LEFT JOIN LATERAL (SELECT y.* FROM (
+                SELECT 1 AS n, r.movement_ref, r.event_type, r.direction, r.amount, r.related_ref FROM vr.recorded_movement r
+                 WHERE r.perimeter_id = s.perimeter_id AND r.movement_ref = a.movement_ref
+                UNION ALL
+                SELECT 2, r.movement_ref, r.event_type, r.direction, r.amount, r.related_ref FROM debited r
+                 WHERE r.instruction_id = a.instruction_id) y ORDER BY y.n LIMIT 1) d ON true
+    LEFT JOIN LATERAL (SELECT d.event_type, d.direction, d.amount, d.related_ref WHERE d.event_type IS NOT NULL
+                       UNION ALL SELECT a.event_type, a.direction, a.ordered, a.related_ref WHERE d.event_type IS NULL AND a.fits) x ON true
+   WHERE CASE WHEN d.event_type IS NOT NULL THEN a.event_type <> 'SET_ASIDE' OR d.event_type <> 'EXECUTED' OR d.movement_ref <> a.movement_ref
+                                                 OR d.direction <> 'DEBIT' OR d.amount <> a.amount OR d.related_ref <> a.related_ref
+              ELSE NOT a.fits OR a.amount <> a.ordered END
+  UNION ALL -- a payment that failed, and its money did not come back
+  SELECT 'MISSING', NULL, (array_agg(a.movement_ref ORDER BY a.period_from, a.line_no) FILTER (WHERE a.event_type = 'SET_ASIDE'))[1], NULL, NULL,
+         NULL, NULL, 'SET_ASIDE_RETURNED', 'CREDIT', sum(CASE a.event_type WHEN 'SET_ASIDE' THEN a.amount ELSE -a.amount END), a.related_ref
+    FROM aside a WHERE a.state = 'NO_EXECUTION_PROVEN' AND a.terminal_at < s.period_to - interval '1 hour'
+                   AND a.instruction_id NOT IN (SELECT d.instruction_id FROM debited d)
+   GROUP BY a.related_ref HAVING sum(CASE a.event_type WHEN 'SET_ASIDE' THEN a.amount ELSE -a.amount END) > 0
   UNION ALL
   SELECT CASE WHEN o.obligation IS NULL THEN 'UNRECORDED' ELSE 'DIFFERENT' END, l.line_no, l.movement_ref, l.event_type,
          l.direction, l.amount, l.related_ref, CASE WHEN o.obligation IS NOT NULL THEN 'SETTLEMENT' END,
@@ -1989,7 +2039,9 @@ const COMPARED_BEFORE = `
  *  every statement in force, or the last `n`, and for the one that comes next, if it had no line and never ended. */
 export async function assertComparisons(book: string, db: pg.Pool = admin, n = 1_000): Promise<void> {
   if (!await scalar<boolean>(`SELECT to_regprocedure('vr.not_shown(vr.statement)') IS NOT NULL`, [], db)) return; // before 0052
-  const FOUND = 'SELECT b.* FROM vr.not_shown(q.s) n, vr.statement_breaks(q.s, n.movements, n.settlements) b';
+  const aside = await scalar<boolean>(`SELECT to_regproc('vr.set_aside_breaks') IS NOT NULL`, [], db); // since 0066
+  const FOUND = `SELECT b.* FROM vr.not_shown(q.s) n, LATERAL (SELECT * FROM vr.statement_breaks(q.s, n.movements, n.settlements)
+                   ${aside ? 'UNION ALL SELECT * FROM vr.set_aside_breaks(q.s, n.kept)' : ''}) b`;
   // By what a test chooses first: the names are chosen at random, and a counterexample should read the same in every run.
   const IN_ORDER = 'b.kind, b.recorded_amount, b.amount, b.line_no, b.recorded_event_type, b.event_type, b.movement_ref';
   const rows = (await db.query<{ statement: string; found: unknown; whole: unknown; gaps: string[]; whole_gaps: string[];

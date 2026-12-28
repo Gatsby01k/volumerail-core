@@ -201,11 +201,19 @@ async function settle(m: Merchant): Promise<void> {
   await pages(w, 'SETTLEMENT');
 }
 
-/** What the books have and no statement has shown yet, as the processor shows it. */
+/** What the books have and no statement has shown yet, as a processor shows it that takes the money when the request arrives (0066):
+ *  an execution is the line that took it, and a payment that failed has two. */
 async function unshown({ w, db }: Merchant): Promise<StatementLine[]> {
   return (await db.query<StatementLine & { related_ref: string | null }>(
-    `SELECT r.movement_ref, r.event_type, r.direction, r.amount::text, r.related_ref FROM vr.recorded_movement r
+    `SELECT r.movement_ref, CASE r.event_type WHEN 'EXECUTED' THEN 'SET_ASIDE' ELSE r.event_type END AS event_type, r.direction,
+            r.amount::text, r.related_ref FROM vr.recorded_movement r
       WHERE r.perimeter_id = $1 AND NOT EXISTS (SELECT 1 FROM vr.statement_line l WHERE l.movement_ref = r.movement_ref)
+      UNION ALL
+     SELECT k.name || i.provider_execution_id, k.event_type, k.direction, i.amount::text, i.provider_execution_id::text
+       FROM vr.execution_instruction i, (VALUES ('aside-', 'SET_ASIDE', 'DEBIT'), ('back-', 'SET_ASIDE_RETURNED', 'CREDIT')) k (name, event_type, direction)
+      WHERE i.book_id = $2 AND i.state = 'NO_EXECUTION_PROVEN'
+        AND NOT EXISTS (SELECT 1 FROM vr.statement_line l WHERE l.tenant_id = i.tenant_id AND l.related_ref = i.provider_execution_id::text
+                                                           AND l.event_type IN ('SET_ASIDE', 'SET_ASIDE_RETURNED'))
       UNION ALL
      SELECT 'sent-' || o.obligation_id, 'SETTLEMENT', 'DEBIT', o.amount::text, o.obligation_id::text FROM vr.obligation o
       WHERE o.book_id = $2 AND NOT EXISTS (SELECT 1 FROM vr.statement_line l

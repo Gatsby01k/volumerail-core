@@ -19,7 +19,7 @@ import {
 interface Status {
   order_id: string; as_of: string; direction: string; merchant_ref: string; refund_of_collection_id: string | null;
   requested: { amount: string; fee_cap: string; asset_id: string; accepted_at: string };
-  observed: { debited: string; disputed: string; returned: string };
+  observed: { debited: string; disputed: string; returned: string; set_aside: string };
   fee: { charged: string | null; disputed: string };
   has_financial_exception: boolean; execution_status: string; fee_status: string; reconciliation_status: string;
   settlement_status: string; finality_status: string; may_pay_again: boolean; next_action: string; next_action_by: string | null;
@@ -102,7 +102,7 @@ describe('what a merchant may know about a payment', { concurrency: 9 }, () => {
                         accepted_at: await time('created_at', 'vr.payment_order WHERE order_id', p.order_id) };
     assert.deepEqual(asked, {
       order_id: p.order_id, as_of: asked.as_of, direction: 'PAYOUT', merchant_ref: merchantRef, refund_of_collection_id: null,
-      requested, observed: { debited: '0', disputed: '0', returned: '0' }, fee: { charged: null, disputed: '0' },
+      requested, observed: { debited: '0', disputed: '0', returned: '0', set_aside: '0' }, fee: { charged: null, disputed: '0' },
       has_financial_exception: false, execution_status: 'REVIEW', fee_status: 'HELD', reconciliation_status: 'NOT_APPLICABLE',
       settlement_status: 'NOT_APPLICABLE', finality_status: 'NOT_APPLICABLE', may_pay_again: false, next_action: 'APPROVE',
       next_action_by: 'MERCHANT', exception_refs: [], evidence: { last_at: null, age_seconds: null, statements_until: null },

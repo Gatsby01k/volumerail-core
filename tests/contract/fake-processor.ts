@@ -9,6 +9,9 @@
 //   courses   what happens to a request on its way, to the answer, to the payment and to the callbacks;
 //   breaks    a guarantee of contracts/integration.json that this processor does not keep. Without one it
 //             keeps all eight, whatever its courses are.
+//
+// A payment is a movement when it is executed. A processor that `setsAside` takes the money when the request arrives,
+// and gives it back if the payment fails: what it then says of an execution names the line that took the money.
 
 import { randomBytes } from 'node:crypto';
 import { signatureHeader, type SigningKey } from '../../modules/notifications/signature.ts';
@@ -34,8 +37,8 @@ export interface Course {
   callbacks?: number;
 }
 
-export type MovementType = 'DEPOSIT' | 'COLLECTION' | 'COLLECTION_FEE' | 'PAYOUT' | 'PAYOUT_FEE' | 'PAYOUT_RETURN' | 'SETTLEMENT'
-  | 'SETTLEMENT_RETURN';
+export type MovementType = 'DEPOSIT' | 'COLLECTION' | 'COLLECTION_FEE' | 'PAYOUT' | 'RESERVE' | 'RESERVE_RETURN' | 'PAYOUT_FEE'
+  | 'PAYOUT_RETURN' | 'SETTLEMENT' | 'SETTLEMENT_RETURN';
 export interface Movement {
   id: string;
   type: MovementType;
@@ -54,6 +57,8 @@ interface Payout {
   maxFee: bigint;
   course: Course;
   status: 'ACCEPTED' | 'SENT' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+  /** What was set aside for it and is not back. */
+  aside?: Movement;
   /** What it says of the payment's end. */
   movementId?: string;
   fee?: bigint;
@@ -78,6 +83,7 @@ export class FakeProcessor implements Http {
   readonly account: string;
   readonly currency = 'GHS';
   readonly breaks: ReadonlySet<Guarantee>;
+  readonly setsAside: boolean;
   readonly movements: Movement[] = [];
   readonly payouts = new Map<string, Payout>();
   /** Every payment request that reached it, by payment. */
@@ -95,12 +101,15 @@ export class FakeProcessor implements Http {
   private numbered = 0;
   private readonly exports = new Map<string, string[]>();
   private readonly hidden = new Set<Movement>();
+  /** What was set aside for payments that were executed then, in the order in which they were. */
+  private readonly spent = new Set<Movement>();
   /** Credits whose money cannot be used until time passes, and how it says that it can. */
   private readonly pending = new Map<string, () => void>();
 
-  constructor(account: string, o: { breaks?: Guarantee[] } = {}) {
+  constructor(account: string, o: { breaks?: Guarantee[]; setsAside?: boolean } = {}) {
     this.account = account;
     this.breaks = new Set(o.breaks ?? []);
+    this.setsAside = o.setsAside ?? false;
   }
 
   // --- its books -------------------------------------------------------------------------------
@@ -109,14 +118,19 @@ export class FakeProcessor implements Http {
     return this.movements.reduce((sum, m) => sum + m.amount, 0n);
   }
 
-  /** What left the account for a payment and has not come back. */
+  /** What left the account for a payment that was executed and has not come back. */
   paid(payoutId: string): bigint {
-    return this.movements.reduce((sum, m) =>
-      m.payoutId === payoutId && (m.type === 'PAYOUT' || m.type === 'PAYOUT_RETURN') ? sum - m.amount : sum, 0n);
+    return [...this.debits(payoutId), ...this.returns(payoutId)].reduce((sum, m) => sum - m.amount, 0n);
   }
 
+  /** The movements that executed a payment. */
   debits(payoutId: string): Movement[] {
-    return this.movements.filter((m) => m.type === 'PAYOUT' && m.payoutId === payoutId);
+    return this.movements.filter((m) => m.payoutId === payoutId && (m.type === 'PAYOUT' || this.spent.has(m)));
+  }
+
+  /** What is set aside for payments that have not ended. */
+  get aside(): bigint {
+    return [...this.payouts.values()].reduce((sum, p) => p.aside && !this.spent.has(p.aside) ? sum - p.aside.amount : sum, 0n);
   }
 
   returns(payoutId: string): Movement[] {
@@ -189,22 +203,35 @@ export class FakeProcessor implements Http {
     for (const { body, course } of late) this.arrive(body, course);
   }
 
+  private setAside(p: Payout): void {
+    p.aside = this.move('RESERVE', -(p.course.debits ?? p.amount), { payoutId: p.id });
+  }
+
+  private putBack(p: Payout): void {
+    if (p.aside) this.move('RESERVE_RETURN', -p.aside.amount, { payoutId: p.id });
+    delete p.aside;
+  }
+
   private execute(p: Payout, tell: boolean): void {
     p.amount = p.course.debits ?? p.amount;
     p.status = 'COMPLETED';
     delete p.later;
+    if (this.setsAside && !p.aside) this.setAside(p); // the money was back already, and this should never happen
     if (this.breaks.has('EXECUTION_IS_FINAL')) {
       // It says so before the money has left, and then the money does not leave.
-      p.movementId = id('m');
+      p.movementId = p.aside?.id ?? id('m');
       p.later = 'fail';
     } else {
-      p.movementId = this.move('PAYOUT', -p.amount, { payoutId: p.id }).id;
+      const debit = p.aside ?? this.move('PAYOUT', -p.amount, { payoutId: p.id });
+      if (p.aside) this.spent.add(debit);
+      p.movementId = debit.id;
     }
     if (tell) this.tell(this.about(p), p.course.callbacks ?? 1);
   }
 
   private fail(p: Payout): void {
     p.status = 'FAILED';
+    this.putBack(p);
     delete p.movementId;
     delete p.later;
     this.tell(this.about(p), p.course.callbacks ?? 1);
@@ -217,6 +244,7 @@ export class FakeProcessor implements Http {
       this.execute(p, false);
     } else {
       p.status = 'FAILED';
+      this.putBack(p);
       if (this.breaks.has('REJECTION_IS_FINAL')) p.later = 'execute';
     }
     if (fee > 0n) p.feeMovementId = this.move('PAYOUT_FEE', -fee, { payoutId: p.id }).id;
@@ -234,6 +262,7 @@ export class FakeProcessor implements Http {
     const p: Payout = { id: r.payoutId, request: body, amount: minor(r.amount), maxFee: minor(r.maxFee), course, status: 'ACCEPTED',
                         hidden: this.breaks.has('LOOKUP_IS_CONSISTENT') };
     this.payouts.set(p.id, p);
+    if (this.setsAside) this.setAside(p);
     if (course.payment === 'pending') p.status = 'SENT';
     else this.end(p, course.payment ?? 'executed');
     return this.says(202, { payoutId: p.id, status: 'ACCEPTED' });
@@ -292,6 +321,7 @@ export class FakeProcessor implements Http {
       if (r.method === 'POST' && of[2]) {
         if (p.status !== 'SENT') return this.says(409, { payoutId: p.id, status: p.status });
         p.status = 'CANCELLED';
+        this.putBack(p);
         if (this.breaks.has('CANCELLATION_IS_FINAL')) p.later = 'execute';
       }
       return this.says(200, { account: this.account, currency: this.currency, ...this.about(p) });
@@ -320,9 +350,9 @@ export class FakeProcessor implements Http {
   }
 
   private export(exportId: string, from: string, to: string): string[] {
-    // One whose statements are not complete leaves out the last debit, and its balances agree with what is left.
+    // One whose statements are not complete leaves out the payment that it executed last, and its balances agree with what is left.
     if (this.breaks.has('STATEMENT_IS_COMPLETE')) {
-      const last = this.movements.findLast((m) => m.type === 'PAYOUT' && m.time < to);
+      const last = [...this.movements.filter((m) => m.type === 'PAYOUT'), ...this.spent].findLast((m) => m.time < to);
       if (last) this.hidden.add(last);
     }
     const shown = this.movements.filter((m) => !this.hidden.has(m));

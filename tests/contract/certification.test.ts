@@ -12,17 +12,20 @@ const CONTRACT = JSON.parse(readFileSync(new URL('../../contracts/integration.js
 const ALL = Object.keys(CONTRACT.guarantees) as Guarantee[];
 
 describe('certification', () => {
-  test('a processor that keeps every guarantee of the contract passes every probe', async () => {
-    const findings = await certify(() => fakeSandbox());
-    assert.deepEqual(findings, ALL.map((guarantee) => ({ guarantee, result: 'HELD', against: [] })));
-  });
-
-  for (const broken of ALL) {
-    test(`a processor that breaks ${broken} is found out, and in nothing else`, async () => {
-      const findings = await certify(() => fakeSandbox([broken]));
-      assert.deepEqual(findings.filter((f) => f.result !== 'HELD').map((f) => [f.guarantee, f.result]), [[broken, 'REFUTED']],
-        JSON.stringify(findings));
+  for (const setsAside of [false, true]) {
+    const takes = setsAside ? 'and takes the money when the request arrives ' : '';
+    test(`a processor that keeps every guarantee of the contract ${takes}passes every probe`, async () => {
+      const findings = await certify(() => fakeSandbox([], setsAside));
+      assert.deepEqual(findings, ALL.map((guarantee) => ({ guarantee, result: 'HELD', against: [] })));
     });
+
+    for (const broken of ALL) {
+      test(`a processor that breaks ${broken} ${takes}is found out, and in nothing else`, async () => {
+        const findings = await certify(() => fakeSandbox([broken], setsAside));
+        assert.deepEqual(findings.filter((f) => f.result !== 'HELD').map((f) => [f.guarantee, f.result]), [[broken, 'REFUTED']],
+          JSON.stringify(findings));
+      });
+    }
   }
 
   test('an answer is YES only for what was tried, held and is documented', async () => {

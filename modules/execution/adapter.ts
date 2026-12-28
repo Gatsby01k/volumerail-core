@@ -58,7 +58,7 @@ export interface Observation {
 
 export interface StatementLine {
   movement_ref: string;
-  event_type: Assertion | 'SETTLEMENT';
+  event_type: Assertion | 'SETTLEMENT' | 'SET_ASIDE' | 'SET_ASIDE_RETURNED';
   direction: 'CREDIT' | 'DEBIT';
   amount: string;
   occurred_at: string;

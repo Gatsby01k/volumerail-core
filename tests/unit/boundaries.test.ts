@@ -13,6 +13,7 @@ const MAY_IMPORT: Record<string, string[]> = {
   'modules/finance': ['modules/finance/', 'pg'],
   'modules/execution': ['modules/execution/', 'modules/finance/kernel.ts', 'node:crypto'],
   'modules/notifications': ['modules/notifications/', 'modules/finance/kernel.ts', 'node:crypto'],
+  'modules/month-check': ['modules/month-check/', 'modules/redaction/redact.ts'],
   'modules/redaction': ['modules/redaction/', 'node:fs', 'node:os', 'node:path', 'node:url'],
   'adapters/fake-processor': ['adapters/fake-processor/', 'modules/execution/adapter.ts', 'modules/notifications/signature.ts', 'node:crypto'],
 };

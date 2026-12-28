@@ -2,9 +2,9 @@
 
 The P0 offline financial kernel for VolumeRail. It follows *VolumeRail Master Foundation v1.2.0*, section "P0 — first engineering phase: offline kernel and authority proof".
 
-It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client, the sender and the evidence worker that stand between the kernel and a processor, a fake processor with its adapter, and native acceptance tests.
+It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript client, the sender and the evidence worker that stand between the kernel and a processor, a fake processor with its adapter, and native acceptance tests. Beside the kernel there is a program that checks one month of a merchant's payments from files; see "A month of a merchant's payments".
 
-> **Status: executed.** On 2026-12-28 the full verification passed on PostgreSQL 18.7: typecheck, 71 unit and contract tests, migrations 0001–0057, all 498 PostgreSQL acceptance tests and 800 deliberately unsafe variants (749 killed by the tests, 51 held by a second control, each as expected). It ran with local binaries on macOS. Migrations 0001–0055 also passed with the Docker container in CI on Linux; 0056 and 0057 had not run there when this was written. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
+> **Status: executed.** On 2026-12-28 the full verification passed on PostgreSQL 18.7: typecheck, 101 unit and contract tests, migrations 0001–0057, all 498 PostgreSQL acceptance tests and 834 deliberately unsafe variants (783 killed by the tests, 51 held by a second control, each as expected). It ran with local binaries on macOS. All of the kernel also passed with the Docker container in CI on Linux; the program for a merchant's month had not run there when this was written. Its logs and evidence are redacted and scanned: no finding. The findings of every run are fixed, and the record is in [docs/EVIDENCE.md](docs/EVIDENCE.md).
 >
 > P0 is **not accepted yet**. The foundation also asks for traceability to INV01–INV30, whose texts were not available, and for a qualified reviewer of the journal and ownership fixtures. This project has no such reviewer; its owner decides on the acceptance. The kernel cannot move real money: its only adapter speaks to the fake processor of the tests, and there is no network client, no secret and no live endpoint.
 
@@ -76,15 +76,18 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `adapters/fake-processor/` | The adapter of the fake processor, and the pattern for a real one. It is given its transport and opens no connection of its own. |
 | `modules/notifications/` | The notifications worker: it claims due deliveries, signs each body with HMAC-SHA256 under the channel's key IDs, sends it through a transport the deployment provides, and reports each attempt. `verifySignature` is the receiver's check. |
 | `modules/redaction/redact.ts` | Redaction of logs and evidence: known secrets, secret-shaped strings, personal data and local paths become markers. Also the repository scan. |
+| `modules/month-check/` | The report about one month of a merchant's payments, which is not a part of the kernel. It reads the merchant's files, follows the processor's account from balance to balance, compares it with the orders, and writes a page and a list. |
 | `contracts/` | Chart of accounts, journal kinds J01–J18 (+R01–R09, R11, R12, R18, X01–X04), state machines, error codes, event types, what the answer about a payment may say, what waits for somebody and what to do about it, and what an adapter has to know and to say, as reviewed JSON. |
-| `tests/unit/` | Money parsing, statement building, redaction with a scan of the repository, SCRAM verifiers against RFC 7677, notification signatures, which module may import which and that none opens a connection, the runner of the unsafe variants and the text of its report, how the PostgreSQL tests are run, the list of components against what the repository names, and an abstract model of a funding pool shared by several merchants (the SQL profile stays disabled). |
+| `tests/unit/` | Money parsing, statement building, redaction with a scan of the repository, SCRAM verifiers against RFC 7677, notification signatures, which module may import which and that none opens a connection, the runner of the unsafe variants and the text of its report, how the PostgreSQL tests are run, the list of components against what the repository names, the report about a merchant's month against invented months, and an abstract model of a funding pool shared by several merchants (the SQL profile stays disabled). |
 | `tests/contract/` | The fake processor, which keeps books of its own and can be told to lose, delay and repeat messages or to break a guarantee; the certification, with one probe for each guarantee; and the tests of the adapter. None of them needs a database. |
 | `tests/postgres/` | Acceptance tests against a real PostgreSQL, plus a TCP proxy that loses a command or its answer, or keeps the answer back, a seeded model test, a restore-from-backup exercise on scratch database copies, and the database side of redaction. |
 | `tests/load/` | The declared synthetic load: merchants that pay at a rate, and all that follows from each payment beside it (`npm run load`). A few seconds of it are one of the PostgreSQL tests. |
-| `tests/unsafe/variants.ts` | Deliberately unsafe variants of the kernel, the sender, the evidence worker and the adapter, and the tests that must notice them. |
+| `tests/fixtures/month.ts` | An invented month of payments, with the truth about every one of them. |
+| `tests/unsafe/variants.ts` | Deliberately unsafe variants of the kernel, the sender, the evidence worker, the adapter and the report about a merchant's month, and the tests that must notice them. |
 | `scripts/db.ts`, `scripts/state.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk), its state file, and full verification with redacted, scanned evidence. |
 | `scripts/unsafe-variants.ts` | Runs each unsafe variant in a disposable copy of the database, and of the sources if it changes those, several at a time, and retains the counterexamples. |
 | `scripts/pg-tests.ts` | Runs each file of the PostgreSQL tests against its own copy of the database, several at a time. |
+| `scripts/month-check.ts` | Makes that report from a folder with a merchant's files, or from an invented month (`npm run month`). |
 | `scripts/components.ts` | Compares the list of components with what the repository names, and writes the software bill of materials. |
 | `docs/` | Evidence, traceability, the unsafe-variant counterexamples and the list of components with their licenses. |
 | `.github/workflows/verify.yml` | CI: the four parts of `npm run verify` side by side, with the Docker engine, on every push to `main` and every pull request. |
@@ -655,6 +658,42 @@ Commands run in READ COMMITTED with explicit locks, each as one message that the
 - The certification (`tests/contract/certification.ts`) speaks to a processor only through its adapter and tries each of the eight guarantees. It can refute one, never prove it: `YES` also needs the processor's own document. With a processor that breaks a guarantee, the same story ends without harm when provisioning recorded the result, and shows the harm when it recorded a wrong `YES`.
 
 **Errors.** `VR401` binding/purpose, or a service login approving or rejecting a payout, `VR402` funds or budget, `VR403` scope (the caller's tenant, an API login's scopes, or a withdrawal by anyone but the maker), `VR409` conflict, `VR410` expired, `VR412` state, `VR422` input, `VR423` paused/frozen/stale epoch/role or settlement destination not in force (none approved, or the latest still cooling), no complete statement of the processor's account within the book's limit, no integration with the processor in force or one without a guarantee that every payment needs, a cancellation of a restored batch or a resume or unfreeze during a recovery, a claim of notifications or a question about a payment before the tenant has resumed after one, a question about a payment that a receipt shows and the ledger lacks, a deficit or recovery gap, a settlement still to be rebuilt, an order or a settlement batch still to be reconstructed or a debit that waits for one, or a decision on a batch proposal whose batch may have been committed on the lost primary, `VR428` same person, `VR500` invariant. The full list is in `contracts/errors.json`.
+
+## A month of a merchant's payments
+
+This program is not a part of the kernel. The foundation asks for an experiment with merchants before a gateway is built: a month of order events, provider statements, bank settlements, incident work and fees, replayed in a read-only process ("Paid merchant experiment and falsifiable advantage"). `npm run month` makes the report for it from files that a merchant exported. It needs no database, no network and no login, and it changes nothing at the merchant's.
+
+```bash
+npm run month -- --example
+npm run month -- /path/to/the/merchants/folder
+```
+
+The first line does it for an invented month, in `.tmp/month-example/`. Two files are written beside the merchant's own: `report.html`, one page to read, print or send, and `findings.csv`, a line for each finding with an empty column for what the team finds out.
+
+**What it needs.** A folder that lies in no git repository, with `month.json` and these files, as CSV in UTF-8:
+
+| File | Columns | What it is |
+|---|---|---|
+| orders | `order_id`, `transaction_id`, `kind`, `amount`, `created_at`, `status`; if there are any `finished_at`, `order_amount`, `provider`, `currency` | Every attempt to pay or to collect, as the merchant's own system tells it. `order_amount` is what the whole order asks for, when it is paid in parts. |
+| statement | `time`, `transaction_id`, `type`, `amount`; if there are any `balance`, `fee`, `currency` | The processor's account from the day before the month until about three days after it. With a balance on every line it can prove that a payment is not there. Without, it proves nothing. |
+| bank (may be left out) | `date`, `amount`; if there are any `reference`, `currency` | What arrived at the merchant's bank. |
+| cases (may be left out) | `transaction_id`, `minutes` | The payments that the team had to look into, and how long that took. |
+
+- `month.json` names the merchant, the provider, the month, the currency and the files; the example shows it. Where a file calls a column otherwise, `columns` says so. `kinds`, `statuses` and `types` say what the words of a file mean. `"format": "pawapay"` knows the columns and types of pawaPay's statement from its public documentation. No real file has been read yet.
+- `from` and `to` of a file are the days for which it was exported. `opening` and `closing` are the balances of the account before the first of them and after the last, as somebody has read them at the processor. Without them, lines could be missing at the ends.
+- `team_hour` is what an hour of the team costs, and `settlement_days` within how many days a settlement has to be at the bank. A payment that is not on the statement after `hours_to_show`, 24 if nobody says otherwise, counts as not there.
+- Times need the hour and the minute, and are UTC unless they name a zone. The merchant's clock and the processor's may differ by five minutes. For the bank a day is enough.
+- One report is about one account in one currency. Orders of another provider or currency are left out, and the page says how many.
+
+**What it says.** Each payment of the month stands in one of four places: the merchant's records and the account agree, they contradict each other, the merchant's system has no final answer, or the files cannot prove it.
+
+- A finding is proved only if nothing about the payment can be missing from the statement. Every line has to begin at the balance at which the one before it ended. Where it does not, lines are missing, and no payment that was ordered before is proved. The same holds for the last hours of a statement, for a payment that was ordered before it begins, for payouts if the account shows no payout at all, and while a movement of the same amount belongs to nobody. The report says for each why it is not proved and what would settle it.
+- What it finds: payouts that left twice, that failed and left nevertheless, that are paid and never left or came back; deposits that were counted without money, that arrived unnoticed or twice, or were taken back; other amounts; payments without an answer, and what the account shows of them; movements without an order; and corrections by the provider.
+- Whether each settlement reached the bank, in time and whole, or came back to the account. What names a settlement belongs to it; the rest is matched by its amount, in the order of time. What each successful payment cost, in fees and in the team's time. And for how many of the team's cases the statement had the answer already, which is the most that anybody could have saved with it.
+
+**What it refuses.** A type, a status or a setting that nobody has explained. An amount or a time that can be read in two ways, such as `1,250` or `05/11/2026`, and a line in another currency. An ID that a spreadsheet has shortened, or two different rows with one ID. Names, phone numbers, addresses, cards and passwords, which it does not need. And files that do not belong together, in which most payments or every settlement would look lost, or like nobody's. It says in which file, column and line, and does not repeat the value. It does not replace a `findings.csv` in which somebody has written.
+
+**What it cannot say.** Whether the money reached the player's phone. Whether the bank's file is whole: it has no balances, so a receipt that is missing from it looks like a settlement that never arrived. What came back after the end of the statement. What is in neither file. And two missing lines that stood next to each other and cancel each other out leave no trace, and change no sum.
 
 ## Not in P0
 

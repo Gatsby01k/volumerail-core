@@ -12,7 +12,8 @@
 // group back SELECT on a whole table, as a careless later grant would. An index edit drops an index, or puts
 // another one in its place, and a statistics edit lets plans expect a merchant, or an account, of average size in a table again:
 // nothing becomes wrong, only slower with every day of work. A source edit changes a file of the sender, the
-// evidence worker or the adapter in a copy of the sources, or a migration, for a probe that makes a new database from them.
+// evidence worker, the adapter or the report about a merchant's month in a copy of the sources, or a migration, for a probe that
+// makes a new database from them.
 
 export interface FunctionEdit {
   kind: 'function';
@@ -146,6 +147,7 @@ const T = {
   durability: 'tests/postgres/durability.test.ts',
   client: 'tests/unit/kernel-client.test.ts',
   worker: 'tests/unit/evidence-worker.test.ts',
+  month: 'tests/unit/month-check.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -787,6 +789,36 @@ const PENDING_STAYS_OPEN = { file: T.orderReconstruction, test: 'a debit waits w
 const WORKER_PAGES = { file: T.worker, test: 'it asks again about all that is open' };
 const WORKER_STATEMENT = { file: T.worker, test: 'a statement is not compared while a command for one of its lines fails' };
 const UPGRADED_EVIDENCE = { file: T.migrations, test: '0056 applies over evidence in every state' };
+
+// The report about one month of a merchant's payments. It reads files and no database.
+const MONTH = {
+  csv: 'modules/month-check/csv.ts', files: 'modules/month-check/files.ts', statement: 'modules/month-check/statement.ts',
+  check: 'modules/month-check/check.ts', page: 'modules/month-check/page.ts', script: 'scripts/month-check.ts',
+} as const;
+const UNKNOWN_IS_NO_SUCCESS = 'Paid merchant experiment: "Missing source coverage counts as unknown, not a success"';
+const UNKNOWN_IS_NOT_FAILED = 'Paid merchant experiment: "Never label an unknown payment as failed to improve conversion"';
+const LABELLED = 'Paid merchant experiment: "Independently label disagreements"';
+const NO_IDENTITY = 'Paid merchant experiment: "No customer credentials or unnecessary full identity data"';
+const FEWER_MINUTES = 'Paid merchant experiment: "at least 30% fewer investigation minutes at equal or better financial accuracy"';
+const ESCAPED_EXPORTS = 'Threat model, report injection: "escaped exports"';
+const SUSPENSE = 'Financial specification: "Unknown records go to suspense"';
+const STAYS_TRUE = { file: T.month, test: 'what the report calls proved stays true when lines are missing from the statement' };
+const NOT_PROVED = { file: T.month, test: 'a payment is not proved, and the report says why' };
+const FROM_BALANCE_TO_BALANCE = { file: T.month, test: 'a missing line is noticed by the balances' };
+const EVERY_DISAGREEMENT = { file: T.month, test: 'every way in which the two sides can disagree has its name and its sum' };
+const MADE_AGAIN = { file: T.month, test: 'a payout that was made again counts once as paid twice' };
+const REFUSED_FILES = { file: T.month, test: 'what is not known, not needed or not whole is refused' };
+const FOREIGN_FILES = { file: T.month, test: 'files that do not belong together are refused' };
+const READ_IN_TWO_WAYS = { file: T.month, test: 'an amount or a time that can be read in two ways is not read' };
+const AT_THE_BANK = { file: T.month, test: 'settlements are found at the bank by their reference or their sum' };
+const SAME_AMOUNT = { file: T.month, test: 'settlements of the same amount are told apart' };
+const BANK_SAYS = { file: T.month, test: 'of the bank the page says only what the bank' };
+const SAID_FIRST = { file: T.month, test: 'the page says first what is proved' };
+const TRUE_AND_ADDS_UP = { file: T.month, test: 'whatever went and came back, the finding is true of it' };
+const ONLY_TEXT = { file: T.month, test: 'nothing from a file can act in the page or in a spreadsheet' };
+const TIME_OF_THE_TEAM = { file: T.month, test: 'time counts as answered only where the statement had the answer' };
+const NEVER_COMMITTED = { file: T.month, test: 'a folder that git could commit is refused' };
+const NOTES_STAY = { file: T.month, test: 'a new run never erases what the team has written into the list' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -10908,6 +10940,448 @@ const LISTED: UnsafeVariant[] = [
       replace: 'this.last = rows.at(-1) ?? this.last; // UNSAFE: the answer is known',
     }],
     probes: [A_FEW_CREDITS, NOBODY_HEARD],
+    expect: 'killed',
+  },
+  {
+    id: 'U801',
+    title: 'Missing lines of a statement are shown, and then forgotten',
+    property: 'A payment is proved only if every later line of the statement is there',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: "if (gaps.some((g) => g.to >= earliest)) return 'gap';",
+      replace: '// UNSAFE: a gap says nothing about a payment',
+    }],
+    probes: [STAYS_TRUE, NOT_PROVED],
+    expect: 'killed',
+  },
+  {
+    id: 'U802',
+    title: 'Missing lines of a statement matter only to the payments ordered in that very moment',
+    property: 'A payment is proved only if every later line of the statement is there: it could have come back, or left again',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: 'gaps.some((g) => g.to >= earliest)',
+      replace: 'gaps.some((g) => g.from <= ordered && g.to >= earliest) /* UNSAFE: only the gap around it */',
+    }],
+    probes: [STAYS_TRUE],
+    expect: 'killed',
+  },
+  {
+    id: 'U803',
+    title: 'A statement speaks for the payments of its last hours',
+    property: 'A payment that was ordered shortly before the statement ends is not called lost, failed or right',
+    foundation: UNKNOWN_IS_NOT_FAILED,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: "return Math.max(ordered, finished) + hoursToShow * HOUR > to ? 'late' : undefined;",
+      replace: 'return undefined; // UNSAFE: what is not there yet will not come',
+    }],
+    probes: [STAYS_TRUE, NOT_PROVED],
+    expect: 'killed',
+  },
+  {
+    id: 'U804',
+    title: 'A list of movements without balances is taken to be whole',
+    property: 'Without balances nobody would notice a missing line, so nothing is proved',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: "if (!balances) return 'balances';",
+      replace: '// UNSAFE: the provider sends all of it',
+    }],
+    probes: [NOT_PROVED, SAID_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U805',
+    title: 'Nobody looks whether the last line leads to the last balance',
+    property: 'Lines that are missing at the end of the statement are noticed, as those in the middle are',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: 'if (closed && current !== settings.closing) missing(settings.to, settings.closing!);',
+      replace: '// UNSAFE: the file ends where the month ends',
+    }],
+    probes: [FROM_BALANCE_TO_BALANCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U806',
+    title: 'Each line of the file is a movement, also one that stands in it twice',
+    property: 'Two exports that overlap count each movement once',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: 'if (seen.has(same(l))) repeated.push(l.line);\n      else moment.push(l);',
+      replace: 'moment.push(l); // UNSAFE: the provider writes nothing twice',
+    }],
+    probes: [FROM_BALANCE_TO_BALANCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U807',
+    title: 'A return that names no payout concerns no payout',
+    property: 'A payout is not called lost while a return of the same amount belongs to nobody',
+    foundation: UNKNOWN_IS_NOT_FAILED,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: '  suspect(all, strangers, settings.hoursToShow * HOUR);',
+      replace: '  // UNSAFE: a movement without an order concerns no order',
+    }],
+    probes: [NOT_PROVED],
+    expect: 'killed',
+  },
+  {
+    id: 'U808',
+    title: 'A type of movement that nobody has explained is a correction',
+    property: 'What the settings do not name is refused, and not guessed',
+    foundation: SUSPENSE,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: "const kind = types[cell('type')];",
+      replace: "const kind = types[cell('type')] ?? 'other'; // UNSAFE: whatever it is, it is not a payment",
+    }],
+    probes: [REFUSED_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U809',
+    title: 'A status that nobody has explained means that the payment failed',
+    property: 'Only the merchant says which of its statuses mean paid, failed or still open',
+    foundation: UNKNOWN_IS_NOT_FAILED,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: "const said = statuses[cell('status')];",
+      replace: "const said = statuses[cell('status')] ?? 'failed'; // UNSAFE: what is not paid has failed",
+    }],
+    probes: [REFUSED_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U810',
+    title: 'A payout without an answer that is not on the account is settled',
+    property: 'A payment without a final answer stays open, also when no money has left',
+    foundation: UNKNOWN_IS_NOT_FAILED,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: "open: { nothing: 'OPEN_NEVER_LEFT',",
+      replace: "open: { nothing: 'AGREED', /* UNSAFE: no money has left, so it has failed */",
+    }],
+    probes: [EVERY_DISAGREEMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U811',
+    title: 'Names, phone numbers and passwords in a merchant\'s files are read',
+    property: 'Personal data and secrets, which the check does not need, are refused',
+    foundation: NO_IDENTITY,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: '    if (strict.includes(name)) return [];',
+      replace: '    return []; // UNSAFE: whatever the merchant sends is read',
+    }],
+    probes: [REFUSED_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U812',
+    title: 'A message repeats the value that nobody has explained',
+    property: 'A refusal names the file, the column and the line, and no number that could belong to a person',
+    foundation: NO_IDENTITY,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: "&& !/\\d{6}/.test(value) ? JSON.stringify(value) : 'one of the values';",
+      replace: '|| true ? JSON.stringify(value) : value; // UNSAFE: it helps to see the value',
+    }],
+    probes: [REFUSED_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U813',
+    title: 'An order ID can write into the page',
+    property: 'Nothing that a file holds is more than text in the report',
+    foundation: ESCAPED_EXPORTS,
+    edits: [{
+      kind: 'source', file: MONTH.page,
+      find: "const h = (text: string): string => text.replace(/[&<>\"']/g, (c) => `&#${c.charCodeAt(0)};`);",
+      replace: 'const h = (text: string): string => text; // UNSAFE: an ID is only an ID',
+    }],
+    probes: [ONLY_TEXT],
+    expect: 'killed',
+  },
+  {
+    id: 'U814',
+    title: 'An order ID can be a formula in the list',
+    property: 'Nothing that a file holds is more than text in a spreadsheet',
+    foundation: ESCAPED_EXPORTS,
+    edits: [{
+      kind: 'source', file: MONTH.csv,
+      find: "const safe = /^[=+\\-@\\t\\r]/.test(value) && !/^-?\\d+(?:\\.\\d+)?$/.test(value) ? `'${value}` : value;",
+      replace: 'const safe = value; // UNSAFE: a list has no formulas',
+    }],
+    probes: [ONLY_TEXT],
+    expect: 'killed',
+  },
+  {
+    id: 'U815',
+    title: 'Files that do not belong together give a report in which every payment is lost',
+    property: 'If most paid orders are not on the statement, the files are wrong, and not the payments',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: 'if (paid.length >= 10 && there.length * 2 < paid.length) {',
+      replace: 'if (false) { // UNSAFE: what is not found is lost',
+    }],
+    probes: [FOREIGN_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U816',
+    title: 'An order that was paid in parts was paid twice',
+    property: 'Only what goes beyond the whole order is a surplus',
+    foundation: LABELLED,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: 'const d = i.order.debt ?? i.order.amount;',
+      replace: 'const d = i.order.amount; /* UNSAFE: an order is one payment */',
+    }],
+    probes: [MADE_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U817',
+    title: 'A settlement is missing as soon as the bank does not show it',
+    property: 'A settlement is called missing only when it had the time to arrive',
+    foundation: UNKNOWN_IS_NOT_FAILED,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: "(days <= (due ?? 3) ? 'early' : 'missing')",
+      replace: "'missing' /* UNSAFE: what is not there is lost */",
+    }],
+    probes: [AT_THE_BANK],
+    expect: 'killed',
+  },
+  {
+    id: 'U818',
+    title: 'Without a file of the bank every settlement has arrived',
+    property: 'What no file shows is unknown',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: "!bank ? 'unknown'",
+      replace: "!bank ? 'received' /* UNSAFE: it left, so it arrived */",
+    }],
+    probes: [AT_THE_BANK, SAID_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U819',
+    title: 'Of two orders with one transaction ID the first is taken',
+    property: 'Two rows that tell different stories of one payment are refused',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: "complain('transaction_id', 'the ID stands on an earlier line too, and the two lines do not say the same');",
+      replace: 'continue; // UNSAFE: the first is as good as the second',
+    }],
+    probes: [REFUSED_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U820',
+    title: 'A comma always separates thousands',
+    property: 'An amount that can be read in two ways is not read',
+    foundation: NO_TOLERANCE,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: '  const m = /^([+-]?)(\\d{1,3}(?:,\\d{3})+(?=\\.)|\\d{1,30})(?:\\.(\\d{1,12}))?$/.exec(text);',
+      replace: '  const m = /^([+-]?)(\\d{1,3}(?:,\\d{3})+|\\d{1,30})(?:\\.(\\d{1,12}))?$/.exec(text); // UNSAFE: 1,250 is a thousand and more',
+    }],
+    probes: [READ_IN_TWO_WAYS],
+    expect: 'killed',
+  },
+  {
+    id: 'U821',
+    title: 'The first sentence counts also what the files do not prove',
+    property: 'The report says first what is proved, and calls nothing else a finding',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.page,
+      find: 'const doubtful = [...by.contradicted ?? [], ...by.open ?? []].filter((i) => i.amount > 0n);',
+      replace: 'const doubtful = items.filter((i) => i.amount > 0n); // UNSAFE: a larger number is a better one',
+    }],
+    probes: [SAID_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U822',
+    title: 'The statement had the answer to every question of the team',
+    property: 'Only time that the statement could have saved counts as such: not that for a payment without a final answer, or one '
+            + 'that is not proved',
+    foundation: FEWER_MINUTES,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: "i !== undefined && !i.doubt && i.code !== 'OPEN_LEFT'",
+      replace: 'i !== undefined /* UNSAFE: it is on the statement, or it is not */',
+    }],
+    probes: [TIME_OF_THE_TEAM],
+    expect: 'killed',
+  },
+  {
+    id: 'U823',
+    title: 'A merchant\'s files may lie in a git repository',
+    property: 'A folder that git could commit is refused: the data of a merchant must never be published',
+    foundation: NO_IDENTITY,
+    edits: [{
+      kind: 'source', file: MONTH.script,
+      find: '  const path = relative(ROOT, folder);',
+      replace: '  if (folder) return false; // UNSAFE: whoever runs it knows where the files lie\n  const path = relative(ROOT, folder);',
+    }],
+    probes: [NEVER_COMMITTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U824',
+    title: 'A new run writes a new list over the notes of the team',
+    property: 'What the team has found out is never erased',
+    edits: [{
+      kind: 'source', file: MONTH.script,
+      find: '  if (noted(resolve(path, LIST))) throw',
+      replace: '  if (false) throw /* UNSAFE: the list is made by this program */',
+    }],
+    probes: [NOTES_STAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U825',
+    title: 'A payment that came back twice is called money that left',
+    property: 'A finding is true of what the account shows, and what is at stake is the difference between the two sides',
+    foundation: LABELLED,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: "net < 0n && went.length > 0 ? 'OTHER_AMOUNT' : (order.kind",
+      replace: '/* UNSAFE: nobody gives back more than they got */ (order.kind',
+    }],
+    probes: [TRUE_AND_ADDS_UP],
+    expect: 'killed',
+  },
+  {
+    id: 'U826',
+    title: 'A settlement that came back takes the receipt of another one',
+    property: 'What came back to the account did not reach the bank, so the receipt there belongs to another settlement of the same amount',
+    foundation: LABELLED,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: '  const returns = (s: StatementLine): void => { open.delete(s); back.add(s); };',
+      replace: '  const returns = (s: StatementLine): void => { back.add(s); }; // UNSAFE: a receipt of its amount is still taken for its own',
+    }],
+    probes: [SAME_AMOUNT],
+    expect: 'killed',
+  },
+  {
+    id: 'U827',
+    title: 'What the bank\'s file does not show is called proved',
+    property: 'Without balances nobody can see whether the bank\'s file is whole, so a missing receipt proves nothing',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.page,
+      find: "x.outcome === 'missing' || x.outcome === 'differs' ? 'no: ",
+      replace: "false /* UNSAFE: the bank would have shown it */ ? 'no: ",
+    }],
+    probes: [BANK_SAYS],
+    expect: 'killed',
+  },
+  {
+    id: 'U828',
+    title: 'The bank\'s file of another account makes every settlement look lost',
+    property: 'If the bank\'s file has none of the settlements, the file is wrong, and not the settlements',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: "if (files.bank?.length && due.length >= 3 && due.every((s) => s.outcome === 'missing')) {",
+      replace: 'if (false) { // UNSAFE: what is not at the bank is lost',
+    }],
+    probes: [FOREIGN_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U829',
+    title: 'Orders that are missing from the merchant\'s file make the payments look like nobody\'s',
+    property: 'If most payouts or deposits on the statement have no order, the file of the orders is wrong, and not the payments',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: 'if (nobody >= 10 && nobody * 2 > some) {',
+      replace: 'if (false) { // UNSAFE: each of them is one that nobody ordered',
+    }],
+    probes: [FOREIGN_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U830',
+    title: 'The two clocks are taken as one',
+    property: 'The merchant\'s clock may be some minutes ahead of the processor\'s, so a line that is missing just before an order may be the one of its payment',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: 'export const CLOCKS = 5 * 60_000;',
+      replace: 'export const CLOCKS = 0; // UNSAFE: every clock in the world shows the same second',
+    }],
+    probes: [NOT_PROVED],
+    expect: 'killed',
+  },
+  {
+    id: 'U831',
+    title: 'A day without an hour is taken for its first second',
+    property: 'What has only a day says nothing about what came before or after it on that day, so it proves nothing',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: "const parseMoment = (text: string): number | undefined => (text.includes(':') ? parseTime(text) : undefined);",
+      replace: 'const parseMoment = parseTime; // UNSAFE: midnight will do',
+    }],
+    probes: [REFUSED_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U832',
+    title: 'What was sent long after it was ordered is called missing too early',
+    property: 'A payment may leave until the merchant\'s system had its answer, so the statement has to go on for some time after that',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: 'Math.max(ordered, finished) + hoursToShow * HOUR > to',
+      replace: 'ordered + hoursToShow * HOUR > to /* UNSAFE: it left when it was ordered */',
+    }],
+    probes: [NOT_PROVED],
+    expect: 'killed',
+  },
+  {
+    id: 'U833',
+    title: 'The account of the deposits proves that every payout is lost',
+    property: 'An account without any payout is perhaps not the one from which the payouts are paid, so it proves nothing about them',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.check,
+      find: "kinds.has(o.kind) ? account.doubt(o.created, o.finished) : 'account'",
+      replace: 'account.doubt(o.created, o.finished) /* UNSAFE: there is only one account */',
+    }],
+    probes: [NOT_PROVED],
+    expect: 'killed',
+  },
+  {
+    id: 'U834',
+    title: 'Amounts in another currency are added up with the others',
+    property: 'An amount in another currency than that of the report is left out with its order, and refused on the account and at the bank',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: "const foreign = (written: string): boolean => written !== '' && written.toUpperCase() !== currency.toUpperCase();",
+      replace: 'const foreign = (_written: string): boolean => false; // UNSAFE: money is money',
+    }],
+    probes: [REFUSED_FILES],
     expect: 'killed',
   },
 ];

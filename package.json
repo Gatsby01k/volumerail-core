@@ -17,6 +17,7 @@
     "test:pg": "node scripts/pg-tests.ts",
     "load": "node --test tests/load/declared.test.ts",
     "unsafe": "node scripts/unsafe-variants.ts",
+    "month": "node scripts/month-check.ts",
     "test": "node scripts/verify.ts",
     "verify": "node scripts/verify.ts"
   },

@@ -327,7 +327,9 @@ describe('what became of the evidence', { concurrency: 6 }, () => {
     const ids = (l: Listed) => l.observations.map((x) => x.observation_id);
     const all = await listed(w, { all: true });
     assert.deepEqual([ids(all), all.more], [[...[notYet, longDue].sort(), later, ...[soon, due].sort(), never], false], 'two came at the same moment');
-    assert.deepEqual(ids(await listed(w)), ids(all).filter((id) => id !== later && id !== notYet));
+    const dueNow = ids(await listed(w));
+    assert.deepEqual([later, notYet].map((id) => dueNow.includes(id)), [false, false], 'not due yet');
+    assert.deepEqual(dueNow, ids(all).filter((id) => id !== later && id !== notYet));
     const { tried_at, received_at, ...first } = all.observations.at(-1)!;
     assert.deepEqual([first, tried_at], [{ observation_id: never, assertion: 'COLLECTION_RELEASE', attempts: 0, code: null }, null]);
     assert.match(received_at, /^\d{4}-\d\d-\d\dT[\d:.]+Z$/);

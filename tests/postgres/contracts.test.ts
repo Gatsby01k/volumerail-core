@@ -20,6 +20,7 @@ interface Integration {
   guarantees: Record<string, { asked_by: string[] }>; instruction: { fields: Record<string, string> };
   send: { commands: Command[]; fields: Record<string, string>; answer: string[] };
   evidence: { sources: object; authenticity: object; assertions: Record<string, { needs: string[]; refuses?: string[] }> };
+  questions: { about: Record<string, { evidence: string[] }> };
   statement: { fields: string[]; line_event_types: string[] }; dispatch_receipt: { fields: string[] }; events: string;
 }
 interface Events { events: Record<string, { resource: string; schema_version: number }> }
@@ -185,6 +186,11 @@ describe('contracts', () => {
     for (const command of c.send.commands) assert.deepEqual(await parameters(command), Object.keys(c.send.fields), command);
     assert.deepEqual(await parameters('reconstruct_dispatch'), c.dispatch_receipt.fields);
     assert.equal(c.events, 'contracts/events.json');
+
+    // What no statement shows is lost with its message unless somebody asks for it. A settlement is said by the bank.
+    const answered = Object.values(c.questions.about).flatMap((q) => q.evidence);
+    assert.deepEqual(Object.keys(c.evidence.assertions).filter((a) => !c.statement.line_event_types.includes(a) && !answered.includes(a)),
+      ['BANK_CREDIT']);
 
     // What the database takes of each kind of evidence: with everything that it needs, and with nothing of that missing.
     const w = await merchantWorld();

@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { describe, test } from 'node:test';
 import type pg from 'pg';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
-import type { Observation, StatementLine } from '../../modules/execution/adapter.ts';
+import type { Observation, StatementExport, StatementLine } from '../../modules/execution/adapter.ts';
 import { EvidenceWorker, type Compared, type Taken } from '../../modules/execution/evidence.ts';
 import { send, type DispatchStore, type Receipt, type Sent, type Step } from '../../modules/execution/sender.ts';
 import { KernelError, type Kernel } from '../../modules/finance/kernel.ts';
@@ -19,7 +19,7 @@ import { FakeProcessor, type Course, type Guarantee } from '../contract/fake-pro
 import {
   admin, adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, beneficiary, copyDatabase, dropDatabase,
   financeFor, GUARANTEES, integrate, merchantWorld, nonZero, openEvidence, orderFacts, orderState, orderStates, proposeReconstruction, proposeResume,
-  proposeUnfreeze, provisioner, rejectsWith, scalar, STATEMENTS_BEGIN, uid, waitsForLock, worldIn, type Accepted, type FinancePair,
+  proposeUnfreeze, provisioner, rejectsWith, scalar, sleep, STATEMENTS_BEGIN, uid, waitsForLock, worldIn, type Accepted, type FinancePair,
   type MerchantWorld, type Proposed,
 } from './harness.ts';
 
@@ -86,11 +86,16 @@ const workerOf = (w: MerchantWorld, account: string): EvidenceWorker =>
 const said = (c: Link): Observation[] => c.processor.callbacks().flatMap((d) => c.adapter.received(d.headers, d.body));
 /** Every callback that is due arrives. */
 const hear = (c: Link): Promise<Taken[]> => c.worker.take(said(c));
-/** The worker asks about every payment that has not ended or whose fee is not known. */
+/** The worker asks about every payment that has not ended or whose fee is not known, and about money that cannot be used yet. */
 const ask = async (c: Link): Promise<Taken[]> => (await c.worker.ask(c.adapter)).taken;
 const now = (): string => new Date().toISOString();
+/** Everything until now. A movement in the millisecond in which a statement ends is not in it, so the last one has to be over. */
+const exported = async (c: Link): Promise<StatementExport> => {
+  while (now() <= (c.processor.movements.at(-1)?.time ?? '')) await sleep(1);
+  return c.adapter.statement(STATEMENTS_BEGIN, now());
+};
 const statement = async (c: Link) => {
-  const { lines, ...head } = await c.adapter.statement(STATEMENTS_BEGIN, now());
+  const { lines, ...head } = await exported(c);
   return { lines, ...await c.worker.statement({ ...head, lines }) };
 };
 const outcomes = (t: Taken[]): string[] => t.map((x) => `${x.assertion} ${x.outcome}`);
@@ -363,6 +368,49 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     await agrees(c);
   });
 
+  test('money of a payer that can be used is released although nobody heard that it can: no statement says so, and the worker asks. '
+     + 'What cannot be used yet stays pending, and one that gets no answer does not hold up the others', async () => {
+    const c = await link();
+    const first = c.processor.collect(5_000n, 100n, 0);
+    c.processor.collect(2_000n, 20n, 0);
+    c.processor.collect(700n, 0n, 0, { pending: true });
+    assert.deepEqual(await hear(c), []);
+    assert.equal((await statement(c)).compared.state, 'MATCHED');
+    assert.deepEqual(await nonZero(c.w.book), { P110: 7580n, M210: 7580n });
+    c.processor.silent.add(first.id);
+    const { taken, unanswered } = await c.worker.ask(c.adapter);
+    assert.deepEqual(outcomes(taken), ['COLLECTION_FEE ACTED', 'COLLECTION_RELEASE ACTED']);
+    assert.deepEqual(unanswered, [{ movement_ref: first.id, why: 'no answer' }]);
+    assert.deepEqual(await nonZero(c.w.book), { P100: 1980n, M200: 1980n, P110: 5600n, M210: 5600n });
+    c.processor.silent.clear();
+    assert.deepEqual(outcomes(await ask(c)), ['COLLECTION_FEE ACTED', 'COLLECTION_RELEASE ACTED']);
+    assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], unanswered: [] }, 'the last one cannot be used yet');
+    c.processor.later();
+    assert.deepEqual(await hear(c), [], 'nobody hears of that either');
+    assert.deepEqual(outcomes(await ask(c)), ['COLLECTION_RELEASE ACTED']);
+    assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], unanswered: [] });
+    await agrees(c);
+  });
+
+  test('the worker asks about a few credits at a time: each time about the next ones, and after the newest about the oldest again', async () => {
+    const c = await link();
+    const credits = Array.from({ length: 5 }, () => c.processor.collect(100n, 0n, 1, { pending: true }).id);
+    await hear(c);
+    const worker = new EvidenceWorker(c.w.evidence, c.w.recon, { perimeter_id: c.w.perimeter, account_ref: c.processor.account }, { credits: 2 });
+    let asked: number[] = [];
+    const adapter = Object.assign(Object.create(c.adapter) as FakeProcessorV1, {
+      queryCollection: (ref: string) => {
+        asked.push(credits.indexOf(ref));
+        return c.adapter.queryCollection(ref);
+      },
+    });
+    for (const round of [[0, 1], [2, 3], [4], [0, 1]]) {
+      asked = [];
+      assert.deepEqual(await worker.ask(adapter), { taken: [], unanswered: [] });
+      assert.deepEqual(asked, round);
+    }
+  });
+
   test('a session that ends while it recognises a payment says nothing against it: the worker asks again before it compares the '
      + 'statement, and finds no break', async () => {
     const c = await link();
@@ -486,7 +534,7 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     c.processor.deposit(5_000n);
     await reported();
     await go('300', { callbacks: 0 });
-    const s = await c.adapter.statement(STATEMENTS_BEGIN, now());
+    const s = await exported(c);
     await c.worker.statement(s);
     const complete = await scalar<string | null>(
       `SELECT (vr.statement_coverage(b, clock_timestamp())).complete_until::text FROM vr.book b WHERE b.book_id = $1`, [c.w.book]);
@@ -604,6 +652,45 @@ describe('a database that is restored from before a payment', () => {
     await agrees(r);
   });
 
+  test('money of a payer that could be used after the backup, and was paid out then, is there again: the message was acknowledged '
+     + 'before the loss, no statement repeats it, and the worker asks', async () => {
+    const primary = await copyDatabase('vr_primary');
+    const c = await link({ database: primary });
+    c.processor.collect(5_000n, 100n, 1, { pending: true });
+    await hear(c);
+    const backup = await copyDatabase('vr_backup', primary);
+    c.processor.later();
+    assert.deepEqual(outcomes(await hear(c)), ['COLLECTION_FEE ACTED', 'COLLECTION_RELEASE ACTED']);
+    const paid = await pay(c, '3000');
+    await dispatched(c, paid);
+    const facts = await orderFacts(adminFor(primary), paid.order_id);
+    await dropDatabase(primary);
+
+    const w = await worldIn(c.w, backup);
+    const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    const f = await financeFor(w.tenant, backup);
+    const prov = await provisioner(backup);
+    const { recovery_id } = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['primary lost; restored from the last backup']);
+    const [receipt] = [...c.notes.receipts.values()];
+    const { receipt_id } = await w.recon.call<{ receipt_id: string }>('reconstruct_dispatch',
+      Object.fromEntries(Object.entries(receipt!).map(([k, v]) => [`p_${k}`, v])));
+    await prov.call('prov_complete_recovery_inventory', [recovery_id, 1]);
+    await approveResume(f.checkerB, await proposeResume(w));
+    // The statement brings the debit, which waits for its payment, and the payment waits for the money that it rested on.
+    await statement(r);
+    assert.deepEqual(await openEvidence(w, r.db), ['EXECUTED PENDING_RECONSTRUCTION']);
+    const missing = await proposeReconstruction(f.makerA, receipt_id, facts);
+    await rejectsWith(approveReconstruction(f.checkerB, missing), 'VR402', /available/);
+    assert.deepEqual(await nonZero(w.book, r.db), { P110: 4900n, M210: 4900n });
+    assert.deepEqual(outcomes(await ask(r)), ['COLLECTION_FEE ACTED', 'COLLECTION_RELEASE ACTED']);
+    await approveReconstruction(f.checkerB, missing);
+    assert.deepEqual(outcomes(await r.worker.retry({ all: true })).filter((x) => x.startsWith('EXECUTED')), ['EXECUTED ACTED']);
+    await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
+    await ask(r);
+    assert.equal((await statement(r)).compared.state, 'MATCHED');
+    await agrees(r);
+  });
+
   test('and nobody began a recovery: what the notes know as sent is held as in flight and not sent again, and the processor decides', async () => {
     const primary = await copyDatabase('vr_primary');
     const c = await link({ database: primary, breaks: ['SAME_REQUEST_ONCE'], answers: { SAME_REQUEST_ONCE: 'NO' } });
@@ -646,6 +733,9 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
   const int = (lo: number, hi: number): number => lo + Math.floor(rnd() * (hi - lo + 1));
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
   const ben = await beneficiary(c.w);
+  // The account is not empty at the beginning. In a short run most steps would wait for money otherwise.
+  c.processor.deposit(5_000n);
+  await hear(c);
   const course = (): Course => ({
     request: pick(['arrives', 'arrives', 'arrives', 'late', 'lost']), answer: pick(['arrives', 'arrives', 'lost']),
     ...(rnd() < 0.1 ? { stopped: pick([400, 409, 500, 503]) } : {}),
@@ -713,12 +803,12 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
   };
 
   for (let i = 0; i < length; i++) {
-    const what = pick(['money in', 'paid out', 'paid out', 'paid out', 'resend', 'resend', 'paid again', 'heard', 'heard', 'asked', 'time passed',
-                       'statement', 'came back', 'posted']);
+    const what = pick(['money in', 'money in', 'paid out', 'paid out', 'paid out', 'resend', 'resend', 'paid again', 'paid again', 'heard', 'heard',
+                       'asked', 'time passed', 'statement', 'came back', 'came back', 'posted', 'posted']);
     steps.push(what);
     if (what === 'money in') {
       if (rnd() < 0.5) c.processor.deposit(BigInt(int(1, 5000)), int(0, 2));
-      else c.processor.collect(BigInt(int(100, 5000)), BigInt(int(0, 20)), int(1, 2));
+      else c.processor.collect(BigInt(int(100, 5000)), BigInt(int(0, 20)), int(0, 2), { pending: rnd() < 0.3 });
       seen.add(what);
     } else if (what === 'paid out') {
       const p = await unless(pay(c, String(int(1, 1500)), { cap: '50', ben }));
@@ -764,6 +854,7 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
         seen.add(what);
       }
     } else if (what === 'posted') {
+      await agreesButForReturns(await statement(c)); // two people post only what a statement shows
       if (await postReturns(c, f)) seen.add(what);
     } else {
       await agreesButForReturns(await statement(c));
@@ -784,6 +875,9 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
   await deliver(undelivered.length + 1000);
   await ask(c);
   await agreesButForReturns(await statement(c));
+  // The statement brought the credits that nobody had heard of. When their money can be used it does not say.
+  c.processor.later();
+  await ask(c);
   await postReturns(c, f);
   const s = await statement(c);
   assert.deepEqual([s.compared.state, s.compared.gaps, await openEvidence(c.w)], ['MATCHED', [], []]);

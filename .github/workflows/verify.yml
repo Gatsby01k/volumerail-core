@@ -42,6 +42,10 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Verify
         run: npm run verify -- --part=${{ matrix.part }}
+      # After the tests, and also if they failed: neither hides what the other found.
+      - name: Check the registry's signatures of the packages, and its advisories about them
+        if: ${{ !cancelled() && matrix.part == 'tests' }}
+        run: npm audit signatures && npm audit
       - name: Keep the redacted evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

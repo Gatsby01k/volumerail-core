@@ -117,6 +117,16 @@ export class FakeProcessorV1 implements Adapter {
              observations: this.facts({ ...said, type: 'payout' }, `query:${sha256(a.body)}`, 'STATUS_QUERY', a.body, 'VERIFIED') };
   }
 
+  async queryCollection(movementRef: string): Promise<Answer> {
+    const a = await this.http.request({ method: 'GET', path: `/v1/collections/${encodeURIComponent(movementRef)}` });
+    const said = a.status === 200 ? parse(a.body) : null;
+    if (said?.movementId !== movementRef) return { found: false, observations: [] };
+    // RELEASED is the only word that says that the money can be used.
+    if (said.status !== 'RELEASED') return { found: true, observations: [] };
+    return { found: true, observations: this.facts({ ...said, type: 'collection.released' }, `query:${sha256(a.body)}`, 'STATUS_QUERY',
+                                                   a.body, 'VERIFIED') };
+  }
+
   async statement(from: string, to: string): Promise<StatementExport> {
     const pages: { raw: string; page: Json }[] = [];
     let exportId: string | null = null;

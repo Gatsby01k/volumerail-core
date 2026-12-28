@@ -1,10 +1,11 @@
 // Full verification, local or in CI (.github/workflows/verify.yml):
 //   1. typecheck  2. unit tests  3. fresh PostgreSQL 18 (127.0.0.1, data in memory) + bootstrap
-//   + migrations  4. PostgreSQL acceptance tests  5. unsafe variants (scripts/unsafe-variants.ts)
-//   6. evidence in .tmp/evidence/, redacted and scanned  7. remove the database
+//   + migrations  4. PostgreSQL acceptance tests (scripts/pg-tests.ts)  5. unsafe variants
+//   (scripts/unsafe-variants.ts), both on copies of that database, several at a time
+//   6. evidence in .tmp/evidence/, redacted and scanned, with a bill of materials  7. remove the database
 //
 //   node scripts/verify.ts            everything, database removed at the end (also on failure)
-//   node scripts/verify.ts --reuse    run tests against the database started by `npm run db:up`
+//   node scripts/verify.ts --reuse    run tests against copies of the database started by `npm run db:up`
 //   node scripts/verify.ts --keep     keep the fresh database afterwards (remove with `npm run db:down`)
 //   node scripts/verify.ts --part=tests             steps 1 to 4 only
 //   node scripts/verify.ts --part=variants-1-of-3   a third of step 5 only
@@ -27,8 +28,10 @@ import { fileURLToPath } from 'node:url';
 import { format } from 'node:util';
 import { loadMigrations } from '../db/migrate.ts';
 import { marker, Redactor, type Finding } from '../modules/redaction/redact.ts';
+import { billOfMaterials, named, otherThanListed, type Server } from './components.ts';
 import { down, readState, serverLog, serverRunning, up, type DbState } from './db.ts';
-import { changedVariants, keepPristine, parseShare, renderDoc, runUnsafeVariants } from './unsafe-variants.ts';
+import { runPgTests } from './pg-tests.ts';
+import { changedVariants, parseShare, renderDoc, runUnsafeVariants } from './unsafe-variants.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const EVIDENCE = resolve(ROOT, '.tmp/evidence');
@@ -147,6 +150,7 @@ function report(s: Scan): string[] {
   ];
 }
 
+const parts = named(); // docs/components.json and what the repository names: a list that cannot be read ends the run here
 rmSync(EVIDENCE, { recursive: true, force: true }); // evidence of this run only
 mkdirSync(EVIDENCE, { recursive: true });
 console.log(`redaction canary for this run: ${canary}`);
@@ -164,7 +168,6 @@ if (!share) {
 }
 
 let state: DbState | undefined;
-let pristine: DbState | undefined;
 try {
   if (reuse) {
     if (!serverRunning()) throw new Error('no running database: run `npm run db:up` first or drop --reuse');
@@ -172,18 +175,20 @@ try {
   } else {
     console.log('\n=== database: fresh server ===');
     state = await up();
-    pristine = await keepPristine(state);
   }
   redactor.addSecret(state.superPassword);
   redactor.addSecret(state.migratorPassword);
-  if (!share) {
-    const pgJunit = resolve(EVIDENCE, 'postgres.junit.xml');
+  if (!share && failed) {
+    results.postgres = 'skipped: an earlier step failed';
+  } else if (!share) {
+    console.log('\n=== postgres acceptance tests ===');
     const started = Date.now();
-    failed ||= (await step('postgres acceptance tests', process.execPath, ['--test', '--test-concurrency=1', '--test-timeout=180000',
-      '--test-reporter=spec', '--test-reporter-destination=stdout', '--test-reporter=junit',
-      `--test-reporter-destination=${pgJunit}`, 'tests/postgres/*.test.ts'])) !== 0;
-    redactFile(pgJunit);
-    results.postgres = { ...junitCounts(pgJunit), seconds: Math.round((Date.now() - started) / 1000) };
+    const run = await runPgTests(state, console.log, [], { ...process.env, VR_REDACTION_CANARY: canary });
+    const seconds = Math.round((Date.now() - started) / 1000);
+    writeEvidence('postgres.junit.xml', run.junit);
+    results.postgres = { ...junitCounts(resolve(EVIDENCE, 'postgres.junit.xml')), files: run.files, at_a_time: run.at_a_time, seconds };
+    console.log(`=== postgres acceptance tests: ${run.passed ? 'ok' : 'FAILED'} in ${seconds}s`);
+    failed = !run.passed;
   }
 
   if (part === 'tests') {
@@ -193,13 +198,13 @@ try {
   } else {
     console.log('\n=== unsafe variants ===');
     const startedUnsafe = Date.now();
-    const unsafe = await runUnsafeVariants(pristine ?? state, console.log, share);
+    const unsafe = await runUnsafeVariants(state, console.log, share);
     writeEvidence('unsafe-variants.json', JSON.stringify(unsafe, null, 2) + '\n');
     const seconds = Math.round((Date.now() - startedUnsafe) / 1000);
     // Only copies of a fresh database show the counterexamples of the committed document. A difference
     // does not fail the run, but it says that the document is stale or cannot be reproduced. A share knows its own only.
     const own = new Set(unsafe.variants.map((v) => v.id));
-    const differs = pristine && changedVariants(readFileSync(DOC, 'utf8'), redactor.redact(renderDoc(unsafe, '0000-00-00')))
+    const differs = reuse ? undefined : changedVariants(readFileSync(DOC, 'utf8'), redactor.redact(renderDoc(unsafe, '0000-00-00')))
       .filter((id) => !share || own.has(id));
     results.unsafe = {
       variants: unsafe.variants.length,
@@ -225,6 +230,15 @@ try {
   if (log !== undefined) writeEvidence('postgres-server.log', log);
   if (!keep) down();
 }
+
+// What this run was made of, with the server that it really had.
+const server: Server | undefined = state?.serverVersion ? {
+  version: state.serverVersion,
+  ...(state.engine === 'native' && state.binDir ? { sha256: sha256(join(state.binDir, 'postgres')) } : { image: state.image }),
+} : undefined;
+const other = otherThanListed(parts, server);
+if (other.length) console.log(`not the versions of docs/components.json: ${other.join(', ')}`);
+writeEvidence('sbom.cdx.json', JSON.stringify(billOfMaterials(parts, new Date().toISOString(), server), null, 2) + '\n');
 
 // The scan covers every evidence file and the committed counterexamples. The console log is
 // written last, so it is checked after it is complete.
@@ -270,7 +284,7 @@ const summary = {
     ? {
         engine: state.engine ?? 'docker',
         source: state.engine === 'native' ? 'local binaries (VR_PG_BIN)' : state.image,
-        binary_sha256: state.engine === 'native' && state.binDir ? sha256(join(state.binDir, 'postgres')) : undefined,
+        binary_sha256: server?.sha256,
         server_version: state.serverVersion,
         bound_to: `${state.host}:${state.port}`,
         data: state.engine === 'native' ? 'RAM disk' : 'tmpfs',
@@ -279,6 +293,7 @@ const summary = {
   database_removed: !keep,
   migrations: loadMigrations().map((m) => ({ version: m.version, name: m.name, sha256: m.checksum })),
   tests: results,
+  components: { listed_in: 'docs/components.json', other_than_listed: other },
   redaction: {
     files_scanned: [...first.files, 'verify.log', 'summary.json'].length,
     findings: first.findings.length,

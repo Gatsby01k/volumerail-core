@@ -22,9 +22,9 @@
 //   node scripts/unsafe-variants.ts --write-doc   also rewrite docs/UNSAFE-VARIANTS.md
 //   npm run verify                                runs it after the acceptance tests
 //
-// Under verify the variants are copied from the database as it was migrated, before the acceptance
-// tests used it. So its counterexamples are those of `--write-doc` on a fresh server, and verify
-// says which of them differ from the committed document.
+// Under verify the variants are copied from the database as it was migrated: the acceptance tests use
+// copies too (scripts/pg-tests.ts). So its counterexamples are those of `--write-doc` on a fresh
+// server, and verify says which of them differ from the committed document.
 //
 // The source database must have no other connections while it is copied.
 
@@ -121,9 +121,9 @@ export function failure(output: string, test: string): string {
   return normalise(lines.join('\n'));
 }
 
-/** How many copies are tested at the same time. */
-export function jobs(setting = process.env.VR_UNSAFE_JOBS, processors = availableParallelism()): number {
-  if (setting === undefined || setting === '') return Math.min(4, Math.max(2, Math.floor(processors / 2)));
+/** How many copies are tested at the same time: `most`, unless the setting says otherwise. */
+export function jobs(setting = process.env.VR_UNSAFE_JOBS, processors = availableParallelism(), most = 4): number {
+  if (setting === undefined || setting === '') return Math.min(most, Math.max(2, Math.floor(processors / 2)));
   if (!/^[1-9]\d?$/.test(setting)) throw new Error(`VR_UNSAFE_JOBS must be a whole number from 1 to 99, not ${JSON.stringify(setting)}`);
   return Number(setting);
 }
@@ -154,7 +154,7 @@ export async function pooled<T, R>(items: readonly T[], limit: number, work: (it
   return results;
 }
 
-function runNode(args: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<{ status: number | null; output: string }> {
+export function runNode(args: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<{ status: number | null; output: string }> {
   return new Promise((done, fail) => {
     const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
@@ -183,7 +183,7 @@ export function shareOf<T>(items: readonly T[], { nth, of }: Share, large: (item
   return items.filter((x) => (large(x) ? dealt++ % of : Math.floor((passed++ * of) / others)) === nth - 1);
 }
 
-interface Copy { stateFile: string; root: string }
+export interface Copy { stateFile: string; root: string }
 
 async function runProbe({ stateFile, root }: Copy, probe: Probe, by: string): Promise<ProbeResult> {
   const { status, output } = await runNode([
@@ -263,11 +263,12 @@ async function applyEdit(db: pg.Client, e: Exclude<Edit, SourceEdit>): Promise<v
 // A disposable copy of the migrated database, with the same connect grants and the variant's edits
 // applied. The probes run with no session of the runner open on it: a probe may copy it in turn
 // (the restore exercise).
-async function withCopy<T>(state: DbState, name: string, edits: Edit[], run: (copy: Copy) => Promise<T>): Promise<T> {
+export async function withCopy<T>(state: DbState, name: string, edits: Edit[], run: (copy: Copy) => Promise<T>): Promise<T> {
   if (!IDENT.test(name) || !IDENT.test(state.database)) throw new Error('database names must be simple identifiers');
   const conn = { host: state.host, port: state.port, user: state.superuser, password: state.superPassword };
   const server = new pg.Client({ ...conn, database: 'postgres' });
   await server.connect();
+  mkdirSync(WORK, { recursive: true });
   const stateFile = resolve(WORK, `${name}.json`);
   const inSources = edits.filter((e): e is SourceEdit => e.kind === 'source');
   try {
@@ -297,20 +298,6 @@ async function withCopy<T>(state: DbState, name: string, edits: Edit[], run: (co
   }
 }
 
-/** A copy of the migrated database, taken before anything uses it: the source of the variants under verify. */
-export async function keepPristine(state: DbState): Promise<DbState> {
-  const database = 'vr_unsafe_source';
-  if (!IDENT.test(state.database)) throw new Error('database names must be simple identifiers');
-  const server = new pg.Client({ host: state.host, port: state.port, user: state.superuser, password: state.superPassword, database: 'postgres' });
-  await server.connect();
-  try {
-    await server.query(`CREATE DATABASE ${database} TEMPLATE ${state.database} OWNER vr_owner`);
-  } finally {
-    await server.end();
-  }
-  return { ...state, database };
-}
-
 function uniqueProbes(variants: UnsafeVariant[]): Probe[] {
   const seen = new Map<string, Probe>();
   for (const v of variants) for (const p of v.probes) seen.set(`${p.file}\0${p.test}`, p);
@@ -326,7 +313,6 @@ export function variantsOf(share: Share | undefined): UnsafeVariant[] {
 
 export async function runUnsafeVariants(state: DbState, log: (line: string) => void = console.log,
                                         share?: Share): Promise<UnsafeReport> {
-  mkdirSync(WORK, { recursive: true });
   const limit = jobs();
   const chosen = variantsOf(share);
   const probes = uniqueProbes(chosen);

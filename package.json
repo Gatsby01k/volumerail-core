@@ -14,7 +14,7 @@
     "migrate": "node db/migrate.ts",
     "typecheck": "tsc --noEmit -p .",
     "test:unit": "node --test \"tests/unit/**/*.test.ts\" \"tests/contract/**/*.test.ts\"",
-    "test:pg": "node --test --test-concurrency=1 \"tests/postgres/*.test.ts\"",
+    "test:pg": "node scripts/pg-tests.ts",
     "load": "node --test tests/load/declared.test.ts",
     "unsafe": "node scripts/unsafe-variants.ts",
     "test": "node scripts/verify.ts",

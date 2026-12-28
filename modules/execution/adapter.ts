@@ -86,7 +86,7 @@ export interface StatementExport {
 }
 
 export interface Answer {
-  /** Whether the processor knows the payment. That it does not proves nothing: the request may still be on its way. */
+  /** Whether the processor knows what it was asked about. That it does not proves nothing: a request may still be on its way. */
   found: boolean;
   observations: Observation[];
 }
@@ -100,6 +100,9 @@ export interface Adapter {
   received(headers: Readonly<Record<string, string>>, body: string): Observation[];
   /** What the processor answers about a payment. No evidence while the payment has not ended, and none if it is not found. */
   query(providerExecutionId: string): Promise<Answer>;
+  /** What the processor answers about a credit of a payer, by its reference: that the money can be used, and what was taken for
+   *  it. No evidence while the money cannot be used, and none if the credit is not found. */
+  queryCollection(movementRef: string): Promise<Answer>;
   /** The export of a period, whole or not at all. */
   statement(from: string, to: string): Promise<StatementExport>;
 }

@@ -26,7 +26,7 @@ import {
   person, prefund, proposeBatch, proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, recognize,
   recordGroup, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, type Accepted, type Compared,
-  type MerchantWorld, type Proposed, type StatementLine,
+  type MerchantWorld, type Page, type Proposed, type StatementLine,
 } from './harness.ts';
 
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
@@ -136,6 +136,18 @@ async function pay(m: Merchant): Promise<void> {
   await dispatch(w, refund.instruction_id);
   await executed(w, refund.provider_execution_id, '300');
   await asked(refund);
+  await w.api.call('collection_status', [c.collectionId]);
+  // The first page, the next one and the last one of each list.
+  for (const kind of ['PAYOUT', 'REFUND', 'COLLECTION']) await pages(w, kind);
+}
+
+/** The pages of a list: three payments a page, and at most three pages. */
+async function pages(w: MerchantWorld, kind: string): Promise<void> {
+  for (let n = 0, after: unknown = null; n < 3; n++) {
+    const { payments, more } = await w.api.call<Page>('merchant_payments', [w.book, kind, after, 3]);
+    if (!more) return;
+    after = payments.at(-1)!.order_id ?? payments.at(-1)!.collection_id ?? payments.at(-1)!.batch_id;
+  }
 }
 
 /** A payout that another person approves, and one that this person rejects. */
@@ -179,6 +191,8 @@ async function settle(m: Merchant): Promise<void> {
   const { reversal_id } = await reportSettlementReturn(w, b.lines[2]!.obligation_id, '50');
   await approve(m, 'approve_payment_reversal',
     await m.maker.call<Proposed>('propose_payment_reversal', [reversal_id, 'the bank did not take it', 600]));
+  await w.api.call('settlement_status', [b.batch_id]);
+  await pages(w, 'SETTLEMENT');
 }
 
 /** What the books have and no statement has shown yet, as the processor shows it. */

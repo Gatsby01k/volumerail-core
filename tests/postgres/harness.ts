@@ -1257,6 +1257,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertPosition(book, db);
   await assertMerchantWork(book, db);
   await assertFees(book, db);
+  await assertLists(book, db);
 }
 
 /** One account of a merchant at a processor, as merchant_position shows it (0059). */
@@ -1397,6 +1398,146 @@ export async function assertFees(book: string, db: pg.Pool = admin): Promise<voi
     if (!r!.key) return;
     const { books } = await toldTo<{ books: { book_id: string; total: string }[] }>(c, r!.key, `merchant_fees('${r!.first}', '${r!.last}')`);
     assert.equal(books.find((b) => b.book_id === book)!.total, r!.year, 'the merchant is told other fees than the books took');
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
+}
+
+/** What a merchant is told about a player's payment and about a settlement (0063). */
+export interface ToldOfCollection {
+  collection_id: string; movement_ref: string; amount: string; state: string; refundable: string; has_contradiction: boolean; corrected: boolean;
+  payer_ref: string; fees: { taken: string; from_pending: string }; refunds: { given_back: string; came_back: string; open: string };
+  reconciliation_status: string; statements_until: string | null;
+}
+export interface ToldOfSettlement {
+  as_of: string; batch_id: string; state: string; total: string; arrived: string; returned: string; outstanding: string; sent_at: string | null;
+  due_at: string; overdue: boolean;
+  destination_id: string; destination_digest: string; statements_until: string | null;
+  lines: { obligation_id: string; amount: string; shown: string; arrived: string; returned: string; return_waits: string; outstanding: string;
+           state: string; last_arrival_at: string | null }[];
+}
+export interface Page { kind: string; payments: Record<string, unknown>[]; more: boolean }
+const LISTS = { PAYOUT: 'order_id', REFUND: 'order_id', COLLECTION: 'collection_id', SETTLEMENT: 'batch_id' } as const;
+type Listed = keyof typeof LISTS;
+
+/** The lines of the complete statements of a book's account, and until when they reach. */
+const SHOWN_TO = `
+  s AS MATERIALIZED (
+    SELECT s.* FROM vr.book b JOIN (${COMPLETE_STATEMENTS}) s USING (perimeter_id)
+     WHERE b.book_id = $1 AND (vr.integration_known(b.perimeter_id, NULL)).guarantees->>'STATEMENT_IS_COMPLETE' = 'YES'),
+  l AS MATERIALIZED (
+    SELECT y.* FROM s, LATERAL (SELECT DISTINCT ON (x.period_from) x.statement_id FROM vr.statement x
+                                 WHERE x.perimeter_id = s.perimeter_id AND x.period_from <= s.last_from
+                                 ORDER BY x.period_from, x.version DESC) x JOIN vr.statement_line y USING (statement_id))`;
+/** The last payments of players: the fees that the journals took and gave back, the refunds, and what the statements say of each movement. */
+const PLAYERS_PAID = `
+  WITH ${SHOWN_TO}
+  SELECT c.collection_id::text AS id, c.amount::text AS amount, c.state = 'AVAILABLE' AND NOT c.contradiction_flag AS free,
+         f.taken::text AS taken, f.from_pending::text AS from_pending, vr.utc_text((SELECT until FROM s)) AS until,
+         (SELECT coalesce(jsonb_agg(jsonb_build_object('state', o.state, 'amount', o.amount::text, 'back', o.returned_amount::text)), '[]')
+            FROM vr.payment_order o WHERE o.refund_of_collection_id = c.collection_id) AS refunds,
+         ARRAY(SELECT CASE WHEN x.lines > 0 AND x.same THEN 'MATCHED' WHEN x.lines > 0 OR o.received_at < (SELECT until FROM s) THEN 'CONFLICT'
+                           ELSE 'PENDING' END
+                 FROM vr.journal j JOIN vr.external_movement m USING (journal_id) JOIN vr.observation o ON o.observation_id = m.first_observation_id,
+                      LATERAL (SELECT count(*) AS lines, bool_and(l.direction = m.direction AND l.event_type = o.assertion AND l.amount = CASE
+                                        WHEN m.classification = 'COLLECTION' THEN c.amount
+                                        ELSE coalesce((SELECT k.corrected_amount FROM vr.fee_correction k WHERE k.movement_ref = m.movement_ref
+                                                          AND k.perimeter_id = m.perimeter_id ORDER BY k.version DESC LIMIT 1), m.amount) END) AS same
+                                 FROM l WHERE l.movement_ref = m.movement_ref) x
+                WHERE j.reference_id = c.collection_id) AS said
+    FROM (SELECT * FROM vr.collection WHERE book_id = $1 ORDER BY created_at DESC, collection_id DESC LIMIT 5) c, LATERAL (
+      SELECT coalesce(sum(x.amount), 0) AS taken, coalesce(sum(x.amount) FILTER (WHERE x.pending), 0) AS from_pending
+        FROM (SELECT CASE WHEN j.reverses_journal_id IS NULL THEN e.amount ELSE -e.amount END AS amount, j.journal_kind IN ('J18', 'R18') AS pending
+                FROM vr.journal j LEFT JOIN vr.journal r ON r.journal_id = j.reverses_journal_id
+                     JOIN vr.entry e ON e.journal_id = j.journal_id AND e.side = 'D'
+               WHERE coalesce(r.reference_id, j.reference_id) = c.collection_id AND j.journal_kind IN ('J04', 'J18', 'R04', 'R18')) x) f
+   ORDER BY c.created_at DESC, c.collection_id DESC`;
+/** The last settlements: what the statements, the receipts and the returns of each line come to. */
+const SETTLEMENTS_WENT = `
+  WITH ${SHOWN_TO}
+  SELECT b.batch_id::text AS id, b.total::text AS total, b.committed_at IS NOT NULL AS sent, vr.utc_text((SELECT until FROM s)) AS until, (
+           SELECT coalesce(jsonb_agg(jsonb_build_object('obligation_id', o.obligation_id, 'amount', o.amount::text,
+                    'shown', (SELECT coalesce(sum(l.amount), 0)::text FROM l WHERE l.event_type = 'SETTLEMENT' AND l.related_ref = o.obligation_id::text),
+                    'arrived', (SELECT coalesce(sum(d.amount), 0)::text FROM vr.discharge d WHERE d.obligation_id = o.obligation_id),
+                    'returned', (SELECT coalesce(sum(r.amount), 0)::text FROM vr.payment_reversal r
+                                  WHERE r.obligation_id = o.obligation_id AND r.state = 'POSTED'),
+                    'return_waits', (SELECT coalesce(sum(r.amount), 0)::text FROM vr.payment_reversal r
+                                      WHERE r.obligation_id = o.obligation_id AND r.state NOT IN ('POSTED', 'REJECTED_EVIDENCE'))) ORDER BY o.batch_line), '[]')
+             FROM vr.obligation o WHERE o.settlement_batch_id = b.batch_id) AS lines
+    FROM vr.settlement_batch b WHERE b.book_id = $1 ORDER BY b.approved_at DESC, b.batch_id DESC LIMIT 5`;
+
+/** What a merchant's own key is told of its payments, one page after another, and of the last payments of players and settlements (0063),
+ *  against the rows, the journals, the receipts and the statements. */
+export async function assertLists(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.merchant_payments') IS NOT NULL`, [], db)) return; // a database before 0063
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const { rows: [r] } = await c.query<{ key: string | null } & Record<Listed, string[]>>(`
+      SELECT (SELECT ${READER} FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING') AS key,
+             ARRAY(SELECT order_id::text FROM vr.payment_order WHERE book_id = $1 AND direction = 'PAYOUT' ORDER BY created_at DESC, order_id DESC) AS "PAYOUT",
+             ARRAY(SELECT order_id::text FROM vr.payment_order WHERE book_id = $1 AND direction = 'REFUND' ORDER BY created_at DESC, order_id DESC) AS "REFUND",
+             ARRAY(SELECT collection_id::text FROM vr.collection WHERE book_id = $1 ORDER BY created_at DESC, collection_id DESC) AS "COLLECTION",
+             ARRAY(SELECT batch_id::text FROM vr.settlement_batch WHERE book_id = $1 ORDER BY approved_at DESC, batch_id DESC) AS "SETTLEMENT"`, [book]);
+    const key = r!.key;
+    if (!key) return;
+    const listed = new Map<string, Record<string, unknown>>();
+    for (const kind of Object.keys(LISTS) as Listed[]) {
+      const shown: string[] = [];
+      let more = true;
+      while (more && shown.length < 21) {
+        const after = shown.length ? `'${shown.at(-1)}'` : 'NULL';
+        const page: Page = await toldTo<Page>(c, key, `merchant_payments('${book}', '${kind}', ${after}, 7)`);
+        for (const x of page.payments) {
+          shown.push(x[LISTS[kind]] as string);
+          listed.set(shown.at(-1)!, x);
+        }
+        more = page.more;
+      }
+      assert.deepEqual(shown, more ? r![kind].slice(0, shown.length) : r![kind], `the pages of ${kind} do not show each of them once, the newest first`);
+    }
+    /** What the list says of a payment is what its own answer says, but for a due date that passed between the two questions. */
+    const alike = (id: string, told: object): void => {
+      const line = { ...listed.get(id)! };
+      const now = told as Record<string, unknown>;
+      if (line.overdue === false && now.overdue === true && String(now.due_at) <= String(now.as_of)) line.overdue = true;
+      assert.deepEqual(line, Object.fromEntries(Object.keys(line).map((k) => [k, now[k]])), 'a list says something else');
+    };
+    const paid = (await c.query<{ id: string; amount: string; free: boolean; taken: string; from_pending: string; until: string | null; said: string[];
+                                  refunds: { state: string; amount: string; back: string }[] }>(PLAYERS_PAID, [book])).rows;
+    for (const p of paid) {
+      const sum = (states: string[], what: 'amount' | 'back' = 'amount') =>
+        p.refunds.reduce((n, x) => (states.includes(x.state) ? n + BigInt(x[what]) : n), 0n);
+      const [out, back] = [sum(['EXECUTED']), sum(['EXECUTED'], 'back')];
+      const open = sum(['RESERVED', 'DISPATCH_COMMITTED', 'PROCESSING', 'UNKNOWN']);
+      const x: ToldOfCollection = await toldTo<ToldOfCollection>(c, key, `collection_status('${p.id}')`);
+      alike(p.id, x);
+      assert.deepEqual([x.amount, x.fees, x.refunds, x.refundable], [p.amount, { taken: p.taken, from_pending: p.from_pending },
+        { given_back: String(out - back), came_back: String(back), open: String(open) }, String(p.free ? BigInt(p.amount) - out - open : 0n)],
+        'what a merchant is told of the payment of a player is not what became of it');
+      assert.deepEqual([x.reconciliation_status, x.statements_until],
+        [['CONFLICT', 'PENDING', 'MATCHED'].find((y) => p.said.includes(y)), p.until], 'the statements say something else of the payment of a player');
+    }
+    const went = (await c.query<{ id: string; total: string; sent: boolean; until: string | null; lines: Record<string, string>[] }>(
+      SETTLEMENTS_WENT, [book])).rows;
+    for (const s of went) {
+      const sum = (what: 'arrived' | 'returned') => s.lines.reduce((n, l) => n + BigInt(l[what]!), 0n);
+      const x: ToldOfSettlement = await toldTo<ToldOfSettlement>(c, key, `settlement_status('${s.id}')`);
+      alike(s.id, x);
+      assert.deepEqual([x.total, x.arrived, x.returned, x.outstanding, x.statements_until], [s.total, String(sum('arrived')), String(sum('returned')),
+        s.sent ? String(BigInt(s.total) - sum('arrived') - sum('returned')) : '0', s.until], 'what a merchant is told of a settlement is not what became of it');
+      assert.deepEqual(x.lines.map(({ state, last_arrival_at, outstanding, ...l }) => l), s.lines, 'a line of a settlement is told differently');
+      for (const l of x.lines) assert.equal(BigInt(l.outstanding), BigInt(l.amount) - BigInt(l.arrived) - BigInt(l.returned));
+    }
+    for (const id of [...r!.PAYOUT.slice(0, 2), ...r!.REFUND.slice(0, 2)]) {
+      const x: Record<string, unknown> & { requested: { amount: string; accepted_at: string } } = await toldTo(c, key, `payment_status('${id}')`);
+      const { returned, has_financial_exception, ...line } = listed.get(id)!;
+      assert.deepEqual(line, { order_id: id, merchant_ref: x.merchant_ref, recorded_at: x.requested.accepted_at, amount: x.requested.amount,
+        execution_status: x.execution_status, refund_of_collection_id: x.refund_of_collection_id, reissue_of_order_id: x.reissue_of_order_id },
+        'a list says something else of a payment than payment_status');
+      assert.ok(!has_financial_exception || x.has_financial_exception, 'a list knows of a dispute that payment_status does not');
+    }
   } finally {
     await c.query('ROLLBACK');
     c.release();

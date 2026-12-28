@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0062).
+// rows written before them (0030 to 0064).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -15,14 +15,14 @@ import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
   approveUnfreeze, askAll, assertBookIntegrity, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount,
   collectionFee, collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime,
-  debitStatement, dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, financeFor,
+  debitStatement, dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, FIGURES, financeFor,
   IDENTITY_COLUMNS_SQL, integrate, integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted,
   notificationChannel, observe, orderFacts, orderState, orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund,
   proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReturn, proposeReversal,
   proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, reportSettlementReturn, returnedAmount,
   returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES, settlementReceipt, settleTo, sha, sleep, state, uid, uuid, worldIn, type Accepted,
-  type Collected, type ExportInput, type FeeProposal, type MerchantWorld, type ObservationInput, type Page, type Proposed,
+  type BookFigures, type Collected, type ExportInput, type FeeProposal, type Figures, type MerchantWorld, type ObservationInput, type Page, type Proposed,
   type RecordedFee, type StatementLine,
 } from './harness.ts';
 
@@ -1191,6 +1191,43 @@ describe('migrations', () => {
       assert.deepEqual(await told(), [[daysAgo(3), String(40 + n), '9'], [daysAgo(0), String(-6 - n), '0']]);
       await assertBookIntegrity(w.book, db);
     }
+  });
+
+  test('0064 applies over payments in every state, also one that two people corrected and one that came back, and counts them all', async () => {
+    const database = await databaseAt('vr_upgrade', '0063');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const f = await financeFor(w.tenant, database);
+    const decide = (command: Command, p: Proposed) => f.checkerB.call(command, [p.proposal_id, p.payload_digest]);
+    await prefund(w, '10000');
+    const [waits, withdrawn, sent, failed] = [await payout(w, { amount: '1' }), await payout(w, { amount: '2' }), await payout(w, { amount: '4' }),
+                                              await payout(w, { amount: '8' })];
+    assert.ok(waits.order_id);
+    await w.api.call('cancel_order', [withdrawn.order_id]);
+    await dispatch(w, sent.instruction_id, 'UNKNOWN');
+    await dispatch(w, failed.instruction_id);
+    await notExecuted(w, failed.provider_execution_id);
+    const [paid, back, corrected] = [await executedPayout(w, '16'), await executedPayout(w, '32'), await executedPayout(w, '64')];
+    assert.ok(paid.debit);
+    await decide('approve_payment_reversal', await proposeReturn(w, f.makerA, back, { amount: '30' }));
+    await decide('approve_debit_correction', await f.makerA.call<Proposed>('propose_debit_correction',
+      [await debitStatement(w, corrected, '60'), 'the statement shows another debit', 600]));
+    const lines = (await db.query<{ l: StatementLine }>(
+      `SELECT jsonb_strip_nulls(jsonb_build_object('movement_ref', movement_ref, 'event_type', event_type, 'direction', direction,
+                                                   'amount', amount::text, 'related_ref', related_ref)) AS l
+         FROM vr.recorded_movement WHERE perimeter_id = $1 ORDER BY received_at`, [w.perimeter])).rows.map((r) => r.l);
+    // Yesterday as well, so that it does not matter if a day ends while this test runs.
+    const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+    const figures = async () => (await w.api.call<{ books: BookFigures[] }>('payment_figures', [day(1), day(0)])).books[0]!.payouts;
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0064_payment_figures');
+    const told = (x: Figures) => FIGURES.filter((k) => x[k].orders).map((k) => `${k} ${x[k].orders}: ${x[k].amount}`);
+    assert.deepEqual(told(await figures()), ['accepted 7: 127', 'cancelled 1: 2', 'not_sent 1: 1', 'sent 5: 124', 'executed 2: 48',
+      'not_executed 1: 8', 'unclear 2: 68', 'returned 1: 30', 'not_compared 2: 48']);
+    await assertBookIntegrity(w.book, db);
+    await compareStatement(w, await exportStatement(w, lines, { db }));
+    assert.deepEqual((await figures()).matched, { orders: 2, amount: '48' }, 'the debits of before are marked as well');
+    await assertBookIntegrity(w.book, db);
   });
 
   test('0063 applies over payments of every kind, and the merchant finds each of them in its list', async () => {

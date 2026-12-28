@@ -30,6 +30,28 @@ export const FEE_DAYS = `
    WHERE j.journal_kind IN ('J04', 'J08', 'J18', 'R04', 'R08', 'R18') AND e.side = 'C' GROUP BY 1, 2, 3, 4`;
 export const ADD_UP_FEES = `DELETE FROM vr.fee_day; INSERT INTO vr.fee_day (tenant_id, book_id, day, fee_of, amount) ${FEE_DAYS}`;
 
+/** The payments of every book and day (0064) once more from the payments themselves, and from every debit that ever executed one. */
+export const ORDER_DAYS = `
+  SELECT o.tenant_id, o.book_id, o.day, o.direction, c.counted_as, count(*) AS orders,
+         sum(CASE c.counted_as WHEN 'RETURNED' THEN o.returned_amount ELSE o.amount END) AS amount
+    FROM (SELECT x.*, (x.created_at AT TIME ZONE 'UTC')::date AS day FROM vr.payment_order x) o,
+         LATERAL (VALUES ('ACCEPTED', true), ('CANCELLED', o.state = 'CANCELLED'), ('NOT_EXECUTED', o.state = 'NOT_EXECUTED'),
+                         ('EXECUTED', o.state = 'EXECUTED'), ('RETURNED', o.returned_amount > 0),
+                         ('SENT', o.state IN ('DISPATCH_COMMITTED', 'PROCESSING', 'UNKNOWN', 'EXECUTED', 'NOT_EXECUTED'))) AS c (counted_as, does)
+   WHERE c.does GROUP BY 1, 2, 3, 4, 5`;
+export const EXECUTION_DAYS = `
+  SELECT o.book_id, (o.created_at AT TIME ZONE 'UTC')::date AS day, o.direction, max(m.db_seq) AS last_seq, max(r.received_at) AS heard_until
+    FROM vr.payment_order o JOIN vr.execution_instruction i USING (order_id) JOIN vr.external_movement m USING (instruction_id)
+    JOIN vr.observation r ON r.observation_id = m.first_observation_id
+   WHERE 'EXECUTION' IN (SELECT m.classification UNION ALL SELECT k.corrected_class FROM vr.debit_correction k
+                          WHERE k.perimeter_id = m.perimeter_id AND k.movement_ref = m.movement_ref)
+   GROUP BY 1, 2, 3`;
+export const ADD_UP_ORDERS = `
+  DELETE FROM vr.order_day;
+  INSERT INTO vr.order_day (tenant_id, book_id, day, direction, counted_as, orders, amount, last_seq, heard_until)
+  SELECT o.*, x.last_seq, x.heard_until FROM (${ORDER_DAYS}) o
+    LEFT JOIN (${EXECUTION_DAYS}) x ON (x.book_id, x.day, x.direction, 'EXECUTED') = (o.book_id, o.day, o.direction, o.counted_as)`;
+
 /** How far the statements of every account are complete (0053), from the statements and their last comparisons alone. */
 export const COMPLETE_STATEMENTS = `
   SELECT y.perimeter_id, y.tenant_id, max(y.period_from) AS last_from, max(y.period_to) AS until
@@ -81,7 +103,7 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number,
       SELECT c.relname AS t, a.attname AS col, format_type(a.atttypid, NULL) AS type, a.attidentity <> '' AS identity,
              EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisunique AND a.attnum = ANY (i.indkey::int2[])) AS own
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid
-       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND c.relname NOT IN ('payout_total', 'statement_progress', 'fee_day')
+       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND c.relname NOT IN ('payout_total', 'statement_progress', 'fee_day', 'order_day')
          AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
        ORDER BY c.relname, a.attnum`)).rows;
     const tables = Map.groupBy(columns, (x) => x.t);
@@ -131,6 +153,7 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number,
     }
     await c.query(ADD_UP_PAYOUTS);
     await c.query(ADD_UP_FEES);
+    await c.query(ADD_UP_ORDERS);
     await c.query(FOLLOW_STATEMENTS);
     const own = (await c.query<{ x: string }>('SELECT pg_current_xact_id()::text AS x')).rows[0]!.x;
     await c.query('COMMIT');

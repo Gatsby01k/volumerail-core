@@ -21,9 +21,9 @@ import {
   proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReturn, proposeReversal,
   proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, reportSettlementReturn, returnedAmount,
-  returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES, settlementReceipt, sha, sleep, state, uid, uuid, worldIn, type Accepted,
-  type Collected, type ExportInput, type FeeProposal, type MerchantWorld, type ObservationInput, type Proposed, type RecordedFee,
-  type StatementLine,
+  returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES, settlementReceipt, settleTo, sha, sleep, state, uid, uuid, worldIn, type Accepted,
+  type Collected, type ExportInput, type FeeProposal, type MerchantWorld, type ObservationInput, type Page, type Proposed,
+  type RecordedFee, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -1191,6 +1191,24 @@ describe('migrations', () => {
       assert.deepEqual(await told(), [[daysAgo(3), String(40 + n), '9'], [daysAgo(0), String(-6 - n), '0']]);
       await assertBookIntegrity(w.book, db);
     }
+  });
+
+  test('0063 applies over payments of every kind, and the merchant finds each of them in its list', async () => {
+    const database = await databaseAt('vr_upgrade', '0062');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    await prefund(w, '10000');
+    const c = await collect(w, '500');
+    for (let i = 0; i < 9; i++) await payoutFee(w, { amount: '100', feeCap: '50', fee: '40' });
+    await w.api.call('accept_refund', [`idem-${uid()}`, `refund-${uid()}`, c.collectionId, '200', '0']);
+    const d = await approveDestination(w, await financeFor(w.tenant, database));
+    await settleTo(w, d.destination_id, '300', { f: await financeFor(w.tenant, database) });
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0063_merchant_lists');
+    const listed = async (kind: string) => (await w.api.call<Page>('merchant_payments', [w.book, kind])).payments.length;
+    assert.deepEqual([await listed('PAYOUT'), await listed('REFUND'), await listed('COLLECTION'), await listed('SETTLEMENT')], [9, 1, 1, 1]);
+    await payout(w, { amount: '100' });
+    await assertBookIntegrity(w.book, db);
   });
 
   test('0062 applies over settlements and returned payments in every state: none of them changes, and what is on its way to the bank can '

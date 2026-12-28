@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 864 killed, 54 held, 918 in total.**
+**Result: every variant behaved as expected — 890 killed, 56 held, 946 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -933,6 +933,34 @@ These variants show that these particular defects are detected. They do not show
 | U916 | What came back is announced as late | What came back is not outstanding any more, wherever somebody is told what is | KILLED | **KILLED** |
 | U917 | A ledger that holds a settlement which came back is said to lack it | Two people open an account again once the ledger holds every settlement of its receipts | KILLED | **KILLED** |
 | U918 | The adapter reports money that the bank sent back as a deposit | What came back of a settlement is no new money of the merchant | KILLED | **KILLED** |
+| U919 | What a player's payment cost is told twice once the payment is released | A fee counts once, also if it was taken from pending money and booked again at the release | KILLED | **KILLED** |
+| U920 | A refund that came back is still told as given back | What was given back is what the player still has | KILLED | **KILLED** |
+| U921 | A refund without a clear answer is not told as one that may still be paid | A refund whose result is unknown may have been paid | KILLED | **KILLED** |
+| U922 | The merchant is told that it can give back money that nobody can | What can be given back is what a refund would be accepted for | KILLED | **KILLED** |
+| U923 | Money that the processor has not released can be given back | What can be given back is what a refund would be accepted for | KILLED | **KILLED** |
+| U924 | A payment whose fee the statement leaves out only waits for the statement | A complete statement that leaves something out contradicts the books | KILLED | **KILLED** |
+| U925 | Nobody asks the statement about the fee | A payment matches only if its fee does | KILLED | **KILLED** |
+| U926 | A statement that nobody has compared confirms a payment | Only a complete statement that was compared confirms anything | KILLED | **KILLED** |
+| U927 | What became of a payment is put together from several moments | A correction that comes while the answer is read is in all of it or in none | KILLED | **KILLED** |
+| U928 | What came back of a settlement is still outstanding | What is outstanding has neither arrived nor come back | KILLED | **KILLED** |
+| U929 | A settlement that was never sent is outstanding | Nothing is outstanding of what was never sent | KILLED | **KILLED** |
+| U930 | Money is told as returned before two people have decided it | What is said to have come back is outstanding until two people have decided | KILLED | **KILLED** |
+| U931 | What two versions of a statement show counts twice | Of the versions of a statement the last one counts | KILLED | **KILLED** |
+| U932 | A settlement that has arrived is overdue for ever | It is overdue only while something is outstanding | KILLED | **KILLED** |
+| U933 | Of two payments of one moment the next page leaves one out | Whoever turns the pages sees each payment once | KILLED | **KILLED** |
+| U934 | The last payment of a page begins the next one as well | Whoever turns the pages sees each payment once | KILLED | **KILLED** |
+| U935 | A full page never says that there is another one | A list that ends says so, and one that goes on says that | KILLED | **KILLED** |
+| U936 | Refunds are listed among the payouts | A list shows what it was asked for | KILLED | **KILLED** |
+| U937 | A page goes on after a payment of another account | The next page follows the last one of the same list | KILLED | **KILLED** |
+| U938 | A payout that a checker has to decide looks as if it were on its way | A payment that waits for a person says so in the list too | KILLED | **KILLED** |
+| U939 | After a restore a merchant is shown the payments of the backup as if they were all | After a restore nobody is told anything about the books before the merchant has resumed | KILLED | **KILLED** |
+| U940 | A key that may only pay reads the merchant's payments | A key does only what its scopes name | KILLED | **KILLED** |
+| U941 | One page may show as many payments as somebody asks for | One answer lists at most a hundred payments | KILLED | **KILLED** |
+| U942 | The status of a payment is looked up among those of every merchant | Nobody learns anything about another merchant | HELD | **HELD** |
+| U943 | The status of a payment is looked up among those of every merchant, and row-level security hides none of them | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U944 | A merchant names the account of another one and is shown a list | Nobody learns anything about another merchant | HELD | **HELD** |
+| U945 | A merchant names the account of another one and is shown a list, and row-level security does not hide the account | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U946 | A page is found by reading every payment of the account | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -14336,14 +14364,19 @@ Edits:
 Probe `tests/postgres/model.test.ts` › in which players pay: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+AssertionError [ERR_ASSERTION]: what a merchant is told of the payment of a player is not what became of it
 + actual - expected
+... Skipped lines
 
   [
     '856',
-+   '2',
--   '0',
-    'AVAILABLE'
+    {
+      from_pending: '0',
+      taken: '67'
+...
+    },
++   '854'
+-   '856'
   ]
 ```
 
@@ -14358,14 +14391,19 @@ Edits:
 Probe `tests/postgres/model.test.ts` › in which players pay: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+AssertionError [ERR_ASSERTION]: what a merchant is told of the payment of a player is not what became of it
 + actual - expected
+... Skipped lines
 
   [
     '1157',
-+   '872',
--   '159',
-    'AVAILABLE'
+    {
+      from_pending: '0',
+      taken: '62'
+...
+    },
++   '285'
+-   '998'
   ]
 ```
 
@@ -18491,4 +18529,543 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
       null,
 +     null
     ]
+```
+
+## U919 — What a player's payment cost is told twice once the payment is released
+
+Mirrors the foundation's control: Refund: "Original payment, payer, eligible residual, pending refunds and fee".
+
+Edits:
+
+- `vr.collection_answer: /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › it is released or not, it cost what was taken for it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a fee counts once
++ actual - expected
+
+  [
+    'AVAILABLE',
+    {
++     from_pending: '30',
++     taken: '60'
+-     from_pending: '0',
+-     taken: '30'
+    },
+    '1000'
+  ]
+```
+
+## U920 — A refund that came back is still told as given back
+
+Mirrors the foundation's control: Refund: "Original payment, payer, eligible residual, pending refunds and fee".
+
+Edits:
+
+- `vr.collection_answer: sum(o.amount) /* UNSAFE */ FILTER`
+
+Probe `tests/postgres/merchant-lists.test.ts` › its amount is the one that two people corrected: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+      came_back: '400',
++     given_back: '400',
+-     given_back: '0',
+      open: '0'
+    },
+    '500'
+  ]
+```
+
+## U921 — A refund without a clear answer is not told as one that may still be paid
+
+Mirrors the foundation's control: Refund: "Original payment, payer, eligible residual, pending refunds and fee".
+
+Edits:
+
+- `vr.collection_answer: 'PROCESSING') /* UNSAFE */)`
+
+Probe `tests/postgres/merchant-lists.test.ts` › it is released or not, it cost what was taken for it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: one without a clear answer may have been paid
++ actual - expected
+
+  [
+-   '600',
+    '400',
++   '400'
+  ]
+```
+
+## U922 — The merchant is told that it can give back money that nobody can
+
+Mirrors the foundation's control: Refund: "Original payment, payer, eligible residual, pending refunds and fee".
+
+Edits:
+
+- `vr.refundable: /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › while the evidence about a refund contradicts itself: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    true,
++   '1000'
+-   '0'
+  ]
+```
+
+## U923 — Money that the processor has not released can be given back
+
+Mirrors the foundation's control: Refund: "Original payment, payer, eligible residual, pending refunds and fee".
+
+Edits:
+
+- `vr.refundable: /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › it is released or not, it cost what was taken for it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'PROVISIONAL',
+    '1000',
+    {
+      from_pending: '30',
+      taken: '30'
+    },
++   '1000',
+-   '0',
+    '<hex>',
+    'collection-<id>'
+```
+
+## U924 — A payment whose fee the statement leaves out only waits for the statement
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.collection_answer: x.said IN ('DIFFERENT') /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › the processor's statements are asked about the payment and about its fee: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the statement leaves the fee out
++ actual - expected
+
++ 'PENDING'
+- 'CONFLICT'
+```
+
+## U925 — Nobody asks the statement about the fee
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.collection_answer: WHERE j.reference_id = c.collection_id AND y.classification = 'COLLECTION' /* UNSAFE */) x`
+
+Probe `tests/postgres/merchant-lists.test.ts` › the processor's statements are asked about the payment and about its fee: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the statement leaves the fee out
++ actual - expected
+
++ 'MATCHED'
+- 'CONFLICT'
+```
+
+## U926 — A statement that nobody has compared confirms a payment
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.statements_say: /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › the processor's statements are asked about the payment and about its fee: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has compared the statement yet
++ actual - expected
+
++ 'MATCHED'
+- 'PENDING'
+```
+
+## U927 — What became of a payment is put together from several moments
+
+Edits:
+
+- `vr.collection_answer: VOLATILE /* UNSAFE: each question sees another moment */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › its answer is of one moment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    '1000',
++   true
+-   false
+  ]
+```
+
+## U928 — What came back of a settlement is still outstanding
+
+Mirrors the foundation's control: Merchant settlement: "Partial receipt shows remaining amount; no batch-wide success on one receipt".
+
+Edits:
+
+- `vr.settlement_told: /* UNSAFE */ END`
+
+Probe `tests/postgres/merchant-lists.test.ts` › each of its lines says what left, what arrived, what came back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'PARTIAL: 600, 450 arrived, 100 returned, 150 outstanding',
+-   'PARTIAL: 600, 450 arrived, 100 returned, 50 outstanding',
+    '300 300 300 0 0 0 DISCHARGED',
+    '200 0 150 0 0 50 PARTIAL',
+    '100 100 0 100 0 0 RETURNED'
+  ]
+```
+
+## U929 — A settlement that was never sent is outstanding
+
+Mirrors the foundation's control: Merchant settlement: "Partial receipt shows remaining amount; no batch-wide success on one receipt".
+
+Edits:
+
+- `vr.settlement_told: CASE WHEN false /* UNSAFE */ THEN 0`
+
+Probe `tests/postgres/merchant-lists.test.ts` › each of its lines says what left, what arrived, what came back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'APPROVED: 600, 0 arrived, 0 returned, 600 outstanding'
+-   'APPROVED: 600, 0 arrived, 0 returned, 0 outstanding'
+  ]
+```
+
+## U930 — Money is told as returned before two people have decided it
+
+Mirrors the foundation's control: Merchant settlement: "Partial receipt shows remaining amount; no batch-wide success on one receipt".
+
+Edits:
+
+- `vr.settlement_answer: 'returned', (o.returned_total + x.return_waits)::text /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › each of its lines says what left, what arrived, what came back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nothing came back before two people say so
++ actual - expected
+
+  [
+    'PARTIAL: 600, 450 arrived, 0 returned, 150 outstanding',
+    '300 0 300 0 0 0 DISCHARGED',
+    '200 0 150 0 0 50 PARTIAL',
++   '100 0 0 100 100 100 OPEN'
+-   '100 0 0 0 100 100 OPEN'
+  ]
+```
+
+## U931 — What two versions of a statement show counts twice
+
+Mirrors the foundation's control: Merchant settlement: "Partial receipt shows remaining amount; no batch-wide success on one receipt".
+
+Edits:
+
+- `vr.settlement_shown: vr.statement /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › each of its lines says what left, what arrived, what came back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'FAILED_PROVEN: 600, 500 arrived, 100 returned, 0 outstanding',
++   '300 600 300 0 0 0 DISCHARGED',
+-   '300 300 300 0 0 0 DISCHARGED',
+    '200 200 200 0 0 0 DISCHARGED',
++   '100 200 0 100 0 0 RETURNED'
+-   '100 100 0 100 0 0 RETURNED'
+  ]
+```
+
+## U932 — A settlement that has arrived is overdue for ever
+
+Mirrors the foundation's control: Merchant settlement: "Partial receipt shows remaining amount; no batch-wide success on one receipt".
+
+Edits:
+
+- `vr.settlement_told: /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › it is overdue from the moment when it should have arrived: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'RECEIVED',
++   true,
+-   false,
+    '0'
+  ]
+```
+
+## U933 — Of two payments of one moment the next page leaves one out
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.payments_before: o.created_at < p_at /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › each is shown once, the newest first: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: 1 on a page
++ actual - expected
+
+  [
+    '<uuid>',
+    '<uuid>',
+    '<uuid>',
+-   '<uuid>',
+-   '<uuid>',
+    '<uuid>',
+    '<uuid>'
+  ]
+```
+
+## U934 — The last payment of a page begins the next one as well
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.payments_before: (o.created_at, o.order_id) <= (p_at, p_id) /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › each is shown once, the newest first: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a payment is shown twice
+```
+
+## U935 — A full page never says that there is another one
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.payments_answer: v_id, p_limit /* UNSAFE */, p_at)`
+
+Probe `tests/postgres/merchant-lists.test.ts` › each is shown once, the newest first: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: 1 on a page
++ actual - expected
+
+  [
+    '<uuid>',
+-   '<uuid>',
+-   '<uuid>',
+-   '<uuid>',
+-   '<uuid>',
+-   '<uuid>',
+-   '<uuid>'
+  ]
+```
+
+## U936 — Refunds are listed among the payouts
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.payments_before: /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › payouts, refunds, payments of players and settlements are lists of their own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     '<uuid>',
+      '<uuid>',
+      '<uuid>'
+    ],
+    [
+      '<uuid>',
++     '<uuid>',
++     '<uuid>'
+    ],
+```
+
+## U937 — A page goes on after a payment of another account
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.payments_answer: o.order_id = p_after /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › payouts, refunds, payments of players and settlements are lists of their own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /goes on after is not in this list/, but the command succeeded: {"kind":"PAYOUT","more":false,"as_of":"<time>","book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[{"amount":"100","order_id":"<uuid>","returned":"0","recorded_at":"<time>","merchant_ref":"ref-<id>","execution_status":"RESERVED","reissue_of_order_id":null,"has_financial_exception":false,"refund
+```
+
+## U938 — A payout that a checker has to decide looks as if it were on its way
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.order_told: WHEN false /* UNSAFE */ AND EXISTS`
+
+Probe `tests/postgres/merchant-lists.test.ts` › payouts, refunds, payments of players and settlements are lists of their own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      '100',
+      'RESERVED'
+    ],
+    [
+      '600',
++     'RESERVED'
+-     'REVIEW'
+    ]
+  ]
+```
+
+## U939 — After a restore a merchant is shown the payments of the backup as if they were all
+
+Edits:
+
+- `vr.require_resumed: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/merchant-lists.test.ts` › nobody knows what became of a payment before the merchant has resumed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery/, but the command succeeded: {"fees":{"taken":"0","from_pending":"0"},"as_of":"<time>","state":"AVAILABLE","amount":"500","book_id":"<uuid>","refunds":{"open":"0","came_back":"0","given_back":"0"},"asset_id":"FIAT:GHS","corrected":false,"payer_ref":"<hex>","refundable":"500","recorded_at":"<time>","move
+```
+
+## U940 — A key that may only pay reads the merchant's payments
+
+Edits:
+
+- `vr_api.merchant_payments: vr.require_api_scope('payout') /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › a merchant asks about its own, with a key that may read: **failed**
+
+```text
+Error [KernelError]: merchant_payments: VR403 this login's scopes do not include payout
+```
+
+## U941 — One page may show as many payments as somebody asks for
+
+Edits:
+
+- `vr_api.merchant_payments: /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › a merchant asks about its own, with a key that may read: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /one answer lists 1-100 payouts, refunds, collections or settlements/, but the command succeeded: {"kind":"PAYOUT","more":false,"as_of":"<time>","book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[]}
+```
+
+## U942 — The status of a payment is looked up among those of every merchant
+
+Edits:
+
+- `vr.collection_answer: x.collection_id = p_collection /* UNSAFE */`
+
+Held: row-level security on vr.collection, forced on the kernel's owner, still shows a login only its own tenant's payments.
+
+Probe `tests/postgres/merchant-lists.test.ts` › a merchant asks about its own, with a key that may read: **passed**
+
+## U943 — The status of a payment is looked up among those of every merchant, and row-level security hides none of them
+
+Edits:
+
+- `vr.collection_answer: x.collection_id = p_collection /* UNSAFE */`
+- `policy tenant_scope on vr.collection: USING (true)`
+
+Probe `tests/postgres/merchant-lists.test.ts` › a merchant asks about its own, with a key that may read: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 / payment is not in the caller's scope/, but the command succeeded: {"fees":{"taken":"0","from_pending":"0"},"as_of":"<time>","state":"AVAILABLE","amount":"500","book_id":"<uuid>","refunds":{"open":"0","came_back":"0","given_back":"0"},"asset_id":null,"corrected":false,"payer_ref":"<hex>","refundable":"500","recorded_at":"<time>","movement_r
+```
+
+## U944 — A merchant names the account of another one and is shown a list
+
+Edits:
+
+- `vr.payments_answer: x.book_id = p_book /* UNSAFE */`
+
+Held: row-level security on vr.book, forced on the kernel's owner, still shows a login only its own tenant's books.
+
+Probe `tests/postgres/merchant-lists.test.ts` › a merchant asks about its own, with a key that may read: **passed**
+
+## U945 — A merchant names the account of another one and is shown a list, and row-level security does not hide the account
+
+Edits:
+
+- `vr.payments_answer: x.book_id = p_book /* UNSAFE */`
+- `policy tenant_scope on vr.book: USING (true)`
+
+Probe `tests/postgres/merchant-lists.test.ts` › a merchant asks about its own, with a key that may read: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 / account is not in the caller's scope/, but the command succeeded: {"kind":"COLLECTION","more":false,"as_of":"<time>","book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[]}
+```
+
+## U946 — A page is found by reading every payment of the account
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.payment_order_page`
+
+Probe `tests/postgres/bounded-reads.test.ts` › does not grow with what the merchant has done before: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the big merchant's commands read more than 1000 rows of these tables
++ actual - expected
+
++ [
++   'payment_order'
++ ]
+- []
 ```

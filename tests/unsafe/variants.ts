@@ -153,6 +153,7 @@ const T = {
   home: 'tests/postgres/merchant-work.test.ts',
   fees: 'tests/postgres/merchant-fees.test.ts',
   settlementReturns: 'tests/postgres/settlement-returns.test.ts',
+  lists: 'tests/postgres/merchant-lists.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -858,6 +859,27 @@ const PENDING_STAYS_OPEN = { file: T.orderReconstruction, test: 'a debit waits w
 const WORKER_PAGES = { file: T.worker, test: 'it asks again about all that is open' };
 const WORKER_STATEMENT = { file: T.worker, test: 'a statement is not compared while a command for one of its lines fails' };
 const UPGRADED_EVIDENCE = { file: T.migrations, test: '0056 applies over evidence in every state' };
+// What became of a player's payment and of a settlement, and the payments page by page (0063).
+const COLLECTION_ANSWER = 'vr.collection_answer(uuid,uuid,timestamp with time zone)';
+const SETTLEMENT_ANSWER = 'vr.settlement_answer(uuid,uuid,timestamp with time zone)';
+const SETTLEMENT_TOLD = 'vr.settlement_told(vr.settlement_batch,timestamp with time zone)';
+const PAYMENTS_BEFORE = 'vr.payments_before(uuid,text,timestamp with time zone,uuid,integer,timestamp with time zone)';
+const PAYMENTS_ANSWER = 'vr.payments_answer(uuid,uuid,text,uuid,integer,timestamp with time zone)';
+const MERCHANT_PAYMENTS = 'vr_api.merchant_payments(uuid,text,uuid,integer)';
+const REFUND_SHOWS = 'Refund: "Original payment, payer, eligible residual, pending refunds and fee"';
+const SHOWS_THE_REST = 'Merchant settlement: "Partial receipt shows remaining amount; no batch-wide success on one receipt"';
+const PAGES = 'System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination"';
+const WHAT_IS_LEFT = { file: T.lists, test: 'it is released or not, it cost what was taken for it' };
+const CORRECTED_AMOUNT = { file: T.lists, test: 'its amount is the one that two people corrected' };
+const NOTHING_MORE = { file: T.lists, test: 'while the evidence about a refund contradicts itself' };
+const STATEMENTS_ASKED = { file: T.lists, test: 'the processor\'s statements are asked about the payment and about its fee' };
+const ONE_MOMENT_OF_IT = { file: T.lists, test: 'its answer is of one moment' };
+const LINE_BY_LINE = { file: T.lists, test: 'each of its lines says what left, what arrived, what came back' };
+const UNTIL_IT_ARRIVES = { file: T.lists, test: 'it is overdue from the moment when it should have arrived' };
+const EACH_ONCE = { file: T.lists, test: 'each is shown once, the newest first' };
+const LISTS_OF_THEIR_OWN = { file: T.lists, test: 'payouts, refunds, payments of players and settlements are lists of their own' };
+const ABOUT_ITS_OWN = { file: T.lists, test: 'a merchant asks about its own, with a key that may read' };
+const LISTS_AFTER_RESTORE = { file: T.lists, test: 'nobody knows what became of a payment before the merchant has resumed' };
 
 // The report about one month of a merchant's payments. It reads files and no database.
 const MONTH = {
@@ -12443,6 +12465,318 @@ const LISTED: UnsafeVariant[] = [
       replace: `add('PREFUND_RECEIPT', { amount: toMinor(m.amount), movement_ref: text(m.movementId) }); // UNSAFE: money came in`,
     }],
     probes: [BACK_TOLD],
+    expect: 'killed',
+  },
+  {
+    id: 'U919',
+    title: 'What a player\'s payment cost is told twice once the payment is released',
+    property: 'A fee counts once, also if it was taken from pending money and booked again at the release',
+    foundation: REFUND_SHOWS,
+    edits: [{
+      kind: 'function', fn: COLLECTION_ANSWER,
+      find: ` AND NOT EXISTS (SELECT 1 FROM vr.journal x WHERE x.reverses_journal_id = j.journal_id)`,
+      replace: ` /* UNSAFE */`,
+    }],
+    probes: [WHAT_IS_LEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U920',
+    title: 'A refund that came back is still told as given back',
+    property: 'What was given back is what the player still has',
+    foundation: REFUND_SHOWS,
+    edits: [{
+      kind: 'function', fn: COLLECTION_ANSWER,
+      find: `sum(o.amount - o.returned_amount) FILTER`,
+      replace: `sum(o.amount) /* UNSAFE */ FILTER`,
+    }],
+    probes: [CORRECTED_AMOUNT],
+    expect: 'killed',
+  },
+  {
+    id: 'U921',
+    title: 'A refund without a clear answer is not told as one that may still be paid',
+    property: 'A refund whose result is unknown may have been paid',
+    foundation: REFUND_SHOWS,
+    edits: [{ kind: 'function', fn: COLLECTION_ANSWER, find: `'PROCESSING', 'UNKNOWN'))`, replace: `'PROCESSING') /* UNSAFE */)` }],
+    probes: [WHAT_IS_LEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U922',
+    title: 'The merchant is told that it can give back money that nobody can',
+    property: 'What can be given back is what a refund would be accepted for',
+    foundation: REFUND_SHOWS,
+    edits: [{ kind: 'function', fn: 'vr.refundable(vr.collection)', find: ` AND NOT (c).contradiction_flag`, replace: ` /* UNSAFE */` }],
+    probes: [NOTHING_MORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U923',
+    title: 'Money that the processor has not released can be given back',
+    property: 'What can be given back is what a refund would be accepted for',
+    foundation: REFUND_SHOWS,
+    edits: [{ kind: 'function', fn: 'vr.refundable(vr.collection)', find: `(c).state = 'AVAILABLE' AND `, replace: `/* UNSAFE */ ` }],
+    probes: [WHAT_IS_LEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U924',
+    title: 'A payment whose fee the statement leaves out only waits for the statement',
+    property: 'A complete statement that leaves something out contradicts the books',
+    foundation: ONE_GREEN,
+    edits: [{ kind: 'function', fn: COLLECTION_ANSWER, find: `x.said IN ('DIFFERENT', 'MISSING')`, replace: `x.said IN ('DIFFERENT') /* UNSAFE */` }],
+    probes: [STATEMENTS_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U925',
+    title: 'Nobody asks the statement about the fee',
+    property: 'A payment matches only if its fee does',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: COLLECTION_ANSWER,
+      find: `WHERE j.reference_id = c.collection_id) x`,
+      replace: `WHERE j.reference_id = c.collection_id AND y.classification = 'COLLECTION' /* UNSAFE */) x`,
+    }],
+    probes: [STATEMENTS_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U926',
+    title: 'A statement that nobody has compared confirms a payment',
+    property: 'Only a complete statement that was compared confirms anything',
+    foundation: ONE_GREEN,
+    edits: [{ kind: 'function', fn: 'vr.statements_say(uuid,text)', find: ` AND s.period_from <= c.last_from`, replace: ` /* UNSAFE */` }],
+    probes: [STATEMENTS_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U927',
+    title: 'What became of a payment is put together from several moments',
+    property: 'A correction that comes while the answer is read is in all of it or in none',
+    edits: [{
+      kind: 'function', fn: COLLECTION_ANSWER,
+      find: '\n STABLE\n',
+      replace: '\n VOLATILE /* UNSAFE: each question sees another moment */\n',
+    }],
+    probes: [ONE_MOMENT_OF_IT],
+    expect: 'killed',
+  },
+  {
+    id: 'U928',
+    title: 'What came back of a settlement is still outstanding',
+    property: 'What is outstanding has neither arrived nor come back',
+    foundation: SHOWS_THE_REST,
+    edits: [{ kind: 'function', fn: SETTLEMENT_TOLD, find: ` - (s).returned_total END`, replace: ` /* UNSAFE */ END` }],
+    probes: [LINE_BY_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U929',
+    title: 'A settlement that was never sent is outstanding',
+    property: 'Nothing is outstanding of what was never sent',
+    foundation: SHOWS_THE_REST,
+    edits: [{
+      kind: 'function', fn: SETTLEMENT_TOLD,
+      find: `CASE WHEN (s).committed_at IS NULL THEN 0`,
+      replace: `CASE WHEN false /* UNSAFE */ THEN 0`,
+    }],
+    probes: [LINE_BY_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U930',
+    title: 'Money is told as returned before two people have decided it',
+    property: 'What is said to have come back is outstanding until two people have decided',
+    foundation: SHOWS_THE_REST,
+    edits: [{
+      kind: 'function', fn: SETTLEMENT_ANSWER,
+      find: `'returned', o.returned_total::text`,
+      replace: `'returned', (o.returned_total + x.return_waits)::text /* UNSAFE */`,
+    }],
+    probes: [LINE_BY_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U931',
+    title: 'What two versions of a statement show counts twice',
+    property: 'Of the versions of a statement the last one counts',
+    foundation: SHOWS_THE_REST,
+    edits: [{
+      kind: 'function', fn: 'vr.settlement_shown(uuid,timestamp with time zone,text)',
+      find: `vr.statement_in_force`,
+      replace: `vr.statement /* UNSAFE */`,
+    }],
+    probes: [LINE_BY_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U932',
+    title: 'A settlement that has arrived is overdue for ever',
+    property: 'It is overdue only while something is outstanding',
+    foundation: SHOWS_THE_REST,
+    edits: [{ kind: 'function', fn: SETTLEMENT_TOLD, find: `(s).state IN ('COMMITTED', 'PARTIAL') AND `, replace: `/* UNSAFE */ ` }],
+    probes: [UNTIL_IT_ARRIVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U933',
+    title: 'Of two payments of one moment the next page leaves one out',
+    property: 'Whoever turns the pages sees each payment once',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: PAYMENTS_BEFORE,
+      find: `(o.created_at, o.order_id) < (p_at, p_id)`,
+      replace: `o.created_at < p_at /* UNSAFE */`,
+    }],
+    probes: [EACH_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U934',
+    title: 'The last payment of a page begins the next one as well',
+    property: 'Whoever turns the pages sees each payment once',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: PAYMENTS_BEFORE,
+      find: `(o.created_at, o.order_id) < (p_at, p_id)`,
+      replace: `(o.created_at, o.order_id) <= (p_at, p_id) /* UNSAFE */`,
+    }],
+    probes: [EACH_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U935',
+    title: 'A full page never says that there is another one',
+    property: 'A list that ends says so, and one that goes on says that',
+    foundation: PAGES,
+    edits: [{ kind: 'function', fn: PAYMENTS_ANSWER, find: `v_id, p_limit + 1, p_at)`, replace: `v_id, p_limit /* UNSAFE */, p_at)` }],
+    probes: [EACH_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U936',
+    title: 'Refunds are listed among the payouts',
+    property: 'A list shows what it was asked for',
+    foundation: PAGES,
+    edits: [{ kind: 'function', fn: PAYMENTS_BEFORE, find: ` AND o.direction = p_kind`, replace: ` /* UNSAFE */` }],
+    probes: [LISTS_OF_THEIR_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U937',
+    title: 'A page goes on after a payment of another account',
+    property: 'The next page follows the last one of the same list',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: PAYMENTS_ANSWER,
+      find: `o.order_id = p_after AND o.book_id = b.book_id`,
+      replace: `o.order_id = p_after /* UNSAFE */`,
+    }],
+    probes: [LISTS_OF_THEIR_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U938',
+    title: 'A payout that a checker has to decide looks as if it were on its way',
+    property: 'A payment that waits for a person says so in the list too',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: 'vr.order_told(vr.payment_order)',
+      find: `WHEN (o).state = 'RESERVED' AND EXISTS`,
+      replace: `WHEN false /* UNSAFE */ AND EXISTS`,
+    }],
+    probes: [LISTS_OF_THEIR_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U939',
+    title: 'After a restore a merchant is shown the payments of the backup as if they were all',
+    property: 'After a restore nobody is told anything about the books before the merchant has resumed',
+    edits: [{
+      kind: 'function', fn: 'vr.require_resumed(uuid,text)',
+      find: `IF vr.awaits_recovery_resume(t) THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [LISTS_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U940',
+    title: 'A key that may only pay reads the merchant\'s payments',
+    property: 'A key does only what its scopes name',
+    edits: [{
+      kind: 'function', fn: MERCHANT_PAYMENTS,
+      find: `vr.require_api_scope('read')`,
+      replace: `vr.require_api_scope('payout') /* UNSAFE */`,
+    }],
+    probes: [ABOUT_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U941',
+    title: 'One page may show as many payments as somebody asks for',
+    property: 'One answer lists at most a hundred payments',
+    edits: [{ kind: 'function', fn: MERCHANT_PAYMENTS, find: ` OR p_limit NOT BETWEEN 1 AND 100`, replace: ` /* UNSAFE */` }],
+    probes: [ABOUT_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U942',
+    title: 'The status of a payment is looked up among those of every merchant',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: COLLECTION_ANSWER,
+      find: `x.collection_id = p_collection AND x.tenant_id = p_tenant`,
+      replace: `x.collection_id = p_collection /* UNSAFE */`,
+    }],
+    probes: [ABOUT_ITS_OWN],
+    expect: 'held',
+    heldBy: 'row-level security on vr.collection, forced on the kernel\'s owner, still shows a login only its own tenant\'s payments',
+  },
+  {
+    id: 'U943',
+    title: 'The status of a payment is looked up among those of every merchant, and row-level security hides none of them',
+    property: 'Nobody learns anything about another merchant',
+    edits: [
+      { kind: 'function', fn: COLLECTION_ANSWER, find: `x.collection_id = p_collection AND x.tenant_id = p_tenant`, replace: `x.collection_id = p_collection /* UNSAFE */` },
+      { kind: 'policy', table: 'vr.collection', policy: 'tenant_scope', using: 'true' },
+    ],
+    probes: [ABOUT_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U944',
+    title: 'A merchant names the account of another one and is shown a list',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: PAYMENTS_ANSWER,
+      find: `x.book_id = p_book AND x.tenant_id = p_tenant`,
+      replace: `x.book_id = p_book /* UNSAFE */`,
+    }],
+    probes: [ABOUT_ITS_OWN],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U945',
+    title: 'A merchant names the account of another one and is shown a list, and row-level security does not hide the account',
+    property: 'Nobody learns anything about another merchant',
+    edits: [
+      { kind: 'function', fn: PAYMENTS_ANSWER, find: `x.book_id = p_book AND x.tenant_id = p_tenant`, replace: `x.book_id = p_book /* UNSAFE */` },
+      { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' },
+    ],
+    probes: [ABOUT_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U946',
+    title: 'A page is found by reading every payment of the account',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.payment_order_page' }],
+    probes: [BOUNDED],
     expect: 'killed',
   },
 ];

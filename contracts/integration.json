@@ -1,6 +1,6 @@
 {
   "$comment": "What an adapter of a processor has to know and to say (migration 0048). An integration is one adapter with one version of the processor's interface and one method pack, written adapter/interface/pack. Provisioning records, version by version, what is known of its guarantees, each time with the evidence. What nobody recorded is UNKNOWN, and the kernel refuses every command that asks for a guarantee whose answer is not YES. No payment gets around that. The first adapter speaks to the fake processor of the tests and is held to this; P0 has none for a real processor. tests/contract/certification.ts tries each guarantee in a processor's sandbox. asked_by names every command that asks for a guarantee, and a test finds them in the functions of the database. Source: Master Foundation v1.2.0, system architecture §4, §5, §8 and §9, and the questions to a provider (RFI04, RFI05, RFI06 and RFI08).",
-  "version": "p0-2026-12-28.7",
+  "version": "p0-2026-12-28.8",
   "answers": {
     "YES": "documented for this integration and tested; the only answer that permits anything",
     "YES_WITH_CONDITIONS": "holds only under conditions. The kernel cannot check them, so it permits nothing; an adapter that reports only what meets them has the answer YES",
@@ -54,7 +54,7 @@
     "STATEMENT_IS_COMPLETE": {
       "meaning": "a missing line or page of a statement can be noticed: it has an opening and a closing balance, the number of its lines and pages, and no line changes without a new version",
       "without_it": "no statement counts as complete, so payments stop when the last complete one is too old, and nothing that was sent before a restore may be paid again",
-      "asked_by": ["accept_payout", "accept_refund", "approve_payout", "payment_status", "merchant_position", "merchant_work", "commit_dispatch", "authorize_send", "check_statement_coverage", "commit_settlement", "propose_resume", "propose_unfreeze", "propose_payout_limits", "approve_resume", "approve_unfreeze", "approve_payout_limits", "work_queue"]
+      "asked_by": ["accept_payout", "accept_refund", "approve_payout", "payment_status", "collection_status", "settlement_status", "merchant_position", "merchant_work", "commit_dispatch", "authorize_send", "check_statement_coverage", "commit_settlement", "propose_resume", "propose_unfreeze", "propose_payout_limits", "approve_resume", "approve_unfreeze", "approve_payout_limits", "work_queue"]
     },
     "CANCELLATION_IS_FINAL": {
       "meaning": "a cancellation that the processor confirms means that the payment is never executed",

@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { describe, test } from 'node:test';
 import type pg from 'pg';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
-import type { Observation, StatementLine } from '../../modules/execution/adapter.ts';
+import type { Observation, StatementExport, StatementLine } from '../../modules/execution/adapter.ts';
 import { EvidenceWorker, type Compared, type Taken } from '../../modules/execution/evidence.ts';
 import { send, type DispatchStore, type Receipt, type Sent, type Step } from '../../modules/execution/sender.ts';
 import { KernelError, type Kernel } from '../../modules/finance/kernel.ts';
@@ -89,8 +89,13 @@ const hear = (c: Link): Promise<Taken[]> => c.worker.take(said(c));
 /** The worker asks about every payment that has not ended or whose fee is not known, and about money that cannot be used yet. */
 const ask = async (c: Link): Promise<Taken[]> => (await c.worker.ask(c.adapter)).taken;
 const now = (): string => new Date().toISOString();
+/** Everything until now. A movement in the millisecond in which a statement ends is not in it, so the last one has to be over. */
+const exported = async (c: Link): Promise<StatementExport> => {
+  while (now() <= (c.processor.movements.at(-1)?.time ?? '')) await sleep(1);
+  return c.adapter.statement(STATEMENTS_BEGIN, now());
+};
 const statement = async (c: Link) => {
-  const { lines, ...head } = await c.adapter.statement(STATEMENTS_BEGIN, now());
+  const { lines, ...head } = await exported(c);
   return { lines, ...await c.worker.statement({ ...head, lines }) };
 };
 const outcomes = (t: Taken[]): string[] => t.map((x) => `${x.assertion} ${x.outcome}`);
@@ -370,7 +375,6 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     c.processor.collect(2_000n, 20n, 0);
     c.processor.collect(700n, 0n, 0, { pending: true });
     assert.deepEqual(await hear(c), []);
-    await sleep(5); // a statement shows what happened before it
     assert.equal((await statement(c)).compared.state, 'MATCHED');
     assert.deepEqual(await nonZero(c.w.book), { P110: 7580n, M210: 7580n });
     c.processor.silent.add(first.id);
@@ -530,7 +534,7 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     c.processor.deposit(5_000n);
     await reported();
     await go('300', { callbacks: 0 });
-    const s = await c.adapter.statement(STATEMENTS_BEGIN, now());
+    const s = await exported(c);
     await c.worker.statement(s);
     const complete = await scalar<string | null>(
       `SELECT (vr.statement_coverage(b, clock_timestamp())).complete_until::text FROM vr.book b WHERE b.book_id = $1`, [c.w.book]);

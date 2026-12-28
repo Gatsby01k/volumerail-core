@@ -14364,14 +14364,19 @@ Edits:
 Probe `tests/postgres/model.test.ts` › in which players pay: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+AssertionError [ERR_ASSERTION]: what a merchant is told of the payment of a player is not what became of it
 + actual - expected
+... Skipped lines
 
   [
     '856',
-+   '2',
--   '0',
-    'AVAILABLE'
+    {
+      from_pending: '0',
+      taken: '67'
+...
+    },
++   '854'
+-   '856'
   ]
 ```
 
@@ -14386,14 +14391,19 @@ Edits:
 Probe `tests/postgres/model.test.ts` › in which players pay: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+AssertionError [ERR_ASSERTION]: what a merchant is told of the payment of a player is not what became of it
 + actual - expected
+... Skipped lines
 
   [
     '1157',
-+   '872',
--   '159',
-    'AVAILABLE'
+    {
+      from_pending: '0',
+      taken: '62'
+...
+    },
++   '285'
+-   '998'
   ]
 ```
 

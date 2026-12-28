@@ -75,7 +75,8 @@ export async function createLogin(purpose: Purpose | null, attributes = ''): Pro
 
 export function kernelFor(login: Login, options: KernelOptions = {}, poolMax = 10, port = state.port,
                           database = state.database): Kernel {
-  const k = new Kernel({ ...conn, port, database, user: login.name, password: login.password, max: poolMax }, options);
+  // The logins of a test that is over keep no sessions: a file has dozens of them, and several files run at a time.
+  const k = new Kernel({ ...conn, port, database, user: login.name, password: login.password, max: poolMax, idleTimeoutMillis: 1_000 }, options);
   let set = kernels.get(database);
   if (!set) kernels.set(database, (set = new Set()));
   set.add(k);

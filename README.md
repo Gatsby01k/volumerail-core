@@ -77,13 +77,14 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `modules/notifications/` | The notifications worker: it claims due deliveries, signs each body with HMAC-SHA256 under the channel's key IDs, sends it through a transport the deployment provides, and reports each attempt. `verifySignature` is the receiver's check. |
 | `modules/redaction/redact.ts` | Redaction of logs and evidence: known secrets, secret-shaped strings, personal data and local paths become markers. Also the repository scan. |
 | `contracts/` | Chart of accounts, journal kinds J01–J18 (+R01–R09, R11, R12, R18, X01–X04), state machines, error codes, event types, what the answer about a payment may say, what waits for somebody and what to do about it, and what an adapter has to know and to say, as reviewed JSON. |
-| `tests/unit/` | Money parsing, statement building, redaction with a scan of the repository, SCRAM verifiers against RFC 7677, notification signatures, which module may import which and that none opens a connection, the runner of the unsafe variants and the text of its report, and an abstract model of a funding pool shared by several merchants (the SQL profile stays disabled). |
+| `tests/unit/` | Money parsing, statement building, redaction with a scan of the repository, SCRAM verifiers against RFC 7677, notification signatures, which module may import which and that none opens a connection, the runner of the unsafe variants and the text of its report, how the PostgreSQL tests are run, the list of components against what the repository names, and an abstract model of a funding pool shared by several merchants (the SQL profile stays disabled). |
 | `tests/contract/` | The fake processor, which keeps books of its own and can be told to lose, delay and repeat messages or to break a guarantee; the certification, with one probe for each guarantee; and the tests of the adapter. None of them needs a database. |
 | `tests/postgres/` | Acceptance tests against a real PostgreSQL, plus a TCP proxy that loses a command or its answer, or keeps the answer back, a seeded model test, a restore-from-backup exercise on scratch database copies, and the database side of redaction. |
 | `tests/load/` | The declared synthetic load: merchants that pay at a rate, and all that follows from each payment beside it (`npm run load`). A few seconds of it are one of the PostgreSQL tests. |
 | `tests/unsafe/variants.ts` | Deliberately unsafe variants of the kernel, the sender, the evidence worker and the adapter, and the tests that must notice them. |
 | `scripts/db.ts`, `scripts/state.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk), its state file, and full verification with redacted, scanned evidence. |
 | `scripts/unsafe-variants.ts` | Runs each unsafe variant in a disposable copy of the database, and of the sources if it changes those, several at a time, and retains the counterexamples. |
+| `scripts/pg-tests.ts` | Runs each file of the PostgreSQL tests against its own copy of the database, several at a time. |
 | `scripts/components.ts` | Compares the list of components with what the repository names, and writes the software bill of materials. |
 | `docs/` | Evidence, traceability, the unsafe-variant counterexamples and the list of components with their licenses. |
 | `.github/workflows/verify.yml` | CI: the four parts of `npm run verify` side by side, with the Docker engine, on every push to `main` and every pull request. |
@@ -155,9 +156,9 @@ npm run test:pg
 npm run db:down
 ```
 
-- `db:up` keeps a server running, and `test:pg` runs the tests against it. Run the test files one at a time, as `test:pg` does: the restore exercise copies the database under test, which needs it idle.
+- `db:up` keeps a server running, and `test:pg` runs the tests against it: each file against its own copy of the database, several at a time. `npm run test:pg -- processor inbox` runs only the files whose names begin like this. Whoever runs a file against the server's own database, with `node --test`, runs one at a time: the restore exercise copies the database under test, which needs it idle.
 - `npm run migrate` applies pending migrations to the running server.
-- `npm run unsafe` runs the unsafe variants against it; `npm run unsafe -- --write-doc` also rewrites [docs/UNSAFE-VARIANTS.md](docs/UNSAFE-VARIANTS.md), for which the server must be fresh. `VR_UNSAFE_JOBS` sets how many run at a time, here and under `verify`; the default is half of the processors, from two to four.
+- `npm run unsafe` runs the unsafe variants against it; `npm run unsafe -- --write-doc` also rewrites [docs/UNSAFE-VARIANTS.md](docs/UNSAFE-VARIANTS.md), for which the server must be fresh. `VR_UNSAFE_JOBS` sets how many run at a time, here, under `test:pg` and under `verify`; the default is half of the processors, from two to four, and at most three files of the tests, which have many more sessions.
 - `npm run load` runs the declared load against it for a minute (see "The declared load" below). Its times count only if the computer has nothing else to do.
 - `db:down` removes the server. It reads the engine from `.tmp/pg.json`.
 - `node scripts/verify.ts --reuse` runs the full check against the running server and leaves it in place.

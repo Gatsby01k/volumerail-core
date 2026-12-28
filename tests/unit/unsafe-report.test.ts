@@ -126,6 +126,8 @@ describe('variants at the same time', () => {
   test('half of the processors work, from two to four, unless VR_UNSAFE_JOBS says how many', () => {
     assert.deepEqual([1, 2, 4, 6, 8, 64].map((n) => jobs(undefined, n)), [2, 2, 2, 3, 4, 4]);
     assert.equal(jobs('', 8), 4);
+    assert.deepEqual([2, 4, 8].map((n) => jobs(undefined, n, 3)), [2, 2, 3]);
+    assert.equal(jobs('6', 8, 3), 6);
     assert.equal(jobs('1', 8), 1);
     assert.equal(jobs('12', 2), 12);
     for (const wrong of ['0', '-1', '2.5', 'all', '100']) assert.throws(() => jobs(wrong, 8), /VR_UNSAFE_JOBS/, wrong);

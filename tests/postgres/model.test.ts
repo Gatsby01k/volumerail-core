@@ -1,5 +1,5 @@
 // Property-based check against an abstract model. Seeded random command sequences (prefund,
-// reserve, cancel, dispatch, execute, no-execution, fee, settle, discharge, freeze, replays) run
+// reserve, cancel, dispatch, execute, no-execution, fee, settle, discharge, come back, freeze, replays) run
 // against a real book; after every step the database balances must equal the model's, every
 // refused command must be refused for the model's reason, and the ledger must stay consistent. A second set of
 // sequences also pays payments again and hears of debits after the proof (0047). In a third one players pay: their payments are
@@ -12,10 +12,11 @@ import { describe, test } from 'node:test';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import {
   assertBookIntegrity, beneficiary, bound, collect, collectionFee, collectionStatement, commitSettlement, executed, feeStatement,
-  financeFor, merchantWorld, nonZero, notExecuted, observe, person, releaseEvidence, reviewOf, row, scalar, uid,
+  financeFor, merchantWorld, nonZero, notExecuted, observe, person, releaseEvidence, returnSettlement, reviewOf, row, scalar, uid,
   type Accepted, type Collected, type Corrected, type FinancePair, type MerchantWorld, type Proposed, type RecordedFee,
 } from './harness.ts';
 
+const OVERTAKEN = /another attempt at the same debt may have been paid/;
 const BASE_SEED = Number(process.env.VR_MODEL_SEED ?? 20261203);
 const RUNS = Number(process.env.VR_MODEL_RUNS ?? 12);
 const STEPS = Number(process.env.VR_MODEL_STEPS ?? 40);
@@ -222,6 +223,24 @@ async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: strin
     m.post([['D', 'P120', total], ['D', 'M200', total], ['C', 'P100', total], ['C', 'M220', total]]);
   };
 
+  const goesOut = async (o: Order): Promise<void> => {
+    await w.gateway.call('commit_dispatch', [o.instruction]);
+    await w.gateway.call('authorize_send', [o.instruction]);
+    await w.gateway.call('record_dispatch_outcome', [o.instruction, rnd() < 0.5 ? 'ACKNOWLEDGED' : 'UNKNOWN']);
+    m.post([['D', 'P130', o.amount], ['D', 'M220', o.amount], ['C', 'P120', o.amount], ['C', 'M230', o.amount]]);
+    o.state = 'COMMITTED';
+  };
+  const comesToNothing = async (o: Order): Promise<void> => {
+    const r = await notExecuted(w, o.provider);
+    assert.equal(r.outcome, 'NOT_EXECUTED');
+    m.post([['D', 'P100', o.amount], ['D', 'M230', o.amount], ['C', 'P130', o.amount], ['C', 'M200', o.amount]]);
+    if (o.of) {
+      o.of.refunded -= o.amount;
+      seen.push('refund not executed');
+    }
+    o.state = 'NOEXEC';
+  };
+
   const ops: { name: string; weight: number; ready: () => boolean; run: () => Promise<void> }[] = [
     {
       name: 'prefund', weight: 2, ready: () => true,
@@ -252,7 +271,9 @@ async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: strin
     {
       name: 'cancel', weight: 2, ready: () => m.orders.length > 0,
       run: async () => {
-        const o = pick(m.orders);
+        // Rather a refund, where there is one: what it had taken can then be given back again.
+        const refunds = m.orders.filter((x) => x.of);
+        const o = pick(refunds.length > 0 && rnd() < 0.7 ? refunds : m.orders);
         if (o.state === 'EXECUTED' || o.state === 'NOEXEC') {
           await assert.rejects(w.api.call('cancel_order', [o.id]), (e: { code?: string }) => e.code === 'VR412');
           return;
@@ -261,7 +282,10 @@ async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: strin
         if (o.state === 'PREPARED') {
           const total = o.amount + o.cap;
           m.post([['D', 'P100', total], ['D', 'M220', total], ['C', 'P120', total], ['C', 'M200', total]]);
-          if (o.of) o.of.refunded -= o.amount;
+          if (o.of) {
+            o.of.refunded -= o.amount;
+            seen.push('refund cancelled');
+          }
           o.state = 'CANCELLED';
           o.feeResolved = true;
         }
@@ -270,15 +294,12 @@ async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: strin
     {
       name: 'dispatch', weight: 4, ready: () => m.orders.some((o) => o.state === 'PREPARED' || o.state === 'CANCELLED'),
       run: async () => {
-        const overtaken = m.orders.filter((x) => x.state === 'PREPARED' && m.othersOpen(x));
-        const o = pick(overtaken.length > 0 && rnd() < 0.5 ? overtaken
-          : m.orders.filter((x) => x.state === 'PREPARED' || x.state === 'CANCELLED'));
+        const o = pick(m.orders.filter((x) => x.state === 'PREPARED' || x.state === 'CANCELLED'));
         if (o.state === 'CANCELLED') {
           await assert.rejects(w.gateway.call('commit_dispatch', [o.instruction]), (e: { code?: string }) => e.code === 'VR412');
           return;
         }
-        const refused = m.othersOpen(o) ? /another attempt at the same debt may have been paid/
-          : o.review === 'WAITS' ? /needs a checker's approval/ : null;
+        const refused = m.othersOpen(o) ? OVERTAKEN : o.review === 'WAITS' ? /needs a checker's approval/ : null;
         if (refused) {
           await assert.rejects(w.gateway.call('commit_dispatch', [o.instruction]), refused);
           if (m.othersOpen(o)) {
@@ -290,11 +311,7 @@ async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: strin
             'SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1', [o.instruction])]);
           o.review = 'APPROVED';
         }
-        await w.gateway.call('commit_dispatch', [o.instruction]);
-        await w.gateway.call('authorize_send', [o.instruction]);
-        await w.gateway.call('record_dispatch_outcome', [o.instruction, rnd() < 0.5 ? 'ACKNOWLEDGED' : 'UNKNOWN']);
-        m.post([['D', 'P130', o.amount], ['D', 'M220', o.amount], ['C', 'P120', o.amount], ['C', 'M230', o.amount]]);
-        o.state = 'COMMITTED';
+        await goesOut(o);
       },
     },
     {
@@ -318,14 +335,7 @@ async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: strin
     },
     {
       name: 'no-execution', weight: 2, ready: () => m.orders.some((o) => o.state === 'COMMITTED'),
-      run: async () => {
-        const o = pick(m.orders.filter((x) => x.state === 'COMMITTED'));
-        const r = await notExecuted(w, o.provider);
-        assert.equal(r.outcome, 'NOT_EXECUTED');
-        m.post([['D', 'P100', o.amount], ['D', 'M230', o.amount], ['C', 'P130', o.amount], ['C', 'M200', o.amount]]);
-        if (o.of) o.of.refunded -= o.amount;
-        o.state = 'NOEXEC';
-      },
+      run: () => comesToNothing(pick(m.orders.filter((x) => x.state === 'COMMITTED'))),
     },
     {
       name: 'fee', weight: 3, ready: () => m.orders.some((o) => (o.state === 'EXECUTED' || o.state === 'NOEXEC') && !o.feeResolved),
@@ -365,6 +375,19 @@ async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: strin
       },
     },
     {
+      name: 'come-back', weight: 1, ready: () => m.obligations.some((o) => o.remaining > 0n),
+      run: async () => {
+        // The merchant's bank did not take a part of it, and two people post that.
+        const o = pick(m.obligations.filter((x) => x.remaining > 0n));
+        const y = BigInt(int(1, Number(o.remaining)));
+        finance ??= await financeFor(w.tenant);
+        const r = await returnSettlement(w, finance, o.id, y.toString());
+        o.remaining -= y;
+        assert.equal(r.outstanding, o.remaining.toString());
+        m.post([['D', 'P100', y], ['D', 'M240', y], ['C', 'P140', y], ['C', 'M200', y]]);
+      },
+    },
+    {
       name: 'freeze', weight: 1, ready: () => m.get('P100') > 0n,
       run: async () => {
         const x = BigInt(int(1, Math.min(300, Number(m.get('P100')))));
@@ -390,6 +413,14 @@ async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: strin
         await observe(w, { assertion: 'EXECUTED', amount: o.amount.toString(), providerExecutionId: o.provider,
                            movementRef: `late-${uid()}`, authenticity: 'UNVERIFIED' });
         o.doubted = true;
+      },
+    }, {
+      // An operation of its own: among all that can be sent, the few whose debt a debit has overtaken come too seldom.
+      name: 'overtaken', weight: 5, ready: () => m.orders.some((o) => o.state === 'PREPARED' && m.othersOpen(o)),
+      run: async () => {
+        const o = pick(m.orders.filter((x) => x.state === 'PREPARED' && m.othersOpen(x)));
+        await assert.rejects(w.gateway.call('commit_dispatch', [o.instruction]), OVERTAKEN);
+        seen.push('stopped');
       },
     });
   }
@@ -476,10 +507,14 @@ async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: strin
     }, {
       name: 'refund', weight: 5, ready: () => m.incoming.length > 0,
       run: async () => {
-        const c = pick(m.incoming);
+        // Rather one that can be given back, and no more of it than there is money: most others are refused.
+        const spare = Number(m.available()) - 20;
+        const able = spare > 0 && rnd() < 0.6 ? m.incoming.filter((x) => x.released && x.refunded < x.amount) : [];
+        const c = pick(able.length > 0 ? able : m.incoming);
         const before = m.orders.filter((x) => x.of === c);
         const left = Number(c.amount - c.refunded);
-        const amount = before.length > 0 && rnd() < 0.3 ? pick(before).amount : BigInt(int(1, rnd() < 0.2 ? left + 50 : Math.max(left, 1)));
+        const amount = able.length > 0 ? BigInt(int(1, Math.min(left, spare)))
+          : before.length > 0 && rnd() < 0.3 ? pick(before).amount : BigInt(int(1, rnd() < 0.2 ? left + 50 : Math.max(left, 1)));
         const cap = BigInt(int(0, 20));
         const request = [`idem-${uid()}`, `refund-${uid()}`, c.paid.collectionId, amount.toString(), cap.toString()];
         const why = m.refusals(c, amount, cap);
@@ -494,6 +529,14 @@ async function run(seed: number, kind: Kind = 'payouts'): Promise<{ steps: strin
         c.refunded += amount;
         const total = amount + cap;
         m.post([['D', 'P120', total], ['D', 'M200', total], ['C', 'P100', total], ['C', 'M220', total]]);
+      },
+    }, {
+      // An operation of its own: a refund that is sent and that the processor then does not execute comes too seldom.
+      name: 'refund-fails', weight: 3, ready: () => m.orders.some((o) => o.of && (o.state === 'PREPARED' || o.state === 'COMMITTED')),
+      run: async () => {
+        const o = pick(m.orders.filter((x) => x.of && (x.state === 'PREPARED' || x.state === 'COMMITTED')));
+        if (o.state === 'PREPARED') await goesOut(o);
+        await comesToNothing(o);
       },
     }, {
       name: 'correct-deposit', weight: 2, ready: () => m.deposits.length > 0,
@@ -603,7 +646,8 @@ describe('model', () => {
       const { steps } = await run(BASE_SEED + i);
       for (const s of steps) coverage.set(s, (coverage.get(s) ?? 0) + 1);
     }
-    for (const name of ['prefund', 'accept', 'dispatch', 'execute', 'no-execution', 'fee', 'cancel', 'settle', 'discharge', 'freeze']) {
+    for (const name of ['prefund', 'accept', 'dispatch', 'execute', 'no-execution', 'fee', 'cancel', 'settle', 'discharge', 'come-back',
+                        'freeze']) {
       assert.ok((coverage.get(name) ?? 0) > 0, `operation ${name} was exercised`);
     }
   });
@@ -623,7 +667,7 @@ describe('model', () => {
     if (process.env.VR_MODEL_SEED === undefined) {
       assert.deepEqual([...seen].sort(), ['charged while pending', 'deposit corrected', 'deposit spent', 'fee corrected',
         'fee moved to the available money', 'fee moved to the pending money', 'payment corrected', 'payment spent',
-        'payout fee corrected', 'refund refused', 'superseded']);
+        'payout fee corrected', 'refund cancelled', 'refund not executed', 'refund refused', 'superseded']);
     }
   });
 });

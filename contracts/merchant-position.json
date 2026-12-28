@@ -1,6 +1,6 @@
 {
   "$comment": "What vr_api.merchant_position (migration 0059) answers a merchant about its money: one entry in books for each of its accounts at a processor, all of one moment (as_of). There is no total over two accounts or two currencies. Amounts are strings of minor units and times are UTC; what is not known is null, never zero. claim is the sum of available, pending, held, in_flight, settling and frozen. spendable is the only number that says what can go out now; what one payout to one beneficiary may take besides is asked with payout_headroom. Everything but confirmed is what VolumeRail's books say, and after confirmed.until they rest on the processor's messages. After a restore there is no answer before the merchant has resumed (VR423). Source: Master Foundation v1.2.0, product, operations and security, \"Product architecture\" and \"Major workflows\"; system architecture, liquidity and capacity.",
-  "version": "p0-2026-12-28.6",
+  "version": "p0-2026-12-28.7",
   "book": {
     "book_id": "the book of this account, as the commands name it",
     "asset_id": "its currency",

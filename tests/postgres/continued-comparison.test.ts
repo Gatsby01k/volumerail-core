@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   admin, assertBookIntegrity, assertComparisons, bound, commitSettlement, compareStatement, dbTime,
-  executed, exportStatement, merchantWorld, observe, rejectsWith, scalar, sleep, uid, uuid,
+  executed, exportStatement, financeFor, merchantWorld, observe, rejectsWith, returnSettlement, scalar, sleep, uid, uuid,
   type Compared, type Exported, type ExportInput, type MerchantWorld, type Settlement, type StatementLine,
 } from './harness.ts';
 
@@ -147,6 +147,26 @@ describe('a comparison that goes on from the last one', () => {
     assert.deepEqual(await a.missing(third), names(afterwards));
     await received(a.w, inParts, '150');
     assert.deepEqual(await a.missing(await a.next([sent(afterwards, '200')])), []);
+    await assertBookIntegrity(a.w.book);
+  });
+
+  test('what came back of a settlement had left the account: until a statement shows that, the settlement is missing', async () => {
+    const a = await Account.open();
+    const f = await financeFor(a.w.tenant);
+    const funds = await funded(a.w, '1000');
+    const [shown, never] = [await commitSettlement(a.w, '400'), await commitSettlement(a.w, '300')];
+    const first = await a.next([funds, sent(shown, '400')]);
+    const cameBack = async (s: Settlement, amount: string): Promise<StatementLine> => {
+      const movementRef = `back-${uid()}`;
+      await returnSettlement(a.w, f, s.obligation_id, amount, { movementRef });
+      return line(movementRef, 'SETTLEMENT_REVERSAL', 'CREDIT', amount, s.obligation_id);
+    };
+    const returned = [await cameBack(shown, '400'), await cameBack(never, '300')];
+    // Both came back after the first period, and it was compared after that.
+    assert.deepEqual(await a.missing(first), []);
+    assert.deepEqual(await a.missing(await a.next(returned)), names(never));
+    assert.deepEqual(await a.missing(await a.next([])), names(never));
+    assert.deepEqual(await a.missing(await a.next([sent(never, '300')])), []);
     await assertBookIntegrity(a.w.book);
   });
 

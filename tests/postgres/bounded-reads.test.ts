@@ -20,13 +20,13 @@ import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kerne
 import { moment, repeat, type Span } from './history.ts';
 import { Reads } from './reads.ts';
 import {
-  admin, adminFor, approveBatch, approveResume, approveUnfreeze, assertComparisons, assertProgress, askAll, beneficiary,
-  bound, collect, collectionFee,
-  commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout, exportStatement, fee, lowerLimits, merchantWorld,
-  notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund, proposeBatch, proposeCollectionCorrection,
-  proposeCorrection, proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal,
-  proposeResume, proposeReturn, proposeUnfreeze, recognize, recordGroup, reportReturn, saidAgain, scalar, sha, sleep, uid, type Accepted,
-  type Compared, type MerchantWorld, type Proposed, type StatementLine,
+  admin, adminFor, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, beneficiary, bound,
+  collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout,
+  exportStatement, fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS,
+  person, prefund, proposeBatch, proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination,
+  proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, recognize,
+  recordGroup, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, type Accepted, type Compared,
+  type MerchantWorld, type Proposed, type StatementLine,
 } from './harness.ts';
 
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
@@ -169,12 +169,16 @@ async function correct(m: Merchant): Promise<void> {
 
 async function settle(m: Merchant): Promise<void> {
   const { w } = m;
-  const p = await proposeBatch(m.maker, w.book, m.destination, ['200', '100']);
+  const p = await proposeBatch(m.maker, w.book, m.destination, ['200', '100', '50']);
   await approveBatch(m.checker, p);
   const b = await commitBatch(w.ops, p.proposal_id, p.payload_digest);
   const credit = await observe(w, { source: 'BANK', assertion: 'BANK_CREDIT', amount: '200', movementRef: `bank-${uid()}` });
   const r = await w.recon.call<{ receipt_id: string }>('register_bank_receipt', [credit]);
   await w.recon.call('allocate_receipt', [r.receipt_id, b.lines[0]!.obligation_id, '200', `al-${uid()}`]);
+  // One line is on its way, and the bank did not take the last one.
+  const { reversal_id } = await reportSettlementReturn(w, b.lines[2]!.obligation_id, '50');
+  await approve(m, 'approve_payment_reversal',
+    await m.maker.call<Proposed>('propose_payment_reversal', [reversal_id, 'the bank did not take it', 600]));
 }
 
 /** What the books have and no statement has shown yet, as the processor shows it. */

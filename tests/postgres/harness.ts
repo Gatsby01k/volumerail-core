@@ -964,6 +964,25 @@ export async function proposePaymentReversal(w: MerchantWorld, k: Kernel): Promi
 export const returnedAmount = (orderId: string, db: pg.Pool = admin): Promise<string> =>
   scalar<string>('SELECT returned_amount::text FROM vr.payment_order WHERE order_id = $1', [orderId], db);
 
+/** Money of a settlement that came back (0062): the case. */
+export interface SettlementReturn {
+  reversal_id: string; obligation_id: string; state: string; debit_class: string; amount: string; replayed: boolean;
+}
+/** Evidence of it, and its report. Without other words: a line of the processor's statement. */
+export async function reportSettlementReturn(w: MerchantWorld, obligation: string, amount: string,
+                                             o: Partial<ObservationInput> = {}): Promise<SettlementReturn> {
+  const obs = await observe(w, { source: 'STATEMENT', assertion: 'SETTLEMENT_REVERSAL', amount, relatedMovementRef: obligation,
+                                 movementRef: `back-${uid()}`, ...o });
+  return w.recon.call<SettlementReturn>('report_settlement_reversal', [obs]);
+}
+/** The same, decided by two people in finance. */
+export async function returnSettlement(w: MerchantWorld, f: FinancePair, obligation: string, amount: string, o: Partial<ObservationInput> = {}):
+  Promise<{ state: string; returned_total: string; outstanding: string }> {
+  const { reversal_id } = await reportSettlementReturn(w, obligation, amount, o);
+  const p = await f.makerA.call<Proposed>('propose_payment_reversal', [reversal_id, 'the bank did not take the settlement', 600]);
+  return f.checkerB.call('approve_payment_reversal', [p.proposal_id, p.payload_digest]);
+}
+
 export async function notExecuted(w: MerchantWorld, providerExecutionId: string): Promise<Record<string, unknown>> {
   const obs = await observe(w, { assertion: 'NO_EXECUTION', providerExecutionId, source: 'STATUS_QUERY' });
   return w.recon.call('recognize_no_execution', [obs]);
@@ -1162,6 +1181,35 @@ export async function outboxTypes(tenant: string, aggregateId?: string): Promise
  *  - what is said to have become of the evidence is what the books show (0056);
  *  - the merchant is told what the books hold, and that the book is closed exactly when nothing goes out (0059).
  */
+/** The totals of a line of a settlement, and of its batch, are what the receipts and the returns of the line come to, and the states follow
+ *  from them. What has neither arrived nor come back is what M240 and P140 hold (0062). */
+async function assertSettlements(book: string, db: pg.Pool): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.report_settlement_reversal') IS NOT NULL`, [], db)) return; // a database before 0062
+  const { rows } = await db.query(`
+    WITH o AS MATERIALIZED (
+      SELECT x.*, d.arrived, r.back FROM vr.obligation x,
+             LATERAL (SELECT coalesce(sum(y.amount), 0) AS arrived FROM vr.discharge y WHERE y.obligation_id = x.obligation_id) d,
+             LATERAL (SELECT coalesce(sum(y.amount), 0) AS back FROM vr.payment_reversal y
+                       WHERE y.obligation_id = x.obligation_id AND y.state = 'POSTED') r
+       WHERE x.book_id = $1)
+    SELECT 'line' AS what, obligation_id::text AS which, state, discharged_total, returned_total, arrived, back FROM o
+     WHERE (discharged_total, returned_total) <> (arrived, back) OR state <> CASE
+             WHEN arrived + back < amount THEN CASE WHEN arrived > 0 THEN 'PARTIAL' ELSE 'OPEN' END
+             WHEN back > 0 THEN 'RETURNED' ELSE 'DISCHARGED' END
+    UNION ALL
+    SELECT 'batch', s.batch_id::text, s.state, s.discharged_total, s.returned_total, x.arrived, x.back FROM vr.settlement_batch s,
+           LATERAL (SELECT coalesce(sum(o.arrived), 0) AS arrived, coalesce(sum(o.back), 0) AS back FROM o WHERE o.settlement_batch_id = s.batch_id) x
+     WHERE s.book_id = $1 AND ((s.discharged_total, s.returned_total) <> (x.arrived, x.back) OR s.state <> CASE
+             WHEN s.committed_at IS NULL THEN CASE s.state WHEN 'CANCELLED' THEN s.state ELSE 'APPROVED' END
+             WHEN x.arrived = s.total THEN 'RECEIVED' WHEN x.arrived + x.back = s.total THEN 'FAILED_PROVEN'
+             WHEN x.arrived > 0 THEN 'PARTIAL' ELSE 'COMMITTED' END)
+    UNION ALL
+    SELECT 'account', a.chart_code, NULL, b.balance, NULL, x.outstanding, NULL FROM vr.account a JOIN vr.account_balance b USING (account_id),
+           LATERAL (SELECT coalesce(sum(o.amount - o.arrived - o.back), 0) AS outstanding FROM o) x
+     WHERE a.book_id = $1 AND a.chart_code IN ('M240', 'P140') AND b.balance <> x.outstanding`, [book]);
+  assert.deepEqual(rows, [], 'settlements that are not what arrived of them and what came back');
+}
+
 export async function assertBookIntegrity(book: string, db: pg.Pool = admin, statements = 1_000): Promise<void> {
   const unbalanced = await db.query(
     `SELECT j.journal_id FROM vr.journal j LEFT JOIN vr.entry e USING (journal_id) WHERE j.book_id = $1
@@ -1199,6 +1247,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
               WHEN 'RESERVED' THEN 'PREPARED' WHEN 'CANCELLED' THEN 'CANCELLED_BEFORE_DISPATCH' WHEN 'PROCESSING' THEN 'ACKNOWLEDGED'
               WHEN 'NOT_EXECUTED' THEN 'NO_EXECUTION_PROVEN' ELSE o.state END`, [book]);
   assert.equal(apart.rowCount, 0, `instructions that are not as far as their payments: ${JSON.stringify(apart.rows)}`);
+  await assertSettlements(book, db);
   await assertVelocity(book, db);
   await assertComparisons(book, db, statements);
   await assertProgress(book, db);
@@ -1287,7 +1336,8 @@ export interface MerchantWork {
   payments: { order_id: string; merchant_ref: string; direction: string; amount: string; fee_cap: string; method: string | null;
               destination_digest: string | null; next_action: string; waits_since: string; until: string; instruction_id: string;
               payload_digest: string; review: Review | null }[];
-  settlements: { batch_id: string; total: string; arrived: string; outstanding: string; sent_at: string; due_at: string; overdue: boolean }[];
+  settlements: { batch_id: string; total: string; arrived: string; returned: string; outstanding: string; sent_at: string; due_at: string;
+                 overdue: boolean }[];
 }
 
 /** What the merchant's own key is told to do (0060), against the queue of operations and the books: the same payments that the queue
@@ -1312,6 +1362,9 @@ export async function assertMerchantWork(book: string, db: pg.Pool = admin): Pro
     assert.deepEqual(inOrder(mine.payments.map(({ order_id, next_action, instruction_id, payload_digest }) =>
       ({ order_id, next_action, instruction_id, payload_digest }))), inOrder(rows), 'the merchant and operations are told different things');
     const settling = (await c.query<{ m: string }>(`SELECT coalesce(vr.balance_of($1, 'M240'), 0)::text AS m`, [book])).rows[0]!.m;
+    for (const s of mine.settlements) {
+      assert.equal(BigInt(s.outstanding), BigInt(s.total) - BigInt(s.arrived) - BigInt(s.returned), 'what is outstanding has arrived or come back');
+    }
     assert.equal(String(mine.settlements.reduce((sum, s) => sum + BigInt(s.outstanding), 0n)), settling, 'what has not arrived is not what is settling');
   } finally {
     await c.query('ROLLBACK');
@@ -1385,6 +1438,7 @@ export async function assertEvidence(book: string, db: pg.Pool = admin): Promise
                 WHEN 'BANK_CREDIT' THEN EXISTS (SELECT 1 FROM vr.bank_receipt r
                                                  WHERE r.book_id = b.book_id AND r.movement_ref = o.movement_ref AND r.amount = o.amount)
                 WHEN 'EXECUTION_REVERSAL' THEN EXISTS (SELECT 1 FROM vr.payment_reversal_evidence e WHERE e.observation_id = o.observation_id)
+                WHEN 'SETTLEMENT_REVERSAL' THEN EXISTS (SELECT 1 FROM vr.payment_reversal_evidence e WHERE e.observation_id = o.observation_id)
                 ELSE o.amount IN (
                        SELECT m.amount FROM vr.external_movement m WHERE m.perimeter_id = o.perimeter_id AND m.movement_ref = o.movement_ref
                        UNION ALL
@@ -1480,7 +1534,7 @@ export async function assertQueue(book: string, db: pg.Pool = admin): Promise<vo
                   UNION ALL
                   SELECT 'COLLECTION ' || x.collection_id FROM vr.collection x WHERE x.book_id = b.book_id AND x.state = 'PROVISIONAL'
                   UNION ALL
-                  SELECT 'SETTLEMENT ' || x.batch_id FROM vr.settlement_batch x WHERE x.book_id = b.book_id AND x.state NOT IN ('RECEIVED', 'CANCELLED')
+                  SELECT 'SETTLEMENT ' || x.batch_id FROM vr.settlement_batch x WHERE x.book_id = b.book_id AND x.state NOT IN ('RECEIVED', 'FAILED_PROVEN', 'CANCELLED')
                   UNION ALL
                   SELECT 'RECEIPT ' || x.receipt_id FROM vr.bank_receipt x
                    WHERE x.book_id = b.book_id
@@ -1573,9 +1627,13 @@ const WHOLE_ACCOUNT = `
     SELECT o.obligation_id::text AS obligation, o.amount,
            (SELECT sum(l.amount) FROM shown l
              WHERE l.event_type = 'SETTLEMENT' AND l.direction = 'DEBIT' AND l.related_ref = o.obligation_id::text) AS sent,
-           (SELECT sum(d.amount) FROM vr.discharge d JOIN vr.bank_receipt b ON b.receipt_id = d.receipt_id
-              JOIN vr.observation r ON r.observation_id = b.observation_id
-             WHERE d.obligation_id = o.obligation_id AND r.received_at < s.period_to) AS arrived
+           (SELECT sum(y.amount) FROM (
+              SELECT d.amount FROM vr.discharge d JOIN vr.bank_receipt b ON b.receipt_id = d.receipt_id
+                JOIN vr.observation r ON r.observation_id = b.observation_id
+               WHERE d.obligation_id = o.obligation_id AND r.received_at < s.period_to
+              UNION ALL -- what came back has left the account before, too
+              SELECT c.amount FROM vr.payment_reversal c JOIN vr.observation r ON r.observation_id = c.statement_observation_id
+               WHERE c.obligation_id = o.obligation_id AND c.state = 'POSTED' AND r.received_at < s.period_to) y) AS arrived
       FROM vr.obligation o WHERE o.book_id = s.book_id)
   SELECT CASE WHEN r.movement_ref IS NOT NULL THEN 'DIFFERENT'
               WHEN vr.return_waits(s.perimeter_id, l) THEN 'WAITING' ELSE 'UNRECORDED' END AS kind,
@@ -1633,7 +1691,7 @@ export async function assertComparisons(book: string, db: pg.Pool = admin, n = 1
   if (!await scalar<boolean>(`SELECT to_regprocedure('vr.not_shown(vr.statement)') IS NOT NULL`, [], db)) return; // before 0052
   const FOUND = 'SELECT b.* FROM vr.not_shown(q.s) n, vr.statement_breaks(q.s, n.movements, n.settlements) b';
   // By what a test chooses first: the names are chosen at random, and a counterexample should read the same in every run.
-  const IN_ORDER = 'b.kind, b.recorded_amount, b.amount, b.line_no, b.movement_ref';
+  const IN_ORDER = 'b.kind, b.recorded_amount, b.amount, b.line_no, b.recorded_event_type, b.event_type, b.movement_ref';
   const rows = (await db.query<{ statement: string; found: unknown; whole: unknown; gaps: string[]; whole_gaps: string[];
                                  before: string | null; whole_before: string | null }>(`
     WITH known AS (SELECT x AS s FROM vr.statement x

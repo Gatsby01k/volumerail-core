@@ -219,6 +219,7 @@ describe('durability', () => {
       const ref = `ref-${uid()}`;
       const k = kernelFor(login, { maxAttempts: 1 });
       const pending = k.call('accept_payout', acceptArgs(w, ben, key, ref));
+      pending.catch(() => undefined); // its error can be here before the answer to the one who ended it
       let pid: number | undefined;
       for (let i = 0; i < 100 && !pid; i++) {
         await sleep(20);

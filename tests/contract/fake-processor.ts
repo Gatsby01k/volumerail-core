@@ -34,7 +34,8 @@ export interface Course {
   callbacks?: number;
 }
 
-export type MovementType = 'DEPOSIT' | 'COLLECTION' | 'COLLECTION_FEE' | 'PAYOUT' | 'PAYOUT_FEE' | 'PAYOUT_RETURN';
+export type MovementType = 'DEPOSIT' | 'COLLECTION' | 'COLLECTION_FEE' | 'PAYOUT' | 'PAYOUT_FEE' | 'PAYOUT_RETURN' | 'SETTLEMENT'
+  | 'SETTLEMENT_RETURN';
 export interface Movement {
   id: string;
   type: MovementType;
@@ -158,6 +159,18 @@ export class FakeProcessor implements Http {
     const debit = this.debits(payoutId)[0]!;
     const m = this.move('PAYOUT_RETURN', amount ?? -debit.amount, { payoutId, relatedId: debit.id });
     this.tell({ type: 'payout.returned', payoutId, movementId: m.id, relatedId: debit.id, amount: major(m.amount) }, callbacks);
+    return m;
+  }
+
+  /** The merchant's money leaves for its bank, under the name that the merchant's books have for it. Nobody is called about it. */
+  settle(name: string, amount: bigint): Movement {
+    return this.move('SETTLEMENT', -amount, { relatedId: name });
+  }
+
+  /** The bank did not take a settlement, or a part of it, and the money is in the account again. */
+  settlementReturned(name: string, amount: bigint, callbacks = 1): Movement {
+    const m = this.move('SETTLEMENT_RETURN', amount, { relatedId: name });
+    this.tell({ type: 'settlement.returned', movementId: m.id, relatedId: name, amount: major(amount) }, callbacks);
     return m;
   }
 

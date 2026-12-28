@@ -274,7 +274,7 @@ describe('the return of a disputed debit', () => {
     // A case says what it returns; the return of a payment names the payment.
     await rejectsWith(copy({ debit_class: null }), '23502');
     await rejectsWith(copy({ debit_class: 'FEE' }), '23514');
-    const payment = /violates check constraint "payment_reversal_payment"/;
+    const payment = /violates check constraint "payment_reversal_of"/;
     await rejectsWith(copy({ order_id: null }), '23514', payment);
     await rejectsWith(copy({ debit_class: 'EXECUTION', order_id: null, instruction_id: null }), '23514', payment);
     for (const change of ["debit_class = 'EXECUTION'", `debit_journal_id = '${j07}'`]) {

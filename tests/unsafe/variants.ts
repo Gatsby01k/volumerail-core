@@ -14023,6 +14023,19 @@ const LISTED: UnsafeVariant[] = [
     probes: [ASIDE_FOR_NOW],
     expect: 'killed',
   },
+  {
+    id: 'U1042',
+    title: 'The queue of work is compiled before it runs, by a server that does so with costly queries',
+    property: 'A command does not wait until a query is compiled',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: WORK_QUEUE,
+      find: " SET jit TO 'off'\n",
+      replace: ' -- UNSAFE: the server knows best what to compile\n',
+    }],
+    probes: [ONE_PLAN],
+    expect: 'killed',
+  },
 ];
 
 // Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).

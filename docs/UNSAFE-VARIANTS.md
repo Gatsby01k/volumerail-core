@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 983 killed, 58 held, 1041 in total.**
+**Result: every variant behaved as expected — 984 killed, 58 held, 1042 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1056,6 +1056,7 @@ These variants show that these particular defects are detected. They do not show
 | U1039 | The payments that failed are found by reading every payment of the account | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
 | U1040 | What was set aside for a payment is found by reading every line of the merchant | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
 | U1041 | Whether a payment has left is asked of its movements and its reports, and not of what was set aside for it | A payment that the processor has taken does not go out a second time | KILLED | **KILLED** |
+| U1042 | The queue of work is compiled before it runs, by a server that does so with costly queries | A command does not wait until a query is compiled | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -21286,4 +21287,24 @@ Probe `tests/postgres/set-aside.test.ts` › for a payment on its way it is expl
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR412 /reported for this payment already: it is not sent/, but the command succeeded: {"payload":{"amount":"300","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":nul
+```
+
+## U1042 — The queue of work is compiled before it runs, by a server that does so with costly queries
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr_api.work_queue: -- UNSAFE: the server knows best what to compile`
+
+Probe `tests/postgres/bounded-reads.test.ts` › has one plan for all values: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a server with LLVM would compile this one each time, if it expects a high cost: a migration that writes it again has to say it, as 0067 does
++ actual - expected
+
++ [
++   'vr_api.work_queue(integer,integer,integer,integer)'
++ ]
+- []
 ```

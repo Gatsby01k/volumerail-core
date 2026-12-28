@@ -78,6 +78,7 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `db/migrations/0064_payment_figures.sql` | How many payouts and refunds an account accepted on each day, what became of them, and what the processor's statements say of the executed ones, for a merchant to ask. |
 | `db/migrations/0065_late_work.sql` | What waits too long for somebody: whatever the work queue shows as late is told, once for each step, with one event for all that is new in a queue. Nothing else happens to it. |
 | `db/migrations/0066_set_aside.sql` | A processor that takes the money of a payment when the request arrives: that debit is no execution, it is one with the execution that names it, and the money has to come back if the payment fails. |
+| `db/migrations/0067_not_compiled.sql` | A command runs as it was planned. No server compiles it first, whatever cost its plan expects. |
 | `db/bootstrap.ts`, `db/migrate.ts` | Bootstrap creates the roles and database. The migrator is forward-only, takes an advisory lock and pins SHA-256 checksums. |
 | `db/scram.ts` | SCRAM-SHA-256 verifiers: roles get their password as a verifier, so the cleartext never reaches the server. |
 | `modules/finance/` | `Kernel` runs one command per transaction and sends it as one message: the server commits before it answers, so no lock waits for the network. It retries 40001/40P01 with the same identity and raises `OutcomeUnknownError` when no answer came. It opens two sessions at most unless its configuration says otherwise, because a book has one writer. `money.ts` holds strict minor-unit parsing. |
@@ -158,7 +159,7 @@ mkdir -p ~/pg18 && cd ~/pg18 && npm pack @embedded-postgres/darwin-arm64@18.7.0-
 
 The binaries are then in `~/pg18/package/native/bin`.
 
-**Docker.** Without `VR_PG_BIN`, the scripts start a `postgres:18-alpine` container, pinned by digest, with data in tmpfs. CI uses this engine, and it passed there on PostgreSQL 18.7. Locally, the recorded evidence used the native engine.
+**Docker.** Without `VR_PG_BIN`, the scripts start a `postgres:18-alpine` container, pinned by digest, with data in tmpfs. CI uses this engine, and it passed there on PostgreSQL 18.7. Locally, the recorded evidence used the native engine. The server in the container can compile queries and the local binaries cannot, so neither run replaces the other. `npm run db:up` and the evidence of `verify` say which kind of server it was.
 
 **For iteration:**
 
@@ -713,6 +714,7 @@ Commands run in READ COMMITTED with explicit locks, each as one message that the
 
 - Every command, and what is checked at COMMIT, has one plan for all values now (`plan_cache_mode = force_generic_plan`). It follows from how many different values a table has. The big and the small merchant get the same one.
 - While a command runs, a plan neither reads a whole table that has an index (`enable_seqscan = off`) nor puts two indexes together where one of them finds the rows (`enable_bitmapscan = off`).
+- No command is compiled before it runs, and neither is what is checked at COMMIT (`jit = off`, 0067). A PostgreSQL that was built with LLVM, as the official images are, compiles what it expects to cost much. What a plan expects of a command is a guess, above all in a new database or after a dump was restored. Since 0066 it was a million for a question that reads a few rows, and the work queue asks it for each payment without a result. The server in CI compiled it anew each time, and a test with two hundred such payments took more than two minutes instead of 15 seconds (D90).
 - For a search with an open end, such as everything that came after a number, one plan for all values expects a third of the table, and then an index looks no better than reading everything. So such a search says where it ends, even if that lies behind everything there can be. Only the window of the payouts (`vr.payout_velocity_used`) is planned for its own beginning.
 - In a new database a session makes its plans while the tables are empty, and it keeps them until autovacuum looks at the tables, about a minute later. So the migration says what a plan has to expect there. Whoever runs `ANALYZE` or `VACUUM` before the tables have rows takes that away. After a dump was restored, run `ANALYZE` before the first session.
 - `CREATE OR REPLACE FUNCTION` drops these settings. A migration that writes a command again has to say them again, as 0054 does at its beginning; a test over the catalog demands it.

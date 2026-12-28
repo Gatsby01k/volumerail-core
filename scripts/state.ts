@@ -25,6 +25,7 @@ export interface DbState {
   ramVolume?: string; // native: the volume name given to it
   dataDir?: string; // native
   serverVersion?: string;
+  compiles?: boolean; // the server compiles a query that it expects to cost much (pg_jit_available)
 }
 
 export function readState(file = process.env.VR_PG_STATE ?? STATE_FILE): DbState {

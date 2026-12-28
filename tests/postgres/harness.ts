@@ -30,12 +30,15 @@ export const state = readState();
 const APP = `vr-test-${process.pid}`;
 export const conn = { host: state.host, port: state.port, database: state.database, application_name: APP };
 
-export const admin = new pg.Pool({ ...conn, user: state.superuser, password: state.superPassword, max: 6 });
+// The administrator's sessions make the checks. A server that compiles costly queries does not do it for them: they would take longer
+// and say nothing more. What the commands do about it is their own affair (0067).
+const administrator = { ...conn, user: state.superuser, password: state.superPassword, options: '-c jit=off' };
+export const admin = new pg.Pool({ ...administrator, max: 6 });
 admin.on('error', () => undefined);
 
 // Cluster statements (roles, databases) run from the maintenance database, so creating a login
 // opens no session on a database that a test may need to copy.
-const server = new pg.Pool({ ...conn, database: 'postgres', user: state.superuser, password: state.superPassword, max: 2 });
+const server = new pg.Pool({ ...administrator, database: 'postgres', max: 2 });
 server.on('error', () => undefined);
 
 const kernels = new Map<string, Set<Kernel>>(); // by database
@@ -87,7 +90,7 @@ export function kernelFor(login: Login, options: KernelOptions = {}, poolMax = 1
 export function adminFor(database: string): pg.Pool {
   let pool = admins.get(database);
   if (!pool) {
-    pool = new pg.Pool({ ...conn, database, user: state.superuser, password: state.superPassword, max: 4 });
+    pool = new pg.Pool({ ...administrator, database, max: 4 });
     pool.on('error', () => undefined);
     admins.set(database, pool);
   }

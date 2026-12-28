@@ -596,14 +596,18 @@ describe('what a command reads', () => {
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [], 'an acceptance reads more than a thousand rows');
   });
 
-  test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT', async () => {
+  test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT, and no server '
+     + 'compiles it', async () => {
     const functions = async (where: string) => (await admin.query<{ name: string }>(
       `SELECT p.oid::regprocedure::text AS name FROM pg_proc p WHERE ${where} ORDER BY 1`)).rows.map((x) => x.name);
-    assert.deepEqual(await functions(`(p.pronamespace = 'vr_api'::regnamespace
+    const without = (settings: string) => functions(`(p.pronamespace = 'vr_api'::regnamespace
         OR p.oid IN (SELECT t.tgfoid FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
                       WHERE c.relnamespace = 'vr'::regnamespace AND t.tgdeferrable AND NOT t.tgisinternal))
-       AND (p.proconfig @> ARRAY['plan_cache_mode=force_generic_plan', 'enable_seqscan=off', 'enable_bitmapscan=off']) IS NOT TRUE`), [],
-    'a migration that writes one of these again has to say it again, as 0054 does');
+       AND (p.proconfig @> ARRAY[${settings}]) IS NOT TRUE`);
+    assert.deepEqual(await without(`'plan_cache_mode=force_generic_plan', 'enable_seqscan=off', 'enable_bitmapscan=off'`), [],
+      'a migration that writes one of these again has to say it again, as 0054 does');
+    assert.deepEqual(await without(`'jit=off'`), [],
+      'a server with LLVM would compile this one each time, if it expects a high cost: a migration that writes it again has to say it, as 0067 does');
     assert.deepEqual(await functions(`p.proconfig @> ARRAY['plan_cache_mode=force_custom_plan']`),
       ['vr.payout_velocity_used(uuid,timestamp with time zone)'], 'only the window of the payouts is planned for its own beginning');
   });

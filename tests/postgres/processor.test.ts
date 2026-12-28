@@ -13,12 +13,12 @@ import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
 import type { Observation, StatementLine } from '../../modules/execution/adapter.ts';
 import { EvidenceWorker, type Compared, type Taken } from '../../modules/execution/evidence.ts';
 import { send, type DispatchStore, type Receipt, type Sent, type Step } from '../../modules/execution/sender.ts';
-import { KernelError } from '../../modules/finance/kernel.ts';
+import { KernelError, type Kernel } from '../../modules/finance/kernel.ts';
 import { answers, certify, fakeSandbox } from '../contract/certification.ts';
 import { FakeProcessor, type Course, type Guarantee } from '../contract/fake-processor.ts';
 import {
   admin, adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, beneficiary, copyDatabase, dropDatabase,
-  financeFor, GUARANTEES, integrate, merchantWorld, nonZero, orderFacts, orderState, orderStates, proposeReconstruction, proposeResume,
+  financeFor, GUARANTEES, integrate, merchantWorld, nonZero, openEvidence, orderFacts, orderState, orderStates, proposeReconstruction, proposeResume,
   proposeUnfreeze, provisioner, rejectsWith, scalar, STATEMENTS_BEGIN, uid, waitsForLock, worldIn, type Accepted, type FinancePair,
   type MerchantWorld, type Proposed,
 } from './harness.ts';
@@ -255,9 +255,8 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
                                          'COLLECTION_FEE WAITS', 'COLLECTION_FEE WAITS']);
     assert.deepEqual(taken.slice(5), ['COLLECTION_RELEASE WAITS', 'COLLECTION_FEE WAITS', 'COLLECTION_RELEASE WAITS', 'COLLECTION_FEE WAITS',
                                       'COLLECTION_CREDIT ACTED', 'COLLECTION_CREDIT ACTED']);
-    await c.worker.retry(); // the release may still come after the fee
-    await c.worker.retry();
-    assert.equal(c.worker.waiting.size, 0);
+    await c.worker.retry({ all: true });
+    assert.deepEqual(await openEvidence(c.w), []);
     await agrees(c);
   });
 
@@ -551,8 +550,8 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
       }
     })));
     if (RUNS >= 12 && STEPS >= 40) {
-      assert.deepEqual([...seen].sort(), ['asked', 'came back', 'died', 'heard', 'money in', 'paid again', 'paid out', 'posted', 'resent',
-        'statement', 'time passed', 'two senders']);
+      assert.deepEqual([...seen].sort(), ['asked', 'came back', 'died', 'heard', 'money in', 'paid again', 'paid out', 'posted',
+        'recorded only', 'resent', 'statement', 'time passed', 'two senders']);
     }
   });
 });
@@ -593,7 +592,7 @@ describe('a database that is restored from before a payment', () => {
     await prov.call('prov_complete_recovery_inventory', [recovery_id, receipts.length]);
     await approveResume(f.checkerB, await proposeResume(w));
     await approveReconstruction(f.checkerB, await proposeReconstruction(f.makerA, presented[1]!.receipt_id, facts));
-    assert.deepEqual(outcomes(await r.worker.retry()).filter((x) => x.startsWith('EXECUTED')), ['EXECUTED ACTED', 'EXECUTED ACTED']);
+    assert.deepEqual(outcomes(await r.worker.retry({ all: true })).filter((x) => x.startsWith('EXECUTED')), ['EXECUTED ACTED', 'EXECUTED ACTED']);
     await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
     assert.deepEqual([(await dispatched(r, sent)).sent, (await dispatched(r, never)).refused?.code], [false, 'VR423'],
       'one is executed, and the other was written under the authority from before the loss');
@@ -660,10 +659,18 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
     const states = await Promise.all(debts.map(async (d) => ({ p: d.at(-1)!, state: await orderState(d.at(-1)!.order_id) })));
     return states.filter((x) => x.state !== 'EXECUTED' && x.state !== 'NOT_EXECUTED').map((x) => x.p);
   };
+  // A worker that ends after it has recorded something and before it has asked the kernel about it. The next one goes on.
+  const dying = new EvidenceWorker(c.w.evidence, { call: () => Promise.reject(new Error('died')) } as unknown as Kernel,
+    { perimeter_id: c.w.perimeter, account_ref: c.processor.account });
   const deliver = async (n: number): Promise<void> => {
     undelivered.push(...said(c));
     for (let i = 0; i < n && undelivered.length; i++) {
       const [o] = undelivered.splice(int(0, undelivered.length - 1), 1);
+      if (rnd() < 0.15) {
+        await assert.rejects(dying.take([o!]), died);
+        seen.add('recorded only');
+        continue;
+      }
       const [t] = await c.worker.take([o!]);
       assert.ok(t!.outcome === 'ACTED' || t!.outcome === 'WAITS', JSON.stringify(t));
     }
@@ -779,7 +786,7 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
   await agreesButForReturns(await statement(c));
   await postReturns(c, f);
   const s = await statement(c);
-  assert.deepEqual([s.compared.state, s.compared.gaps, c.worker.waiting.size], ['MATCHED', [], 0], JSON.stringify([...c.worker.waiting]));
+  assert.deepEqual([s.compared.state, s.compared.gaps, await openEvidence(c.w)], ['MATCHED', [], []]);
   for (const d of debts) {
     for (const p of d) {
       const paid = c.processor.debits(p.provider_execution_id).length;

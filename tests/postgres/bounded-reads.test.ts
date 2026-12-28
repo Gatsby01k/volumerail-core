@@ -22,9 +22,9 @@ import { Reads } from './reads.ts';
 import {
   admin, adminFor, approveBatch, approveResume, approveUnfreeze, assertComparisons, assertProgress, beneficiary, bound, collect, collectionFee,
   commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout, exportStatement, fee, lowerLimits, merchantWorld,
-  notExecuted, notificationChannel, observe, payout, PAYOUT_LIMITS, person, prefund, proposeBatch, proposeCollectionCorrection,
+  notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund, proposeBatch, proposeCollectionCorrection,
   proposeCorrection, proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal,
-  proposeResume, proposeReturn, proposeUnfreeze, reportReturn, scalar, sleep, uid, type Accepted, type Compared, type MerchantWorld,
+  proposeResume, proposeReturn, proposeUnfreeze, recognize, reportReturn, scalar, sha, sleep, uid, type Accepted, type Compared, type MerchantWorld,
   type Proposed, type StatementLine,
 } from './harness.ts';
 
@@ -208,9 +208,30 @@ async function work(m: Merchant, payments: number): Promise<void> {
   await review(m);
   await correct(m);
   await settle(m);
+  await hear(m);
   await show(m);
   await expired;
   await m.w.gateway.call('expire_hold', [late.instruction_id]);
+}
+
+/** The worker takes evidence that the kernel can act on or not, asks again about all that is open, and a person ends what stays. */
+async function hear(m: Merchant): Promise<void> {
+  const { w } = m;
+  const says = async (o: Parameters<typeof observe>[1]) => (await recognize(w, await observe(w, o))).outcome;
+  const credit = `collection-${uid()}`;
+  assert.equal(await says({ assertion: 'COLLECTION_RELEASE', amount: '90', relatedMovementRef: credit }), 'WAITS');
+  assert.equal(await says({ assertion: 'COLLECTION_CREDIT', amount: '90', movementRef: credit, payerRef: sha(uid()) }), 'ACTED');
+  assert.equal(await says({ assertion: 'PREFUND_RECEIPT', amount: '91', movementRef: credit }), 'REFUSED');
+  const paid = await payout(w, { amount: '80', feeCap: '1' });
+  await dispatch(w, paid.instruction_id);
+  assert.equal(await says({ assertion: 'EXECUTED', amount: '80', movementRef: `exec-${uid()}`, providerExecutionId: paid.provider_execution_id }), 'ACTED');
+  assert.equal(await says({ assertion: 'FEE', amount: '1', movementRef: `fee-${uid()}`, providerExecutionId: paid.provider_execution_id }), 'ACTED');
+  // What the corrections were made from agrees with the books now, and the release has its credit.
+  const { observations: open } = await w.recon.call<{ observations: { observation_id: string }[] }>('open_observations', [w.perimeter, true]);
+  const wrong = open.pop()!;
+  for (const x of open) assert.equal((await recognize(w, x.observation_id)).outcome, 'ACTED');
+  await w.ops.call('close_observation', [wrong.observation_id, 'the processor took it back']);
+  assert.deepEqual(await openEvidence(w, m.db), []);
 }
 
 /** What operations, finance and the workers do besides: checks, notifications, limits, stops, and proposals that come to nothing. */
@@ -495,7 +516,7 @@ describe('what a command reads', () => {
               + (SELECT count(*) FROM vr.notification_delivery d WHERE d.tenant_id = $1 AND d.state = 'PENDING'))::int`, [m.w.tenant], db);
     const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
     const over = most.filter(([what, n]) => n > LIMIT + (what.split(' ')[0]! in GROWS_WITH_ITS_OWN ? 10 * waiting : 0));
-    t.diagnostic(`${waiting} wait: ${most.slice(0, Math.max(4, over.length)).map(([what, n]) => `${what} ${n}`).join(', ')}`);
+    t.diagnostic(`${waiting} wait: ${[...new Set([...over, ...most.slice(0, 4)])].map(([what, n]) => `${what} ${n}`).join(', ')}`);
     // The diagnostic names the tables: with bad plans some are close to the limit, and not the same ones are above it in every run.
     assert.ok(over.length === 0, `commands read more than ${LIMIT} rows of a table until PostgreSQL has looked at it`);
     // So every table that was empty counts as one that nobody has looked at, and what a plan has to expect there is said.
@@ -550,10 +571,12 @@ describe('what a command reads', () => {
       'notification_channel', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
       'statement_progress', 'tenant',
     ]);
-    // The indexes hold the deliveries of a channel and the statements of an account in the order in which they are looked for.
+    // The indexes hold the deliveries of a channel, and the statements and the evidence of an account, in the order in which they are
+    // looked for.
     const others = (await admin.query<{ name: string }>(
       `SELECT c.relname || '.' || a.attname AS name FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
         WHERE c.relnamespace = 'vr'::regnamespace AND a.attname <> 'tenant_id' AND a.attoptions::text[] @> ARRAY['n_distinct=1'] ORDER BY 1`)).rows;
-    assert.deepEqual(others.map((x) => x.name), ['journal.book_id', 'notification_delivery.channel_id', 'statement.perimeter_id']);
+    assert.deepEqual(others.map((x) => x.name),
+      ['inbox.perimeter_id', 'journal.book_id', 'notification_delivery.channel_id', 'statement.perimeter_id']);
   });
 });

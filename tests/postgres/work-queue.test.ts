@@ -10,8 +10,8 @@ import {
   adminFor, anotherAccount, approveBatch, approveUnfreeze, assertBookIntegrity, beneficiary, collect, commitBatch, compareStatement,
   copyDatabase, dispatch,
   dropDatabase, executed, executedPayout, exportStatement, fee, financeFor, merchantWorld, notExecuted, notificationChannel, observe,
-  payout, prefund, proposeBatch, proposeResume, proposeUnfreeze, provisioner, rejectsWith, reportReturn, scalar, settlementDestination,
-  settlementFinance, sleep, uid, uuid,
+  payout, prefund, proposeBatch, proposeResume, proposeUnfreeze, provisioner, recognize, rejectsWith, reportReturn, scalar, settlementDestination,
+  settlementFinance, sha, sleep, uid, uuid,
   type Accepted, type BookOfWork, type MerchantWorld, type Proposed, type WorkItem,
 } from './harness.ts';
 
@@ -335,6 +335,53 @@ describe('the work queue', { concurrency: 8 }, () => {
     assert.deepEqual(await step(), ['evidence', 'REQUEST_STATEMENT', 'STOPPED', utc(4), null]);
     assert.equal(only(await work(w), 'STATEMENT').amount, '1000', 'nothing of it can leave');
     await assertBookIntegrity(w.book);
+  });
+
+  test('what was said and the books do not hold: the kernel is asked, it waits for another fact, or a person looks at it; also about '
+     + 'an account that has no book yet', async () => {
+    const w = await merchantWorld();
+    await prefund(w, '1000');
+    const credit = `credit-${uid()}`;
+    const release = await observe(w, { assertion: 'COLLECTION_RELEASE', amount: '70', relatedMovementRef: credit });
+    const item = async (o: Parameters<typeof queue>[1] = {}) => only(await work(w, o), 'EVIDENCE');
+    const step = async (o: Parameters<typeof queue>[1] = {}) => {
+      const i = await item(o);
+      assert.deepEqual([i.subject_id, i.amount, i.fee, i.source, i.waits_since], [release, '70', null, 'CALLBACK', i.evidence_at]);
+      return [i.owner, i.next_action, i.facts.code, i.facts.attempts, i.escalated];
+    };
+    assert.deepEqual(await step(), ['reconciliation', 'RECOGNIZE', null, 0, false]);
+    const { facts, waits_since, escalate_at } = await item({ result: 60 });
+    assert.deepEqual(facts, { assertion: 'COLLECTION_RELEASE', asset_id: w.asset, movement_ref: null, related_movement_ref: credit,
+      provider_execution_id: null, attempts: 0, tried_at: null, code: null, message: null });
+    assert.equal(Date.parse(escalate_at) - Date.parse(waits_since), 60_000);
+    await recognize(w, release);
+    assert.deepEqual(await step(), ['reconciliation', 'AWAIT_CHANGE', 'VR412', 1, false]);
+    assert.match(String((await item()).facts.message), /collection that is not recorded/);
+    await sleep(1_100);
+    assert.deepEqual(await step({ review: 1 }), ['operations', 'INVESTIGATE', 'VR412', 1, true], 'it has waited too long');
+    // The credit comes with another amount: what contradicts the books needs a person at once.
+    await recognize(w, await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '71', movementRef: credit, payerRef: sha(uid()) }));
+    await recognize(w, release);
+    assert.deepEqual(await step(), ['operations', 'INVESTIGATE', 'VR422', 2, false]);
+    const { queues, adds_up } = await work(w);
+    assert.deepEqual([queues.EVIDENCE, adds_up], [{ items: 1, to_do: 1, escalated: 0, amount: '70', fee: '0' }, true], 'what it says is not money in the books');
+    await assertBookIntegrity(w.book);
+    await w.ops.call('close_observation', [release, 'the processor confirms another amount']);
+    assert.deepEqual((await work(w)).items.map(short), ['COLLECTION 71 reconciliation AWAIT_RELEASE']);
+
+    const prov = await provisioner();
+    const perimeter = await prov.call<string>('prov_create_perimeter',
+      [w.tenant, w.processorParty, `wallet-${uid()}`, w.asset, 'ENFORCEABLE_CLAIM', `funds-answer-${uid()}`]);
+    const early = await observe(w, { assertion: 'PREFUND_RECEIPT', amount: '40', movementRef: `prefund-${uid()}`, perimeter });
+    const beside = async () => (await queue(w)).beside_books.map((i) => [short(i), i.subject_id, i.facts.asset_id]);
+    assert.deepEqual(await beside(), [['EVIDENCE 40 reconciliation RECOGNIZE', early, w.asset]]);
+    await recognize(w, early);
+    assert.deepEqual(await beside(), [['EVIDENCE 40 reconciliation AWAIT_CHANGE', early, w.asset]]);
+    const book = await prov.call<string>('prov_create_servicing_book', [w.tenant, w.recordingEntity, perimeter]);
+    assert.deepEqual(await beside(), []);
+    await assertBookIntegrity(book);
+    await recognize(w, early);
+    await assertBookIntegrity(book);
   });
 
   test('is for operations, of its own merchant, and in one snapshot; what it is asked has to make sense', async () => {

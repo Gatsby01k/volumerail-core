@@ -1153,7 +1153,8 @@ export async function outboxTypes(tenant: string, aggregateId?: string): Promise
  *  - what payouts have taken of the velocity limits is their sum, wherever the window begins (0051);
  *  - the last `statements` find in a comparison what the whole account shows (0052);
  *  - its statements are complete as far as each of them says (0053);
- *  - evidence of what is recorded already is answered without the book as it is by whoever holds it (0053).
+ *  - evidence of what is recorded already is answered without the book as it is by whoever holds it (0053);
+ *  - what is said to have become of the evidence is what the books show (0056).
  */
 export async function assertBookIntegrity(book: string, db: pg.Pool = admin, statements = 1_000): Promise<void> {
   const unbalanced = await db.query(
@@ -1196,8 +1197,78 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertComparisons(book, db, statements);
   await assertProgress(book, db);
   await assertAnswers(book, db);
+  await assertEvidence(book, db);
   await assertQueue(book, db);
 }
+
+/** What became of all that is known about a book's account (0056), against the books. Each verified observation is kept once, and no
+ *  other. If it is done, the books have what it says, or had it before two people corrected them; or the payment ended after it was
+ *  said. If it is open or closed, nothing but such a correction has changed the books with it. */
+export async function assertEvidence(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regclass('vr.inbox') IS NOT NULL`, [], db)) return; // a database before 0056
+  const wrong = await db.query(
+    `SELECT o.assertion, o.authenticity, x.state, x.code, y.*
+       FROM vr.book b JOIN vr.observation o ON o.perimeter_id = b.perimeter_id
+       LEFT JOIN vr.inbox x ON x.observation_id = o.observation_id
+       LEFT JOIN vr.execution_instruction i ON i.tenant_id = o.tenant_id AND i.perimeter_id = o.perimeter_id
+                                           AND i.provider_execution_id = o.provider_execution_id,
+            LATERAL (SELECT
+              EXISTS (SELECT 1 FROM vr.external_movement m WHERE m.first_observation_id = o.observation_id)
+                OR EXISTS (SELECT 1 FROM vr.bank_receipt r WHERE r.observation_id = o.observation_id)
+                OR EXISTS (SELECT 1 FROM vr.payment_reversal_evidence e WHERE e.observation_id = o.observation_id)
+                OR EXISTS (SELECT 1 FROM vr.collection c JOIN vr.journal j ON j.journal_id = c.release_journal_id
+                            WHERE c.perimeter_id = o.perimeter_id AND j.evidence_ref = o.observation_id::text)
+                OR EXISTS (SELECT 1 FROM vr.reservation r JOIN vr.journal j ON j.journal_id IN (r.principal_journal_id, r.fee_journal_id)
+                            WHERE r.book_id = b.book_id AND j.evidence_ref = o.observation_id::text) AS changed_the_books,
+              EXISTS (SELECT 1 FROM vr.prefund_correction k WHERE k.book_id = b.book_id AND k.evidence_observation_id = o.observation_id)
+                OR EXISTS (SELECT 1 FROM vr.collection_correction k
+                            WHERE k.book_id = b.book_id AND o.observation_id IN (k.evidence_observation_id, k.release_observation_id))
+                OR EXISTS (SELECT 1 FROM vr.fee_correction k WHERE k.book_id = b.book_id AND k.evidence_observation_id = o.observation_id)
+                OR EXISTS (SELECT 1 FROM vr.debit_correction k
+                            WHERE k.book_id = b.book_id AND k.evidence_observation_id = o.observation_id) AS corrected_the_books,
+              CASE o.assertion
+                WHEN 'NO_EXECUTION' THEN i.terminal_at IS NOT NULL
+                       OR EXISTS (SELECT 1 FROM vr.debit_correction k WHERE k.instruction_id = i.instruction_id)
+                WHEN 'COLLECTION_RELEASE' THEN EXISTS (SELECT 1 FROM vr.collection c WHERE c.perimeter_id = o.perimeter_id
+                       AND c.movement_ref = o.related_movement_ref AND c.state = 'AVAILABLE'
+                       AND (c.amount = o.amount OR EXISTS (SELECT 1 FROM vr.collection_correction k WHERE k.collection_id = c.collection_id
+                                                             AND k.original_release_journal_id IS NOT NULL AND k.original_amount = o.amount)))
+                WHEN 'BANK_CREDIT' THEN EXISTS (SELECT 1 FROM vr.bank_receipt r
+                                                 WHERE r.book_id = b.book_id AND r.movement_ref = o.movement_ref AND r.amount = o.amount)
+                WHEN 'EXECUTION_REVERSAL' THEN EXISTS (SELECT 1 FROM vr.payment_reversal_evidence e WHERE e.observation_id = o.observation_id)
+                ELSE o.amount IN (
+                       SELECT m.amount FROM vr.external_movement m WHERE m.perimeter_id = o.perimeter_id AND m.movement_ref = o.movement_ref
+                       UNION ALL
+                       SELECT k.corrected_amount FROM (
+                         SELECT k.perimeter_id, k.movement_ref, k.corrected_amount FROM vr.prefund_correction k UNION ALL
+                         SELECT c.perimeter_id, c.movement_ref, k.corrected_amount FROM vr.collection_correction k
+                           JOIN vr.collection c USING (collection_id) UNION ALL
+                         SELECT k.perimeter_id, k.movement_ref, k.corrected_amount FROM vr.fee_correction k UNION ALL
+                         SELECT k.perimeter_id, k.movement_ref, k.corrected_amount FROM vr.debit_correction k) k
+                        WHERE k.perimeter_id = o.perimeter_id AND k.movement_ref = o.movement_ref)
+                  OR o.assertion = 'FEE' AND o.movement_ref IS NULL AND EXISTS (
+                       SELECT 1 FROM vr.reservation r WHERE r.reservation_id = i.reservation_id AND r.fee_state = 'RESOLVED'
+                                                        AND r.fee_consumed = 0 AND r.fee_excess = 0)
+                  OR o.assertion = 'EXECUTED' AND o.source <> 'STATEMENT' AND o.received_at < i.terminal_at
+              END AS in_the_books) y
+      WHERE b.book_id = $1
+        AND ((o.authenticity = 'VERIFIED') <> (x.observation_id IS NOT NULL)
+             OR x.state = 'DONE' AND NOT y.in_the_books OR x.state <> 'DONE' AND y.changed_the_books AND NOT y.corrected_the_books)`, [book]);
+  assert.deepEqual(wrong.rows, [], 'what is said to have become of this evidence is not what the books show');
+}
+
+/** What the kernel answers about a piece of evidence (0056), whatever it asserts. */
+export interface Recognized {
+  observation_id: string; assertion: string; outcome: 'ACTED' | 'WAITS' | 'REFUSED' | 'CLOSED';
+  result?: Record<string, unknown>; refused?: { code: string; message: string };
+}
+export const recognize = (w: MerchantWorld, observation: string, k = w.recon): Promise<Recognized> =>
+  k.call<Recognized>('recognize_observation', [observation]);
+
+/** What is open about an account, in the order in which it came, and why. */
+export const openEvidence = async (w: MerchantWorld, db: pg.Pool = admin): Promise<string[]> => (await db.query<{ x: string }>(
+  `SELECT o.assertion || ' ' || coalesce(x.code, 'never tried') AS x FROM vr.inbox x JOIN vr.observation o USING (observation_id)
+    WHERE x.perimeter_id = $1 AND x.state = 'OPEN' ORDER BY x.received_at, x.observation_id`, [w.perimeter])).rows.map((r) => r.x);
 
 /** An item of the work queue (0055), and the queue of one book. */
 export interface WorkItem {
@@ -1219,7 +1290,9 @@ export interface WorkContract {
  *  the contract knows, the step and the last evidence of a payment are those that its status gives, and there is one for whatever
  *  has not ended. */
 export async function assertQueue(book: string, db: pg.Pool = admin): Promise<void> {
-  if (!await scalar<boolean>(`SELECT to_regtype('vr.work_item') IS NOT NULL`, [], db)) return; // a database before 0055
+  const { queue, inbox } = await row<{ queue: boolean; inbox: boolean }>(
+    `SELECT to_regtype('vr.work_item') IS NOT NULL AS queue, to_regclass('vr.inbox') IS NOT NULL AS inbox`, [], db);
+  if (!queue) return; // a database before 0055
   type Status = { next_action: string; evidence: { last_at: string | null } };
   const { rows: [r] } = await db.query<{ q: BookOfWork; statuses: Record<string, Status> | null; open: string[] }>(
     `SELECT vr.work_of_book(t, b, statement_timestamp(), '7 days', '7 days', 100000) AS q,
@@ -1264,7 +1337,11 @@ export async function assertQueue(book: string, db: pg.Pool = admin): Promise<vo
                   UNION ALL
                   SELECT 'PROPOSAL ' || p.proposal_id FROM vr.approval_proposal p, vr.authority_epoch e
                    WHERE p.book_id = b.book_id AND p.expires_at > statement_timestamp() AND coalesce(p.authorization_epoch, e.current_epoch) = e.current_epoch
-                     AND NOT EXISTS (SELECT 1 FROM vr.approval_consumption a WHERE a.proposal_id = p.proposal_id)) AS open
+                     AND NOT EXISTS (SELECT 1 FROM vr.approval_consumption a WHERE a.proposal_id = p.proposal_id)
+                  ${inbox ? `UNION ALL
+                  SELECT 'EVIDENCE ' || o.observation_id FROM vr.observation o
+                   WHERE o.perimeter_id = b.perimeter_id AND o.authenticity = 'VERIFIED' AND NOT EXISTS (
+                           SELECT 1 FROM vr.inbox x WHERE x.observation_id = o.observation_id AND x.state IN ('DONE', 'CLOSED'))` : ''}) AS open
        FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
   if (!r) return; // a book of VolumeRail itself
   assert.deepEqual(r.q.explained, r.q.not_available, 'what waits does not add up to the money that the merchant cannot use');

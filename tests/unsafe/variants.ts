@@ -136,6 +136,8 @@ const T = {
   pendingFees: 'tests/postgres/pending-fees.test.ts',
   waitingReturns: 'tests/postgres/waiting-returns.test.ts',
   processor: 'tests/postgres/processor.test.ts',
+  inbox: 'tests/postgres/inbox.test.ts',
+  migrations: 'tests/postgres/migrations.test.ts',
   adapter: 'tests/contract/adapter.test.ts',
   boundedReads: 'tests/postgres/bounded-reads.test.ts',
   continued: 'tests/postgres/continued-comparison.test.ts',
@@ -745,6 +747,39 @@ const BEFORE_THE_RESTORE = { file: T.workQueue, test: 'nobody decides a payment 
 const OWN_QUEUE = { file: T.workQueue, test: 'is for operations, of its own merchant' };
 const WHAT_CAME_BACK = { file: T.workQueue, test: 'what came back waits for the statement' };
 const EACH_ITS_OWN = { file: T.workQueue, test: 'every account of a merchant has a list of its own' };
+// 0056
+const INBOX = 'db/migrations/0056_inbox.sql';
+const FOLLOW = 'vr.follow_observation()';
+const LOAD_EVIDENCE = 'vr.load_observation(uuid,uuid,text)';
+const MAY_CHANGE = 'vr.may_change(text)';
+const REPORT_OVERTAKEN = 'vr.overtaken(vr.observation,vr.execution_instruction,text)';
+const RECOGNIZE_ANY = 'vr_api.recognize_observation(uuid)';
+const OPEN_EVIDENCE = 'vr_api.open_observations(uuid,boolean,uuid,integer)';
+const CLOSE_EVIDENCE = 'vr_api.close_observation(uuid,text)';
+const WAITING_EVIDENCE = 'vr.waiting_evidence(uuid,uuid,timestamp with time zone,interval,interval)';
+const WAITING_BESIDE = 'vr.waiting_beside_books(vr.tenant,timestamp with time zone,interval,interval,interval)';
+const DURABLE_INBOX = 'Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt"';
+const NEXT_ACTION = 'Data model, Inbox/Outbox/Job: "Durable unique message IDs, payload hashes, consumer/version, next action, retries; no '
+                  + 'money inferred from job success"';
+const TERMINAL = 'Execution protocol, T3: "A contradictory terminal status opens an incident and freezes affected scope"';
+const UNTIL_ACTED_ON = { file: T.inbox, test: 'it is open until a command has acted on it' };
+const NOTHING_LOST = { file: T.inbox, test: 'a program that ends loses nothing' };
+const REJECTED_FIRST = { file: T.inbox, test: "a rejection before the statement's debit (NO)" };
+const EXECUTED_FIRST = { file: T.inbox, test: 'an execution before a final rejection (NO)' };
+const FINAL_OR_SHOWN = { file: T.inbox, test: 'a report that is known to be final, and what a statement shows' };
+const REFUSAL_KEPT = { file: T.inbox, test: 'a refusal is an answer and is kept' };
+const FAILURE_SAYS_NOTHING = { file: T.inbox, test: 'a command that fails says nothing about the evidence' };
+const LISTED_IN_ORDER = { file: T.inbox, test: 'the list has what is open about one account' };
+const CLOSED_BY_A_PERSON = { file: T.inbox, test: 'a person ends evidence that the kernel refused' };
+const STILL_SAID = { file: T.inbox, test: 'closing what was said against a payment does not allow it to be paid again' };
+const EVIDENCE_ONCE = { file: T.inbox, test: 'the same evidence at the same time is acted on once' };
+const CORRECTED_MEANWHILE = { file: T.inbox, test: 'two people correct the books from evidence while the kernel is asked about it' };
+const ASKED_BEFORE = { file: T.inbox, test: 'a statement is not compared before the kernel was asked' };
+const EVIDENCE_WAITS = { file: T.workQueue, test: 'what was said and the books do not hold' };
+const PENDING_STAYS_OPEN = { file: T.orderReconstruction, test: 'a debit waits while its order may come back' };
+const WORKER_PAGES = { file: T.worker, test: 'it asks again about all that is open' };
+const WORKER_STATEMENT = { file: T.worker, test: 'a statement is not compared while a command for one of its lines fails' };
+const UPGRADED_EVIDENCE = { file: T.migrations, test: '0056 applies over evidence in every state' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -8842,12 +8877,10 @@ const LISTED: UnsafeVariant[] = [
     property: 'Evidence that came too early is acted on later',
     foundation: OUT_OF_ORDER,
     edits: [{
-      kind: 'source', file: WORKER,
-      find: `      if (LATER.has(err.code)) {
-        this.waiting.set(observation_id, assertion);
-`,
-      replace: `      if (LATER.has(err.code)) { // UNSAFE: the kernel has it, and will find it
-`,
+      kind: 'function', fn: OPEN_EVIDENCE,
+      find: `AND (p_all OR x.tried_at IS NULL
+                          OR x.tried_at + least(x.tried_at - x.received_at, interval '5 minutes') <= clock_timestamp())`,
+      replace: 'AND x.tried_at IS NULL /* UNSAFE: the kernel has answered */',
     }],
     probes: [OUT_OF_ORDER_PROBE],
     expect: 'killed',
@@ -8858,10 +8891,9 @@ const LISTED: UnsafeVariant[] = [
     property: 'A debit that waits for its payment after a restore is presented again',
     foundation: SENT_PERHAPS,
     edits: [{
-      kind: 'source', file: WORKER,
-      find: `if (result.outcome === NOT_BACK) this.waiting.set(observation_id, assertion);
-      else this.waiting.delete(observation_id);`,
-      replace: 'this.waiting.delete(observation_id); // UNSAFE: the kernel answered',
+      kind: 'function', fn: 'vr.await_reconstruction(vr.book,vr.observation)',
+      find: 'WHERE observation_id = o.observation_id;',
+      replace: 'WHERE false; -- UNSAFE: the kernel answered',
     }],
     probes: [RESTORED_SENDER],
     expect: 'killed',
@@ -10264,8 +10296,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: RECOGNIZE_ONCE,
     edits: [{
       kind: 'source', file: WORKER,
-      find: 'const REFUSES = /^VR\\d{3}$/;',
-      replace: 'const REFUSES = /^/; // UNSAFE: whatever the database says',
+      find: "return { observation_id, assertion, outcome: 'WAITS', failed: err.message };",
+      replace: "return { observation_id, assertion, outcome: 'REFUSED', refused: { code: '', message: err.message } }; // UNSAFE",
     }],
     probes: [{ file: T.processor, test: 'a session that ends while it recognises a payment says nothing against it' }],
     expect: 'killed',
@@ -10307,6 +10339,477 @@ const LISTED: UnsafeVariant[] = [
       replace: 'if (err instanceof TypeError && open) { // UNSAFE',
     }],
     probes: [{ file: T.durability, test: 'a value that cannot be written is a mistake of the program' }],
+    expect: 'killed',
+  },
+  // -- what became of the evidence -----------------------------------------------------------------------------------------------
+  {
+    id: 'U759',
+    title: 'Evidence is recorded, and nothing says that somebody has to act on it',
+    property: 'What is recorded is open until a command has acted on it',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'function', fn: FOLLOW,
+      find: `  INSERT INTO vr.inbox (observation_id, tenant_id, perimeter_id, received_at)
+  VALUES (NEW.observation_id, NEW.tenant_id, NEW.perimeter_id, NEW.received_at);
+`,
+      replace: `  -- UNSAFE: the observation is kept, that is enough
+`,
+    }],
+    probes: [UNTIL_ACTED_ON],
+    expect: 'killed',
+  },
+  {
+    id: 'U760',
+    title: 'A command acts on evidence and does not say so',
+    property: 'What is recorded is open until a command has acted on it',
+    foundation: DURABLE_INBOX,
+    edits: [{
+      kind: 'function', fn: LOAD_EVIDENCE,
+      find: "WHERE x.observation_id = o.observation_id AND x.state = 'OPEN';",
+      replace: "WHERE x.observation_id = o.observation_id AND x.state = 'OPEN' AND false; -- UNSAFE",
+    }],
+    probes: [UNTIL_ACTED_ON],
+    expect: 'killed',
+  },
+  {
+    id: 'U761',
+    title: 'Evidence that a person has closed is recognised all the same',
+    property: 'What a person has decided about evidence holds for every command',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: LOAD_EVIDENCE,
+      find: 'IF NOT FOUND AND EXISTS (',
+      replace: `IF false AND EXISTS ( -- UNSAFE
+    `,
+    }],
+    probes: [CLOSED_BY_A_PERSON],
+    expect: 'killed',
+  },
+  {
+    id: 'U762',
+    title: 'Whatever goes wrong counts as a refusal of the evidence',
+    property: 'Only the kernel refuses evidence; a command that failed says nothing about it',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_ANY,
+      find: "EXCEPTION WHEN SQLSTATE 'VR403' OR SQLSTATE 'VR409' OR SQLSTATE 'VR412' OR SQLSTATE 'VR422' THEN",
+      replace: 'EXCEPTION WHEN OTHERS THEN -- UNSAFE',
+    }],
+    probes: [FAILURE_SAYS_NOTHING],
+    expect: 'killed',
+  },
+  {
+    id: 'U763',
+    title: 'A refusal is answered and not kept',
+    property: 'Whoever goes on knows what was asked, and what the answer was',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_ANY,
+      find: "WHERE y.observation_id = o.observation_id AND y.state = 'OPEN';",
+      replace: 'WHERE false; -- UNSAFE: the caller knows it',
+    }],
+    probes: [REFUSAL_KEPT],
+    expect: 'killed',
+  },
+  {
+    id: 'U764',
+    title: 'Evidence that was refused counts as done',
+    property: 'Evidence that came too early is acted on later',
+    foundation: OUT_OF_ORDER,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_ANY,
+      find: 'SET attempts = y.attempts + 1, tried_at = clock_timestamp(), code = v_code, message = left(v_message, 1000)',
+      replace: "SET attempts = y.attempts + 1, tried_at = clock_timestamp(), state = 'DONE' /* UNSAFE */",
+    }],
+    probes: [NOTHING_LOST],
+    expect: 'killed',
+  },
+  {
+    id: 'U765',
+    title: 'Evidence that contradicts the books waits like evidence that came too early',
+    property: 'What contradicts the books needs a person',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: MAY_CHANGE,
+      find: "p_code IN ('VR403', 'VR412', 'PENDING_RECONSTRUCTION')",
+      replace: "p_code LIKE 'VR4__' OR p_code = 'PENDING_RECONSTRUCTION' /* UNSAFE */",
+    }],
+    probes: [REFUSAL_KEPT, EVIDENCE_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U766',
+    title: 'A repetition that is refused opens evidence that was acted on',
+    property: 'What the books hold is not asked for again',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_ANY,
+      find: 'UPDATE vr.inbox y SET attempts = y.attempts + 1,',
+      replace: "UPDATE vr.inbox y SET state = 'OPEN' /* UNSAFE */, attempts = y.attempts + 1,",
+    }, {
+      kind: 'function', fn: RECOGNIZE_ANY,
+      find: "WHERE y.observation_id = o.observation_id AND y.state = 'OPEN';",
+      replace: 'WHERE y.observation_id = o.observation_id;',
+    }],
+    probes: [CORRECTED_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U767',
+    title: 'A report that was never final contradicts what ended the payment after it',
+    property: 'Only a terminal status contradicts the books',
+    foundation: TERMINAL,
+    edits: [{
+      kind: 'function', fn: REPORT_OVERTAKEN,
+      find: "SELECT o.source <> 'STATEMENT' AND",
+      replace: "SELECT false /* UNSAFE */ AND o.source <> 'STATEMENT' AND",
+    }],
+    probes: [REJECTED_FIRST, EXECUTED_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U768',
+    title: 'A report that is known to be final is overtaken like any other',
+    property: 'A final report that contradicts the books stops them, whenever it came',
+    foundation: TERMINAL,
+    edits: [{
+      kind: 'function', fn: REPORT_OVERTAKEN,
+      find: 'AND NOT vr.guaranteed(i, p_final)',
+      replace: '/* UNSAFE: it came before the end */',
+    }],
+    probes: [FINAL_OR_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U769',
+    title: 'A line of a statement is overtaken like a report',
+    property: 'A debit that a statement shows is never left out',
+    foundation: TERMINAL,
+    edits: [{
+      kind: 'function', fn: REPORT_OVERTAKEN,
+      find: "o.source <> 'STATEMENT' AND",
+      replace: '/* UNSAFE */',
+    }],
+    probes: [FINAL_OR_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U770',
+    title: 'Whatever is not known to be final is overtaken, also if it came after the end',
+    property: 'What is said against a payment after it has ended stops the books',
+    foundation: TERMINAL,
+    edits: [{
+      kind: 'function', fn: REPORT_OVERTAKEN,
+      find: 'AND coalesce(o.received_at < (',
+      replace: 'AND coalesce(o.received_at IS NOT NULL OR /* UNSAFE */ o.received_at < (',
+    }],
+    probes: [REJECTED_FIRST, EXECUTED_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U771',
+    title: 'A rejection is overtaken only where an execution is not known to be final',
+    property: 'Each report is judged by what is known of its own kind',
+    foundation: TERMINAL,
+    edits: [{
+      kind: 'function', fn: 'vr_api.recognize_no_execution(uuid)',
+      find: "vr.overtaken(o, v_ins, 'REJECTION_IS_FINAL')",
+      replace: "vr.overtaken(o, v_ins, 'EXECUTION_IS_FINAL' /* UNSAFE */)",
+    }],
+    probes: [REJECTED_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U772',
+    title: 'An execution is overtaken only where a rejection is not known to be final',
+    property: 'Each report is judged by what is known of its own kind',
+    foundation: TERMINAL,
+    edits: [{
+      kind: 'function', fn: 'vr_api.recognize_execution(uuid)',
+      find: "vr.overtaken(o, v_ins, 'EXECUTION_IS_FINAL')",
+      replace: "vr.overtaken(o, v_ins, 'REJECTION_IS_FINAL' /* UNSAFE */)",
+    }],
+    probes: [EXECUTED_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U773',
+    title: 'A correction takes the row of its evidence while it holds the book',
+    property: 'The row of the evidence comes before the book, for everybody',
+    foundation: LOCKED_FACTS,
+    edits: [{
+      kind: 'function', fn: 'vr.collection_correction_evidence(vr.collection,uuid,uuid)',
+      find: 'r := vr.read_observation(',
+      replace: 'r := /* UNSAFE */ vr.load_observation(',
+    }],
+    probes: [CORRECTED_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U774',
+    title: 'What was refused is due again at once',
+    property: 'What waits is asked for again after a while, not with every step',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: OPEN_EVIDENCE,
+      find: "OR x.tried_at + least(x.tried_at - x.received_at, interval '5 minutes') <= clock_timestamp())",
+      replace: 'OR true) /* UNSAFE */',
+    }],
+    probes: [LISTED_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U775',
+    title: 'What has waited for days is asked for again after days',
+    property: 'What waits is asked for again after five minutes at the latest',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: OPEN_EVIDENCE,
+      find: "least(x.tried_at - x.received_at, interval '5 minutes')",
+      replace: '(x.tried_at - x.received_at) /* UNSAFE */',
+    }],
+    probes: [LISTED_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U776',
+    title: 'The pages of the list are cut by time alone',
+    property: 'The list leaves nothing out, also of two that came at the same moment',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: OPEN_EVIDENCE,
+      find: '(x.received_at, x.observation_id) > (v_from, v_id)',
+      replace: 'x.received_at > v_from /* UNSAFE */',
+    }],
+    probes: [LISTED_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U777',
+    title: 'The list of one account shows what is open about the others',
+    property: 'A program goes on with the evidence of its own account',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: OPEN_EVIDENCE,
+      find: "WHERE x.perimeter_id = p_perimeter_id AND x.state = 'OPEN'",
+      replace: "WHERE x.state = 'OPEN' /* UNSAFE */",
+    }],
+    probes: [LISTED_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U778',
+    title: 'A debit that waits for its payment to be reconstructed can be closed',
+    property: 'A debit that moved money comes into the books',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: CLOSE_EVIDENCE,
+      find: "ELSIF x.code = 'PENDING_RECONSTRUCTION' THEN",
+      replace: 'ELSIF false THEN -- UNSAFE',
+    }],
+    probes: [PENDING_STAYS_OPEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U779',
+    title: 'Somebody repeats the decision of another person as their own',
+    property: 'A decision about evidence has one name and one reason',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: CLOSE_EVIDENCE,
+      find: 'OR x.closed_by_login <> session_user',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [CLOSED_BY_A_PERSON],
+    expect: 'killed',
+  },
+  {
+    id: 'U780',
+    title: 'Whoever closes evidence does not wait for whoever is asking about it',
+    property: 'What the books hold is not closed',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: CLOSE_EVIDENCE,
+      find: 'AND y.tenant_id = c.tenant_id FOR UPDATE;',
+      replace: 'AND y.tenant_id = c.tenant_id; -- UNSAFE',
+    }],
+    probes: [EVIDENCE_ONCE],
+    expect: 'held',
+    heldBy: 'the states of vr.inbox (its guard since 0056): what is DONE never becomes CLOSED, whatever the command had read before',
+  },
+  {
+    id: 'U781',
+    title: 'A statement is compared although the kernel was never asked about evidence of its lines',
+    property: 'A break is what the statement and the books say, not what nobody has read',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: `  IF FOUND THEN
+    RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = format(`,
+      replace: `  IF false THEN -- UNSAFE
+    RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = format(`,
+    }],
+    probes: [ASKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U782',
+    title: 'Any evidence that nobody asked about holds a statement up',
+    property: 'A statement waits only for evidence of its own lines',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: 'AND EXISTS (SELECT 1 FROM vr.statement_line l WHERE l.movement_ref = h.movement_ref AND l.statement_id = s.statement_id OFFSET 0)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [ASKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U783',
+    title: 'Evidence of what the books hold already holds a statement up',
+    property: 'A statement waits only for what the books lack',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: 'AND (vr.recorded_as_said(h)).movement_ref IS NULL',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [ASKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U784',
+    title: 'Evidence that was refused holds a statement up',
+    property: 'A contradiction is found by the comparison, and stops the account',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'function', fn: COMPARE_STATEMENT,
+      find: "x.state = 'OPEN' AND x.tried_at IS NULL",
+      replace: "x.state = 'OPEN' /* UNSAFE */",
+    }],
+    probes: [ASKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U785',
+    title: 'The queue does not show evidence',
+    property: 'Everything that waits is in the queue',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WORK_OF_BOOK,
+      find: `    SELECT * FROM vr.waiting_evidence((b).tenant_id, (b).perimeter_id, p_at, p_result, p_review)
+    UNION ALL
+`,
+      replace: `    -- UNSAFE
+`,
+    }],
+    probes: [EVIDENCE_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U786',
+    title: 'Evidence about an account that has no book yet is in no queue',
+    property: 'Everything that waits is in the queue',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_BESIDE,
+      find: "AND NOT EXISTS (SELECT 1 FROM vr.book x WHERE x.perimeter_id = f.perimeter_id AND x.book_class = 'SERVICING')",
+      replace: 'AND false /* UNSAFE */',
+    }],
+    probes: [EVIDENCE_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U787',
+    title: 'Evidence that nothing has changed for a day still waits',
+    property: 'What waits too long needs a person',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_EVIDENCE,
+      find: 'NOT vr.may_change(x.code) OR x.received_at + p_review <= p_at',
+      replace: 'NOT vr.may_change(x.code) /* UNSAFE */',
+    }],
+    probes: [EVIDENCE_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U788',
+    title: 'The evidence worker reads one page of what is open',
+    property: 'A program that starts anew goes on with all that is open',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'more = page.more;',
+      replace: 'more = false; // UNSAFE: that is enough for now',
+    }],
+    probes: [WORKER_PAGES],
+    expect: 'killed',
+  },
+  {
+    id: 'U789',
+    title: 'Before a comparison the worker asks only about what is due',
+    property: 'A break is what the statement and the books say, not what nobody has read',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'const again = await this.retry({ all: true });',
+      replace: 'const again = await this.retry(); // UNSAFE',
+    }],
+    probes: [WORKER_STATEMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U790',
+    title: 'The upgrade takes all evidence of before for done',
+    property: 'What came too early before the upgrade is acted on after it',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'source', file: INBOX,
+      find: "THEN 'DONE' ELSE 'OPEN' END",
+      replace: "THEN 'DONE' ELSE 'DONE' /* UNSAFE */ END",
+    }],
+    probes: [UPGRADED_EVIDENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U791',
+    title: 'The upgrade takes every incident for the end of its evidence',
+    property: 'A debit that waits for its payment since before the upgrade is asked for again',
+    foundation: SENT_PERHAPS,
+    edits: [{
+      kind: 'source', file: INBOX,
+      find: "WHERE f.observation_id = o.observation_id AND f.kind = 'CONTRADICTS_EXECUTION')",
+      replace: 'WHERE f.observation_id = o.observation_id /* UNSAFE */)',
+    }],
+    probes: [UPGRADED_EVIDENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U792',
+    title: 'The upgrade reads the evidence of before under row security',
+    property: 'The upgrade finds all evidence of before',
+    foundation: NEXT_ACTION,
+    edits: [{
+      kind: 'source', file: INBOX,
+      find: "EXECUTE format('ALTER TABLE vr.%I NO FORCE ROW LEVEL SECURITY', t);",
+      replace: 'NULL; -- UNSAFE: the owner is bound by it too',
+    }],
+    probes: [UPGRADED_EVIDENCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U793',
+    title: 'What was said against a payment is forgotten once a person has closed it',
+    property: 'Only a statement shows that no money left',
+    foundation: OUT_OF_ORDER,
+    edits: [{
+      kind: 'function', fn: 'vr.payment_claims(vr.execution_instruction,uuid,text[],boolean,timestamp with time zone)',
+      find: "AND o.perimeter_id = p_account AND o.assertion IN ('EXECUTED', 'FEE', 'EXECUTION_REVERSAL')) e",
+      replace: `AND o.perimeter_id = p_account AND o.assertion IN ('EXECUTED', 'FEE', 'EXECUTION_REVERSAL')
+               AND NOT EXISTS (SELECT 1 FROM vr.inbox x WHERE x.observation_id = o.observation_id AND x.state = 'CLOSED')) e -- UNSAFE`,
+    }],
+    probes: [STILL_SAID],
     expect: 'killed',
   },
 ];

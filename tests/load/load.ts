@@ -238,6 +238,8 @@ export async function load(e: Environment): Promise<Outcome> {
       const there = BigInt(x!.available) - BigInt(x!.missing);
       assert.equal(x!.spendable, String(x!.closed_by.length > 0 ? 0n : there), 'what can go out does not follow from what is available');
       await b.w.api.call('merchant_work', []);
+      const today = new Date().toISOString().slice(0, 10);
+      await b.w.api.call('merchant_fees', [`${today.slice(0, 8)}01`, today]);
     }),
   ];
   /** Nothing waits any more: every payout has its result and its fee, and every notification has arrived. */

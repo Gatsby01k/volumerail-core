@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 827 killed, 53 held, 880 in total.**
+**Result: every variant behaved as expected — 838 killed, 54 held, 892 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -895,6 +895,18 @@ These variants show that these particular defects are detected. They do not show
 | U878 | A checker is not told to whom the money goes | The answer has all that somebody needs to decide | KILLED | **KILLED** |
 | U879 | Whether one payment may have been sent is looked up among all that were ever sent | What a command reads does not grow in a new database either, before PostgreSQL has looked at it | KILLED | **KILLED** |
 | U880 | A merchant that asks what waits for it reads every payment that waits for others | What a command reads does not grow in a new database either, before PostgreSQL has looked at it | KILLED | **KILLED** |
+| U881 | A fee counts on the day of its payment, whenever the books took it | What a merchant was told of a day that has passed does not change | KILLED | **KILLED** |
+| U882 | What a correction gives back stays a fee | The fees of a period are what the processor took less what corrections gave back | KILLED | **KILLED** |
+| U883 | The release of a payment of a player costs its fee again | A fee counts once, on the day on which it was taken | KILLED | **KILLED** |
+| U884 | What a refund cost is told as the cost of a payout | A fee is told with what it was for | KILLED | **KILLED** |
+| U885 | The last fee of a day takes the place of those before it | Every fee that the books take is in the sum of its day | KILLED | **KILLED** |
+| U886 | A period ends before its last day | A period has its first and its last day in it | KILLED | **KILLED** |
+| U887 | The fees of one account are told for every account of the merchant | Accounts and currencies stand for themselves | KILLED | **KILLED** |
+| U888 | After a restore a merchant is told what the fees came to when the backup was made | After a restore nobody is told anything about the books before the merchant has resumed | KILLED | **KILLED** |
+| U889 | A key that may only pay learns what the merchant's payments cost | A key does only what its scopes name | KILLED | **KILLED** |
+| U890 | A period may be as long as somebody asks for | One answer tells at most the days of a year | KILLED | **KILLED** |
+| U891 | The answer about fees names the accounts of every merchant | Nobody learns anything about another merchant | HELD | **HELD** |
+| U892 | The answer about fees names the accounts of every merchant, and row-level security hides none of them | Nobody learns anything about another merchant | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -17702,4 +17714,239 @@ Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed
 
 ```text
 AssertionError [ERR_ASSERTION]: commands read more than 1000 rows of a table until PostgreSQL has looked at it
+```
+
+## U881 — A fee counts on the day of its payment, whenever the books took it
+
+Mirrors the foundation's control: Product architecture, merchant home: "what fees have I incurred?".
+
+Edits:
+
+- `vr.fee_of_journal: j.occurred_at /* UNSAFE */ AT`
+
+Probe `tests/postgres/merchant-fees.test.ts` › what is said of a day that has passed does not change: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     '30',
+-     '40',
+      '0',
+      '0'
+    ],
+    [
+-     '-10',
+      '0',
+      '0',
+```
+
+## U882 — What a correction gives back stays a fee
+
+Mirrors the foundation's control: Product architecture, merchant home: "what fees have I incurred?".
+
+Edits:
+
+- `vr.fee_of_journal: IN ('R04', 'R18') /* UNSAFE */ THEN -1`
+
+Probe `tests/postgres/merchant-fees.test.ts` › what is said of a day that has passed does not change: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      '40',
+      '0',
+      '0'
+    ],
+    [
++     '70',
+-     '-10',
+      '0',
+      '0'
+```
+
+## U883 — The release of a payment of a player costs its fee again
+
+Mirrors the foundation's control: Product architecture, merchant home: "what fees have I incurred?".
+
+Edits:
+
+- `vr.fee_of_journal: IN ('R04', 'R08') /* UNSAFE */ THEN -1`
+
+Probe `tests/postgres/merchant-fees.test.ts` › a fee that was taken from pending money counts once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    '0',
+    '0',
++   '90'
+-   '30'
+  ]
+```
+
+## U884 — What a refund cost is told as the cost of a payout
+
+Mirrors the foundation's control: Product architecture, merchant home: "what fees have I incurred?".
+
+Edits:
+
+- `vr.fee_of_journal: SELECT 'PAYOUT' /* UNSAFE */ FROM`
+
+Probe `tests/postgres/merchant-fees.test.ts` › is added up by what it was for: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   '9',
++   '0',
+-   '8',
+-   '1',
+    '4'
+  ]
+```
+
+## U885 — The last fee of a day takes the place of those before it
+
+Mirrors the foundation's control: Product architecture, merchant home: "what fees have I incurred?".
+
+Edits:
+
+- `vr.count_fee: SET amount = EXCLUDED.amount /* UNSAFE */`
+
+Probe `tests/postgres/merchant-fees.test.ts` › is added up by what it was for: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has said yet what the refund costs
++ actual - expected
+
+  [
++   '5',
+-   '8',
+    '0',
+    '4'
+  ]
+```
+
+## U886 — A period ends before its last day
+
+Mirrors the foundation's control: Product architecture, merchant home: "what fees have I incurred?".
+
+Edits:
+
+- `vr.merchant_fees_of_book: x.day >= p_from AND x.day < p_to /* UNSAFE */`
+
+Probe `tests/postgres/merchant-fees.test.ts` › a period has its first and its last day in it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      6,
+      '1'
+    ],
+...
+    ],
+-   [
+-     2,
+-     '4'
+```
+
+## U887 — The fees of one account are told for every account of the merchant
+
+Mirrors the foundation's control: Product: "Do not display a blended 'global available balance' by adding currencies or merchants".
+
+Edits:
+
+- `vr.merchant_fees_of_book: x.tenant_id = (b).tenant_id /* UNSAFE */`
+
+Probe `tests/postgres/merchant-fees.test.ts` › each account has fees of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      '3',
++     '3'
+-     '0'
+    ],
+    [
+      '4'
+    ]
+  ]
+```
+
+## U888 — After a restore a merchant is told what the fees came to when the backup was made
+
+Edits:
+
+- `vr.merchant_fees_answer: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/merchant-fees.test.ts` › after a restore nobody knows what the fees came to: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery/, but the command succeeded: [{"days":[],"total":"0","book_id":"<uuid>","payouts":"0","refunds":"0","asset_id":"FIAT:GHS","collections":"0"}]
+```
+
+## U889 — A key that may only pay learns what the merchant's payments cost
+
+Edits:
+
+- `vr_api.merchant_fees: vr.require_api_scope('payout') /* UNSAFE */`
+
+Probe `tests/postgres/merchant-fees.test.ts` › a key of the merchant that may read, and nobody else; a period has a first and a last day: **failed**
+
+```text
+Error [KernelError]: merchant_fees: VR403 this login's scopes do not include payout
+```
+
+## U890 — A period may be as long as somebody asks for
+
+Edits:
+
+- `vr_api.merchant_fees: /* UNSAFE */`
+
+Probe `tests/postgres/merchant-fees.test.ts` › a key of the merchant that may read, and nobody else; a period has a first and a last day: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /at most 366 days/, but the command succeeded: {"to":"2028-01-02","from":"2027-01-01","as_of":"<time>","books":[{"days":[],"total":"0","book_id":"<uuid>","payouts":"0","refunds":"0","asset_id":"FIAT:GHS","collections":"0"}]}
+```
+
+## U891 — The answer about fees names the accounts of every merchant
+
+Edits:
+
+- `vr.merchant_fees_answer: /* UNSAFE */`
+
+Held: row-level security on vr.book, forced on the kernel's owner, still shows a login only its own tenant's books.
+
+Probe `tests/postgres/merchant-fees.test.ts` › each account has fees of its own: **passed**
+
+## U892 — The answer about fees names the accounts of every merchant, and row-level security hides none of them
+
+Edits:
+
+- `vr.merchant_fees_answer: /* UNSAFE */`
+- `policy tenant_scope on vr.book: USING (true)`
+
+Probe `tests/postgres/merchant-fees.test.ts` › each account has fees of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the answer does not tell of each account of the merchant once
+
+3 !== 2
 ```

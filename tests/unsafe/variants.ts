@@ -151,6 +151,7 @@ const T = {
   groups: 'tests/postgres/evidence-groups.test.ts',
   position: 'tests/postgres/merchant-position.test.ts',
   home: 'tests/postgres/merchant-work.test.ts',
+  fees: 'tests/postgres/merchant-fees.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -785,6 +786,19 @@ const TO_BE_CANCELLED = { file: T.home, test: 'a payment that can no longer go o
 const A_LIST_OF_ITS_OWN = { file: T.home, test: 'every account has a list of its own' };
 const ON_ITS_WAY = { file: T.home, test: 'what was sent, what of it has arrived, and whether the rest is late' };
 const WHO_MAY_ASK = { file: T.home, test: 'a key of the merchant that may read, and nobody else; what it is asked has to make sense' };
+// What the fees of a period came to (0061).
+const FEE_OF_JOURNAL = 'vr.fee_of_journal(vr.journal)';
+const FEES_OF_BOOK = 'vr.merchant_fees_of_book(vr.book,date,date)';
+const FEES_ANSWER = 'vr.merchant_fees_answer(uuid,timestamp with time zone,date,date)';
+const MERCHANT_FEES = 'vr_api.merchant_fees(date,date)';
+const MY_FEES = 'Product architecture, merchant home: "what fees have I incurred?"';
+const BY_KIND = { file: T.fees, test: 'is added up by what it was for' };
+const ONCE = { file: T.fees, test: 'a fee that was taken from pending money counts once' };
+const OWN_DAY = { file: T.fees, test: 'what is said of a day that has passed does not change' };
+const PERIOD = { file: T.fees, test: 'a period has its first and its last day in it' };
+const OWN_FEES = { file: T.fees, test: 'each account has fees of its own' };
+const WHO_MAY_ASK_FEES = { file: T.fees, test: 'a key of the merchant that may read, and nobody else; a period has a first and a last day' };
+const FEES_AFTER_RESTORE = { file: T.fees, test: 'after a restore nobody knows what the fees came to' };
 const DURABLE_INBOX = 'Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt"';
 const NEXT_ACTION = 'Data model, Inbox/Outbox/Job: "Durable unique message IDs, payload hashes, consumer/version, next action, retries; no '
                   + 'money inferred from job success"';
@@ -11950,6 +11964,113 @@ const LISTED: UnsafeVariant[] = [
     foundation: NOT_IN_TIME,
     edits: [{ kind: 'source', file: MERCHANT_WORK, find: `interval '1 second', true)`, replace: `interval '1 second', false /* UNSAFE */)` }],
     probes: [NEW_DATABASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U881',
+    title: 'A fee counts on the day of its payment, whenever the books took it',
+    property: 'What a merchant was told of a day that has passed does not change',
+    foundation: MY_FEES,
+    edits: [{ kind: 'function', fn: FEE_OF_JOURNAL, find: 'j.recorded_at AT', replace: 'j.occurred_at /* UNSAFE */ AT' }],
+    probes: [OWN_DAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U882',
+    title: 'What a correction gives back stays a fee',
+    property: 'The fees of a period are what the processor took less what corrections gave back',
+    foundation: MY_FEES,
+    edits: [{ kind: 'function', fn: FEE_OF_JOURNAL, find: `IN ('R04', 'R08', 'R18') THEN -1`, replace: `IN ('R04', 'R18') /* UNSAFE */ THEN -1` }],
+    probes: [OWN_DAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U883',
+    title: 'The release of a payment of a player costs its fee again',
+    property: 'A fee counts once, on the day on which it was taken',
+    foundation: MY_FEES,
+    edits: [{ kind: 'function', fn: FEE_OF_JOURNAL, find: `IN ('R04', 'R08', 'R18') THEN -1`, replace: `IN ('R04', 'R08') /* UNSAFE */ THEN -1` }],
+    probes: [ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U884',
+    title: 'What a refund cost is told as the cost of a payout',
+    property: 'A fee is told with what it was for',
+    foundation: MY_FEES,
+    edits: [{ kind: 'function', fn: FEE_OF_JOURNAL, find: 'SELECT o.direction FROM', replace: `SELECT 'PAYOUT' /* UNSAFE */ FROM` }],
+    probes: [BY_KIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U885',
+    title: 'The last fee of a day takes the place of those before it',
+    property: 'Every fee that the books take is in the sum of its day',
+    foundation: MY_FEES,
+    edits: [{ kind: 'function', fn: 'vr.count_fee()', find: 'SET amount = d.amount + EXCLUDED.amount', replace: 'SET amount = EXCLUDED.amount /* UNSAFE */' }],
+    probes: [BY_KIND],
+    expect: 'killed',
+  },
+  {
+    id: 'U886',
+    title: 'A period ends before its last day',
+    property: 'A period has its first and its last day in it',
+    foundation: MY_FEES,
+    edits: [{ kind: 'function', fn: FEES_OF_BOOK, find: 'x.day BETWEEN p_from AND p_to', replace: 'x.day >= p_from AND x.day < p_to /* UNSAFE */' }],
+    probes: [PERIOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U887',
+    title: 'The fees of one account are told for every account of the merchant',
+    property: 'Accounts and currencies stand for themselves',
+    foundation: 'Product: "Do not display a blended \'global available balance\' by adding currencies or merchants"',
+    edits: [{ kind: 'function', fn: FEES_OF_BOOK, find: 'x.book_id = (b).book_id', replace: 'x.tenant_id = (b).tenant_id /* UNSAFE */' }],
+    probes: [OWN_FEES],
+    expect: 'killed',
+  },
+  {
+    id: 'U888',
+    title: 'After a restore a merchant is told what the fees came to when the backup was made',
+    property: 'After a restore nobody is told anything about the books before the merchant has resumed',
+    edits: [{ kind: 'function', fn: FEES_ANSWER, find: 'IF vr.awaits_recovery_resume(t) THEN', replace: 'IF false /* UNSAFE */ THEN' }],
+    probes: [FEES_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U889',
+    title: 'A key that may only pay learns what the merchant\'s payments cost',
+    property: 'A key does only what its scopes name',
+    edits: [{ kind: 'function', fn: MERCHANT_FEES, find: `vr.require_api_scope('read')`, replace: `vr.require_api_scope('payout') /* UNSAFE */` }],
+    probes: [WHO_MAY_ASK_FEES],
+    expect: 'killed',
+  },
+  {
+    id: 'U890',
+    title: 'A period may be as long as somebody asks for',
+    property: 'One answer tells at most the days of a year',
+    edits: [{ kind: 'function', fn: MERCHANT_FEES, find: ' OR p_to - p_from >= 366', replace: ' /* UNSAFE */' }],
+    probes: [WHO_MAY_ASK_FEES],
+    expect: 'killed',
+  },
+  {
+    id: 'U891',
+    title: 'The answer about fees names the accounts of every merchant',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{ kind: 'function', fn: FEES_ANSWER, find: 'b.tenant_id = p_tenant AND ', replace: '/* UNSAFE */ ' }],
+    probes: [OWN_FEES],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U892',
+    title: 'The answer about fees names the accounts of every merchant, and row-level security hides none of them',
+    property: 'Nobody learns anything about another merchant',
+    edits: [
+      { kind: 'function', fn: FEES_ANSWER, find: 'b.tenant_id = p_tenant AND ', replace: '/* UNSAFE */ ' },
+      { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' },
+    ],
+    probes: [OWN_FEES],
     expect: 'killed',
   },
 ];

@@ -22,6 +22,14 @@ export const ADD_UP_PAYOUTS = `
      AND NOT EXISTS (SELECT 1 FROM vr.payout_review r WHERE r.order_id = o.order_id)
    GROUP BY 1, 2, 3, 4`;
 
+/** The fees of every book and day (0061) once more from the journals that took them or gave them back. */
+export const FEE_DAYS = `
+  SELECT j.tenant_id, j.book_id, (j.recorded_at AT TIME ZONE 'UTC')::date AS day, coalesce(o.direction, 'COLLECTION') AS fee_of,
+         sum(CASE WHEN j.journal_kind LIKE 'R%' THEN -e.amount ELSE e.amount END) AS amount
+    FROM vr.journal j JOIN vr.entry e USING (journal_id) LEFT JOIN vr.payment_order o ON o.order_id = j.order_id
+   WHERE j.journal_kind IN ('J04', 'J08', 'J18', 'R04', 'R08', 'R18') AND e.side = 'C' GROUP BY 1, 2, 3, 4`;
+export const ADD_UP_FEES = `DELETE FROM vr.fee_day; INSERT INTO vr.fee_day (tenant_id, book_id, day, fee_of, amount) ${FEE_DAYS}`;
+
 /** How far the statements of every account are complete (0053), from the statements and their last comparisons alone. */
 export const COMPLETE_STATEMENTS = `
   SELECT y.perimeter_id, y.tenant_id, max(y.period_from) AS last_from, max(y.period_to) AS until
@@ -73,7 +81,7 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number,
       SELECT c.relname AS t, a.attname AS col, format_type(a.atttypid, NULL) AS type, a.attidentity <> '' AS identity,
              EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisunique AND a.attnum = ANY (i.indkey::int2[])) AS own
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid
-       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND c.relname NOT IN ('payout_total', 'statement_progress')
+       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND c.relname NOT IN ('payout_total', 'statement_progress', 'fee_day')
          AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
        ORDER BY c.relname, a.attnum`)).rows;
     const tables = Map.groupBy(columns, (x) => x.t);
@@ -122,6 +130,7 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number,
                      ON CONFLICT DO NOTHING`);
     }
     await c.query(ADD_UP_PAYOUTS);
+    await c.query(ADD_UP_FEES);
     await c.query(FOLLOW_STATEMENTS);
     const own = (await c.query<{ x: string }>('SELECT pg_current_xact_id()::text AS x')).rows[0]!.x;
     await c.query('COMMIT');

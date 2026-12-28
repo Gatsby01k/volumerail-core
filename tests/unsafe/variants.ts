@@ -149,6 +149,7 @@ const T = {
   worker: 'tests/unit/evidence-worker.test.ts',
   month: 'tests/unit/month-check.test.ts',
   groups: 'tests/postgres/evidence-groups.test.ts',
+  position: 'tests/postgres/merchant-position.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -763,6 +764,15 @@ const OPEN_EVIDENCE = 'vr_api.open_observations(uuid,boolean,uuid,integer)';
 const CLOSE_EVIDENCE = 'vr_api.close_observation(uuid,text)';
 const WAITING_EVIDENCE = 'vr.waiting_evidence(uuid,uuid,timestamp with time zone,interval,interval)';
 const WAITING_BESIDE = 'vr.waiting_beside_books(vr.tenant,timestamp with time zone,interval,interval,interval)';
+// A merchant's position (0059).
+const POSITION = 'vr.position_of_book(vr.tenant,vr.book,timestamp with time zone)';
+const CLOSED_BY = 'vr.closed_by(vr.tenant,vr.book,timestamp with time zone)';
+const EXPLAINS = 'Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions"';
+const PART_BY_PART = { file: T.position, test: 'part by part, and the most that can go out' };
+const TAKEN_WITHOUT_REASON = { file: T.position, test: 'money that the processor took without a reason' };
+const EACH_REASON = { file: T.position, test: 'each reason by itself, as the command that is refused says it' };
+const BEFORE_THE_FIRST = { file: T.position, test: 'nobody has confirmed anything before the first complete statement' };
+const AS_OLD_AS_THE_LAST = { file: T.position, test: 'it is as old as the last statement that follows the others without a hole' };
 const DURABLE_INBOX = 'Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt"';
 const NEXT_ACTION = 'Data model, Inbox/Outbox/Job: "Durable unique message IDs, payload hashes, consumer/version, next action, retries; no '
                   + 'money inferred from job success"';
@@ -11523,6 +11533,200 @@ const LISTED: UnsafeVariant[] = [
       replace: 'clock_timestamp()); -- UNSAFE',
     }],
     probes: [CAME_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U844',
+    title: 'What a merchant is owed is what it can send',
+    property: 'Money that the processor took without a reason cannot go out, and the merchant is told so',
+    foundation: EXPLAINS,
+    edits: [{ kind: 'function', fn: POSITION, find: 'least(m.available, m.accessible)', replace: 'm.available /* UNSAFE */' }],
+    probes: [TAKEN_WITHOUT_REASON],
+    expect: 'killed',
+  },
+  {
+    id: 'U845',
+    title: 'A closed book shows what could go out if it were open',
+    property: 'Nothing is spendable while something closes the book',
+    foundation: EXPLAINS,
+    edits: [{
+      kind: 'function', fn: POSITION,
+      find: `CASE WHEN x.reasons = '{}' THEN least(m.available, m.accessible) ELSE 0 END::text`,
+      replace: 'least(m.available, m.accessible)::text /* UNSAFE */',
+    }],
+    probes: [EACH_REASON],
+    expect: 'killed',
+  },
+  {
+    id: 'U846',
+    title: 'Money that operations froze is missing from the claim',
+    property: 'The six parts of the merchant\'s money add up to what it is owed',
+    foundation: EXPLAINS,
+    edits: [{ kind: 'function', fn: POSITION, find: ' + m.settling + m.frozen)', replace: ' + m.settling /* UNSAFE */)' }],
+    probes: [PART_BY_PART],
+    expect: 'killed',
+  },
+  {
+    id: 'U847',
+    title: 'A merchant is not told that its payments wait for a statement',
+    property: 'Every reason why nothing goes out is named',
+    foundation: EXPLAINS,
+    edits: [{ kind: 'function', fn: CLOSED_BY, find: `CASE WHEN c.level = 'STOPPED' THEN 'STATEMENTS' END`, replace: 'NULL /* UNSAFE */' }],
+    probes: [EACH_REASON],
+    expect: 'killed',
+  },
+  {
+    id: 'U848',
+    title: 'A late statement is told as a closed book',
+    property: 'A book is said to be closed exactly when nothing goes out of it',
+    foundation: EXPLAINS,
+    edits: [{ kind: 'function', fn: CLOSED_BY, find: `c.level = 'STOPPED'`, replace: `c.level <> 'CURRENT' /* UNSAFE */` }],
+    probes: [BEFORE_THE_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U849',
+    title: 'A merchant is not told that the licence of whoever holds its money has ended',
+    property: 'Every reason why nothing goes out is named',
+    foundation: EXPLAINS,
+    edits: [{
+      kind: 'function', fn: CLOSED_BY,
+      find: `(vr.role_in_force(f.fund_holder_party_id, 'FUND_HOLDER', (b).asset_id, p_at)).party_role_id IS NULL`,
+      replace: 'false /* UNSAFE */',
+    }],
+    probes: [EACH_REASON],
+    expect: 'killed',
+  },
+  {
+    id: 'U850',
+    title: 'It is not said that the processor may pay one reference twice',
+    property: 'Every reason why nothing goes out is named',
+    foundation: EXPLAINS,
+    edits: [{
+      kind: 'function', fn: CLOSED_BY,
+      find: `OR i.guarantees->>'REFERENCE_IS_UNIQUE' IS DISTINCT FROM 'YES'`,
+      replace: '/* UNSAFE */',
+    }],
+    probes: [{ file: T.position, test: 'what is not known of the processor closes a book' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U851',
+    title: 'An account that no statement has shown is confirmed with a balance of zero',
+    property: 'What nobody has confirmed is not known, and not zero',
+    foundation: EXPLAINS,
+    edits: [{
+      kind: 'function', fn: POSITION,
+      find: 'ORDER BY z.run_no DESC LIMIT 1) k),',
+      replace: `ORDER BY z.run_no DESC LIMIT 1) k
+      UNION ALL
+      SELECT jsonb_build_object('until', vr.utc_text(p_at), 'age_seconds', 0, 'balance', '0', 'comparison', 'MATCHED', 'breaks', 0) -- UNSAFE
+       LIMIT 1),`,
+    }],
+    probes: [BEFORE_THE_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U852',
+    title: 'A balance that was confirmed days ago is shown as one of now',
+    property: 'What is confirmed comes with its age, by the clock of the database',
+    foundation: EXPLAINS,
+    edits: [{ kind: 'function', fn: POSITION, find: 'greatest(floor(extract(epoch FROM p_at - d.until)), 0)::bigint', replace: '0 /* UNSAFE */' }],
+    probes: [BEFORE_THE_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U853',
+    title: 'The newest statement confirms the balance, whatever is missing before it',
+    property: 'Only a statement that follows the first one without a hole confirms anything',
+    foundation: EXPLAINS,
+    edits: [{
+      kind: 'function', fn: POSITION,
+      find: `y.period_from = d.last_from
+                       ORDER BY y.version DESC`,
+      replace: `d.until IS NOT NULL
+                       ORDER BY y.period_from DESC, y.version DESC /* UNSAFE */`,
+    }],
+    probes: [AS_OLD_AS_THE_LAST],
+    expect: 'killed',
+  },
+  {
+    id: 'U854',
+    title: 'A statement that the processor has replaced still confirms the balance',
+    property: 'The last version of a statement counts',
+    foundation: EXPLAINS,
+    edits: [{ kind: 'function', fn: POSITION, find: 'ORDER BY y.version DESC', replace: 'ORDER BY y.version /* UNSAFE */' }],
+    probes: [AS_OLD_AS_THE_LAST],
+    expect: 'killed',
+  },
+  {
+    id: 'U855',
+    title: 'The first comparison of a statement is the one that is told',
+    property: 'What the last comparison found is what the merchant is told',
+    foundation: EXPLAINS,
+    edits: [{ kind: 'function', fn: POSITION, find: 'ORDER BY z.run_no DESC', replace: 'ORDER BY z.run_no /* UNSAFE */' }],
+    probes: [{ file: T.position, test: 'a statement that contradicts the books is shown with its differences' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U856',
+    title: 'After a restore a merchant is shown the money of the backup',
+    property: 'After a restore there is no position before two people have resumed the merchant',
+    foundation: 'Recovery: "remain paused and treat exposure as unknown"',
+    edits: [{
+      kind: 'function', fn: 'vr.position_answer(uuid,timestamp with time zone)',
+      find: 'IF vr.awaits_recovery_resume(t) THEN', replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [{ file: T.position, test: 'after a restore there is no position before the merchant has resumed' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U857',
+    title: 'The answer names the accounts of every merchant',
+    property: 'A merchant sees its own accounts and nobody else\'s',
+    foundation: 'Product: "Do not display a blended \'global available balance\' by adding currencies or merchants"',
+    edits: [{
+      kind: 'function', fn: 'vr.position_answer(uuid,timestamp with time zone)',
+      find: `b.tenant_id = p_tenant AND`, replace: '/* UNSAFE */',
+    }],
+    probes: [{ file: T.position, test: 'every account stands for itself' }],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U858',
+    title: 'A key that may only pay learns what the merchant has',
+    property: 'Whoever may not read learns nothing of the money',
+    foundation: 'API keys: "narrow scopes"',
+    edits: [{
+      kind: 'function', fn: 'vr_api.merchant_position()',
+      find: `vr.require_api_scope('read')`, replace: `vr.require_caller(ARRAY['api']) /* UNSAFE */`,
+    }],
+    probes: [{ file: T.position, test: 'a key of the merchant that may read, and nobody else' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U859',
+    title: 'Less can go out than there is, and nothing says that money is missing',
+    property: 'What of the available money is not there is said',
+    foundation: EXPLAINS,
+    edits: [{ kind: 'function', fn: POSITION, find: 'greatest(m.available - m.accessible, 0)', replace: '0 /* UNSAFE */' }],
+    probes: [TAKEN_WITHOUT_REASON],
+    expect: 'killed',
+  },
+  {
+    id: 'U860',
+    title: 'The answer names the accounts of every merchant, and row-level security hides none of them',
+    property: 'A merchant sees its own accounts and nobody else\'s',
+    foundation: 'Product: "Do not display a blended \'global available balance\' by adding currencies or merchants"',
+    edits: [
+      {
+        kind: 'function', fn: 'vr.position_answer(uuid,timestamp with time zone)',
+        find: `b.tenant_id = p_tenant AND`, replace: '/* UNSAFE */',
+      },
+      { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' },
+    ],
+    probes: [{ file: T.position, test: 'every account stands for itself' }],
     expect: 'killed',
   },
 ];

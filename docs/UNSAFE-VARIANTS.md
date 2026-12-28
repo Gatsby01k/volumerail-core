@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 792 killed, 51 held, 843 in total.**
+**Result: every variant behaved as expected — 808 killed, 52 held, 860 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -858,6 +858,23 @@ These variants show that these particular defects are detected. They do not show
 | U841 | The worker compares a statement without asking about the lines that the books do not hold | A movement that nobody reported comes into the books from the statement | KILLED | **KILLED** |
 | U842 | A group with one line that is refused is given up | A good fact does not wait for one that is refused | KILLED | **KILLED** |
 | U843 | The order of the message IDs is taken for the order in which the facts came | What was said before a payment ended, and was not final, says nothing against it | KILLED | **KILLED** |
+| U844 | What a merchant is owed is what it can send | Money that the processor took without a reason cannot go out, and the merchant is told so | KILLED | **KILLED** |
+| U845 | A closed book shows what could go out if it were open | Nothing is spendable while something closes the book | KILLED | **KILLED** |
+| U846 | Money that operations froze is missing from the claim | The six parts of the merchant's money add up to what it is owed | KILLED | **KILLED** |
+| U847 | A merchant is not told that its payments wait for a statement | Every reason why nothing goes out is named | KILLED | **KILLED** |
+| U848 | A late statement is told as a closed book | A book is said to be closed exactly when nothing goes out of it | KILLED | **KILLED** |
+| U849 | A merchant is not told that the licence of whoever holds its money has ended | Every reason why nothing goes out is named | KILLED | **KILLED** |
+| U850 | It is not said that the processor may pay one reference twice | Every reason why nothing goes out is named | KILLED | **KILLED** |
+| U851 | An account that no statement has shown is confirmed with a balance of zero | What nobody has confirmed is not known, and not zero | KILLED | **KILLED** |
+| U852 | A balance that was confirmed days ago is shown as one of now | What is confirmed comes with its age, by the clock of the database | KILLED | **KILLED** |
+| U853 | The newest statement confirms the balance, whatever is missing before it | Only a statement that follows the first one without a hole confirms anything | KILLED | **KILLED** |
+| U854 | A statement that the processor has replaced still confirms the balance | The last version of a statement counts | KILLED | **KILLED** |
+| U855 | The first comparison of a statement is the one that is told | What the last comparison found is what the merchant is told | KILLED | **KILLED** |
+| U856 | After a restore a merchant is shown the money of the backup | After a restore there is no position before two people have resumed the merchant | KILLED | **KILLED** |
+| U857 | The answer names the accounts of every merchant | A merchant sees its own accounts and nobody else's | HELD | **HELD** |
+| U858 | A key that may only pay learns what the merchant has | Whoever may not read learns nothing of the money | KILLED | **KILLED** |
+| U859 | Less can go out than there is, and nothing says that money is missing | What of the available money is not there is said | KILLED | **KILLED** |
+| U860 | The answer names the accounts of every merchant, and row-level security hides none of them | A merchant sees its own accounts and nobody else's | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -16912,4 +16929,349 @@ AssertionError [ERR_ASSERTION]: the rejection came first
 -   'OVERTAKEN',
 -   'OPEN'
   ]
+```
+
+## U844 — What a merchant is owed is what it can send
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.position_of_book: m.available /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › money that the processor took without a reason: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    available: '1000',
+    closed_by: [],
+    missing: '50',
++   spendable: '1000'
+-   spendable: '950'
+  }
+```
+
+## U845 — A closed book shows what could go out if it were open
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.position_of_book: least(m.available, m.accessible)::text /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › each reason by itself, as the command that is refused says it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: PAUSED
++ actual - expected
+
+  [
+    [
+      'PAUSED'
+    ],
+    '1000',
++   '1000'
+-   '0'
+  ]
+```
+
+## U846 — Money that operations froze is missing from the claim
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.position_of_book: + m.settling /* UNSAFE */)`
+
+Probe `tests/postgres/merchant-position.test.ts` › part by part, and the most that can go out: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    available: '9549',
++   claim: '10620',
+-   claim: '10700',
+    frozen: '80',
+    held: '111',
+    in_flight: '200',
+    pending: '700',
+    settling: '60'
+```
+
+## U847 — A merchant is not told that its payments wait for a statement
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.closed_by: NULL /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › each reason by itself, as the command that is refused says it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: STATEMENTS
++ actual - expected
+
+  [
++   [],
+-   [
+-     'STATEMENTS'
+-   ],
+    '1000',
++   '1000'
+-   '0'
+  ]
+```
+
+## U848 — A late statement is told as a closed book
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.closed_by: c.level <> 'CURRENT' /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › nobody has confirmed anything before the first complete statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ [
++   'STATEMENTS'
++ ]
+- []
+```
+
+## U849 — A merchant is not told that the licence of whoever holds its money has ended
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.closed_by: false /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › each reason by itself, as the command that is refused says it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: FUND_HOLDER_ROLE
++ actual - expected
+
+  [
++   [],
+-   [
+-     'FUND_HOLDER_ROLE'
+-   ],
+    '1000',
++   '1000'
+-   '0'
+  ]
+```
+
+## U850 — It is not said that the processor may pay one reference twice
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.closed_by: /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › what is not known of the processor closes a book: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'INTEGRATION'
+- ]
+```
+
+## U851 — An account that no statement has shown is confirmed with a balance of zero
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.position_of_book: SELECT jsonb_build_object('until', vr.utc_text(p_at), 'age_seconds', 0, 'balance', '0', 'comparison', 'MATCHED', 'breaks', 0) -- UNSAFE`
+
+Probe `tests/postgres/merchant-position.test.ts` › nobody has confirmed anything before the first complete statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   {
++     age_seconds: 0,
++     balance: '0',
++     breaks: 0,
++     comparison: 'MATCHED',
++     until: '<time>'
++   },
+    null,
+-   null
+  ]
+```
+
+## U852 — A balance that was confirmed days ago is shown as one of now
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.position_of_book: 0 /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › nobody has confirmed anything before the first complete statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: 0 s
+```
+
+## U853 — The newest statement confirms the balance, whatever is missing before it
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.position_of_book: ORDER BY y.period_from DESC, y.version DESC /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › it is as old as the last statement that follows the others without a hole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: INCOMPLETE is not in the contract
+```
+
+## U854 — A statement that the processor has replaced still confirms the balance
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.position_of_book: ORDER BY y.version /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › it is as old as the last statement that follows the others without a hole: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'the next one',
++   '5000'
+-   '5900'
+  ]
+```
+
+## U855 — The first comparison of a statement is the one that is told
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.position_of_book: ORDER BY z.run_no /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › a statement that contradicts the books is shown with its differences: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    '5300',
+    '5300',
++   'BREAKS',
++   1,
+-   'MATCHED',
+-   0,
+    [
+      'STOPPED'
+    ]
+  ]
+```
+
+## U856 — After a restore a merchant is shown the money of the backup
+
+Mirrors the foundation's control: Recovery: "remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.position_answer: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/merchant-position.test.ts` › after a restore there is no position before the merchant has resumed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /money may have moved after the backup, so there is no position until two people approve the resume/, but the command succeeded: [{"held":"0","claim":"1000","frozen":"0","book_id":"<uuid>","missing":"0","pending":"0","asset_id":"FIAT:GHS","settling":"0","available":"1000","closed_by":["PAUSED"],"confirmed":null,"in_flight":"0","spendable":"0","account_ref":"wallet-<id>","fund_holder":"Licensed Processor <id>","statement_needed_by":"<time>"}]
+```
+
+## U857 — The answer names the accounts of every merchant
+
+Mirrors the foundation's control: Product: "Do not display a blended 'global available balance' by adding currencies or merchants".
+
+Edits:
+
+- `vr.position_answer: /* UNSAFE */`
+
+Held: row-level security on vr.book, forced on the kernel's owner, still shows a login only its own tenant's books.
+
+Probe `tests/postgres/merchant-position.test.ts` › every account stands for itself: **passed**
+
+## U858 — A key that may only pay learns what the merchant has
+
+Mirrors the foundation's control: API keys: "narrow scopes".
+
+Edits:
+
+- `vr_api.merchant_position: vr.require_caller(ARRAY['api']) /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › a key of the merchant that may read, and nobody else: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /scopes do not include read/, but the command succeeded: {"as_of":"<time>","books":[{"held":"0","claim":"10","frozen":"0","book_id":"<uuid>","missing":"0","pending":"0","asset_id":"FIAT:GHS","settling":"0","available":"10","closed_by":[],"confirmed":null,"in_flight":"0","spendable":"10","account_ref":"wallet-<id>","fund_holder":"Licensed Processor <id>","statement_needed_by":"<time>
+```
+
+## U859 — Less can go out than there is, and nothing says that money is missing
+
+Mirrors the foundation's control: Position: "Stale/unavailable data never shown as zero or fresh; spendable computation explains restrictions".
+
+Edits:
+
+- `vr.position_of_book: 0 /* UNSAFE */`
+
+Probe `tests/postgres/merchant-position.test.ts` › money that the processor took without a reason: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    available: '1000',
+    closed_by: [
+      'STOPPED'
+    ],
++   missing: '0',
+-   missing: '50',
+    spendable: '0'
+  }
+```
+
+## U860 — The answer names the accounts of every merchant, and row-level security hides none of them
+
+Mirrors the foundation's control: Product: "Do not display a blended 'global available balance' by adding currencies or merchants".
+
+Edits:
+
+- `vr.position_answer: /* UNSAFE */`
+- `policy tenant_scope on vr.book: USING (true)`
+
+Probe `tests/postgres/merchant-position.test.ts` › every account stands for itself: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the answer keeps a place for an account that this key may not see
 ```

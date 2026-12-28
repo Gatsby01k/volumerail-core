@@ -24,7 +24,8 @@ describe('the text of a counterexample', () => {
   });
 
   test('a name that a test made up for its run is replaced, whatever comes before the random part', () => {
-    const shown = (random: string) => `VR409 external movement credit-${random} of bank-account-${random}, asked by t_api_${random}`;
+    const shown = (random: string) => `VR409 external movement credit-${random} of bank-account-${random} at Licensed Processor ${random}, `
+      + `asked by t_api_${random}`;
     assert.equal(normalise(shown('263a9d54b491')), shown('<id>'));
     // An identity is one as a whole, and what is not random stays as it is.
     assert.equal(normalise('of 0c9d2f5e-6a1b-4c3d-8e7f-263a9d54b491'), 'of <uuid>');

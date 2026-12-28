@@ -157,6 +157,22 @@ describe('contracts', () => {
     assert.deepEqual([...json.slice(json.indexOf('SELECT')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!).sort(), Object.keys(c.item).sort());
   });
 
+  test('what merchant_position may answer equals contracts/merchant-position.json', async () => {
+    const c = readJson<Record<string, Record<string, string>>>('contracts/merchant-position.json');
+    const body = async (fn: string) => (await admin.query<{ d: string }>('SELECT pg_get_functiondef($1::regprocedure) AS d', [fn])).rows[0]!.d;
+    const position = await body('vr.position_of_book(vr.tenant,vr.book,timestamptz)');
+    const names = [...position.slice(position.indexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
+    assert.deepEqual(names.sort(), [...Object.keys(c.book!), ...Object.keys(c.confirmed!)].sort());
+    // In the order in which the gate asks.
+    const reasons = [...(await body('vr.closed_by(vr.tenant,vr.book,timestamptz)')).matchAll(/THEN '([A-Z_]+)' END/g)].map((m) => m[1]!);
+    assert.deepEqual(reasons, Object.keys(c.closed_by!));
+    // A statement that is not complete confirms nothing.
+    const states = (await admin.query<{ d: string }>(
+      `SELECT pg_get_expr(d.adbin, d.adrelid) AS d FROM pg_attrdef d JOIN pg_attribute a ON (a.attrelid, a.attnum) = (d.adrelid, d.adnum)
+        WHERE d.adrelid = 'vr.statement_comparison'::regclass AND a.attname = 'state'`)).rows[0]!.d;
+    assert.deepEqual([...states.matchAll(/'([A-Z]+)'/g)].map((m) => m[1]!).sort(), ['INCOMPLETE', ...Object.keys(c.comparison!)].sort());
+  });
+
   test('what an adapter has to know and to say equals contracts/integration.json', async () => {
     const c = readJson<Integration>('contracts/integration.json');
     const values = async (table: string, constraint: string) => [...(await admin.query<{ d: string }>(

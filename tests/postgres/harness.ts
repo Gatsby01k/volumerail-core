@@ -1159,7 +1159,8 @@ export async function outboxTypes(tenant: string, aggregateId?: string): Promise
  *  - the last `statements` find in a comparison what the whole account shows (0052);
  *  - its statements are complete as far as each of them says (0053);
  *  - evidence of what is recorded already is answered without the book as it is by whoever holds it (0053);
- *  - what is said to have become of the evidence is what the books show (0056).
+ *  - what is said to have become of the evidence is what the books show (0056);
+ *  - the merchant is told what the books hold, and that the book is closed exactly when nothing goes out (0059).
  */
 export async function assertBookIntegrity(book: string, db: pg.Pool = admin, statements = 1_000): Promise<void> {
   const unbalanced = await db.query(
@@ -1204,6 +1205,73 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertAnswers(book, db);
   await assertEvidence(book, db);
   await assertQueue(book, db);
+  await assertPosition(book, db);
+}
+
+/** One account of a merchant at a processor, as merchant_position shows it (0059). */
+export interface Position {
+  book_id: string; asset_id: string; fund_holder: string; account_ref: string; claim: string; available: string; pending: string;
+  held: string; in_flight: string; settling: string; frozen: string; missing: string; spendable: string;
+  closed_by: string[]; confirmed: { until: string; age_seconds: number; balance: string; comparison: string; breaks: number } | null;
+  statement_needed_by: string | null;
+}
+/** What the gate of every outgoing command says, by the reason that the merchant is told. */
+export const GATE: Record<string, RegExp> = {
+  PAUSED: /^tenant execution is paused$/, STOPPED: /^funding perimeter is frozen: /, MERCHANT_ROLE: /^the merchant holds no MERCHANT role /,
+  FUND_HOLDER_ROLE: /^the fund holder holds no FUND_HOLDER role /,
+  INTEGRATION: /^(no integration with the processor is in force|the processor is not known to guarantee) /,
+  STATEMENTS: /^outgoing payments wait for a complete statement of the processor's account: /,
+};
+
+/** What a merchant is told about its money (0059), against the books: by its own key, from which row-level security hides some accounts,
+ *  or by the function if it has no such key. The parts are the accounts, and add up to the claim. What can go out is what the gate and
+ *  the two accounts that every payment takes from would let through. What is confirmed is the last statement that follows the first one
+ *  without a hole. */
+export async function assertPosition(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.merchant_position') IS NOT NULL`, [], db)) return; // a database before 0059
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const { rows: [r] } = await c.query<{ p: Position; key: string | null; money: Record<string, string>; shown: Position['confirmed'] }>(`
+      SELECT vr.position_of_book(t, b, statement_timestamp()) AS p,
+             (SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
+               WHERE l.tenant_id = t.tenant_id AND 'read' = ANY (l.scopes) AND NOT vr.awaits_recovery_resume(t)) AS key,
+             (SELECT jsonb_object_agg(a.chart_code, x.balance::text) FROM vr.account a JOIN vr.account_balance x USING (account_id)
+               WHERE a.book_id = b.book_id) AS money,
+             (SELECT jsonb_build_object('until', vr.utc_text(s.until), 'balance', x.closing_balance::text, 'comparison', k.state,
+                                        'breaks', k.break_count)
+                FROM vr.statement_in_force x JOIN vr.statement_comparison k USING (statement_id)
+               WHERE x.perimeter_id = b.perimeter_id AND x.period_from = s.last_from ORDER BY k.run_no DESC LIMIT 1) AS shown
+        FROM vr.book b JOIN vr.tenant t USING (tenant_id) LEFT JOIN (${COMPLETE_STATEMENTS}) s
+                       ON s.perimeter_id = b.perimeter_id
+                          AND (vr.integration_known(b.perimeter_id, NULL)).guarantees->>'STATEMENT_IS_COMPLETE' = 'YES'
+       WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
+    if (!r) return; // a book of VolumeRail itself
+    let { p } = r;
+    if (r.key) {
+      await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(r.key)}`);
+      const { rows: [mine] } = await c.query<{ a: { books: Position[] } }>('SELECT vr_api.merchant_position() AS a');
+      await c.query('SET LOCAL SESSION AUTHORIZATION DEFAULT');
+      p = mine!.a.books.find((b) => b.book_id === book)!;
+    }
+    const held = (chart: string) => BigInt(r.money?.[chart] ?? 0);
+    const parts = { available: 'M200', pending: 'M210', held: 'M220', in_flight: 'M230', settling: 'M240', frozen: 'M250' } as const;
+    for (const [part, chart] of Object.entries(parts)) assert.equal(p[part as keyof typeof parts], String(held(chart)), `${part} is not ${chart}`);
+    assert.equal(p.claim, String(Object.values(parts).reduce((sum, chart) => sum + held(chart), 0n)), 'the parts do not add up to the claim');
+    assert.equal(p.missing, String(held('X900') - held('X901')), 'what is missing is not what the processor took and nobody explained');
+    assert.equal(held('P100'), held('M200') - held('X900') + held('X901'), 'what is accessible is not what is available less what is missing');
+    const gate = await c.query('SELECT vr.require_execution_open(t, b) FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1', [book])
+      .then(() => null, (e: Error) => e.message);
+    assert.equal(gate === null, p.closed_by.length === 0, `closed by ${p.closed_by.join(' and ') || 'nothing'}, and the gate says: ${gate}`);
+    if (gate !== null) assert.match(gate, GATE[p.closed_by[0]!]!);
+    assert.equal(p.spendable, String(gate === null ? held('P100') : 0n), 'what can go out is another amount');
+    const { age_seconds, ...said } = p.confirmed ?? { age_seconds: null };
+    assert.deepEqual(p.confirmed && said, r.shown, 'something else is confirmed');
+    if (p.confirmed) assert.ok(age_seconds! >= 0);
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
 }
 
 /** What became of all that is known about a book's account (0056), against the books. Each verified observation is kept once, and no

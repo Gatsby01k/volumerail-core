@@ -1,0 +1,183 @@
+{
+  "$comment": "What vr_api.work_queue (migration 0055) shows: everything in a merchant's books that waits for somebody, in one snapshot. It writes nothing. An item is a row of the kernel in a state that is not its end, so it leaves the queue only by the command, the evidence or the decision that ends that state. Amounts are strings of minor units and times are UTC; what is not known is null, never zero. A book has a list of its own, because amounts of two currencies have no order: what somebody can do now comes first, then what more money hangs on (amount and fee), then what is due sooner. A step that begins with AWAIT waits for something else to come; to_do counts the others. commands are those that take the step or, for a step that waits, end the wait; the owner may call each of them. Where there is none a person has to look, or to ask somebody outside. more says how many items the limit left out; queues counts them all the same. not_available is what the accounts hold of the merchant's money that it cannot use, explained is what the items add up to, and adds_up says whether these are the same. beside_books has what belongs to no servicing book. Source: Master Foundation v1.2.0, product architecture, operations home.",
+  "version": "p0-2026-12-27.4",
+  "item": {
+    "queue": "one of queues",
+    "subject_type": "what kind of row it is",
+    "subject_id": "its id",
+    "amount": "the money that hangs on it; null if it is not about an amount",
+    "fee": "what is still held for the processor's fee beside the amount; null if nothing is",
+    "waits_since": "since when",
+    "owner": "one of owners: whoever takes the next step, not a person",
+    "next_action": "one of next_action",
+    "escalate_at": "until when; the kernel's own deadline where there is one, otherwise the seconds that the caller names",
+    "escalated": "that time has come",
+    "source": "who gave the last verified evidence about it: CALLBACK, STATUS_QUERY, STATEMENT, BANK or RECONCILIATION; null if there is none",
+    "evidence_at": "when that evidence came in",
+    "evidence_age_seconds": "how old it is",
+    "facts": "what else is known, by queue"
+  },
+  "queues": {
+    "UNKNOWN_RESULT": {
+      "what": "a payment that was committed and is neither executed nor proven not executed",
+      "subject_type": ["payment_order"],
+      "steps": {
+        "AWAIT_RESULT": { "owner": "reconciliation", "commands": ["recognize_execution", "recognize_no_execution"] },
+        "QUERY_RESULT": { "owner": "operations", "commands": [] },
+        "INVESTIGATE": { "owner": "operations", "commands": [] }
+      }
+    },
+    "NOT_SENT": {
+      "what": "a payment that holds its money and was not sent",
+      "subject_type": ["payment_order"],
+      "steps": {
+        "AWAIT_DISPATCH": { "owner": "gateway", "commands": ["commit_dispatch"] },
+        "APPROVE": { "owner": "merchant", "commands": ["approve_payout", "reject_payout"] },
+        "CANCEL": { "owner": "merchant", "commands": ["cancel_order"] },
+        "RELEASE_HOLD": { "owner": "gateway", "commands": ["expire_hold"] },
+        "INVESTIGATE": { "owner": "operations", "commands": [] },
+        "AWAIT_RECOVERY": { "owner": "provisioning", "commands": ["prov_complete_recovery_inventory"] }
+      }
+    },
+    "FEE": {
+      "what": "a payment that has ended, and money is still held for what the processor takes for it",
+      "subject_type": ["payment_order"],
+      "steps": {
+        "AWAIT_FEE": { "owner": "reconciliation", "commands": ["recognize_fee"] },
+        "INVESTIGATE": { "owner": "operations", "commands": [] }
+      }
+    },
+    "RETURN": {
+      "what": "a payment that is said to have come back",
+      "subject_type": ["payment_reversal"],
+      "steps": {
+        "AWAIT_STATEMENT": { "owner": "reconciliation", "commands": ["report_payment_reversal"] },
+        "PROPOSE": { "owner": "finance", "commands": ["propose_payment_reversal", "reject_reversal_evidence"] },
+        "AWAIT_APPROVAL": { "owner": "finance", "commands": ["approve_payment_reversal", "reject_proposal"] },
+        "INVESTIGATE": { "owner": "operations", "commands": [] }
+      }
+    },
+    "COLLECTION": {
+      "what": "money of a player that is not available yet",
+      "subject_type": ["collection"],
+      "steps": {
+        "AWAIT_RELEASE": { "owner": "reconciliation", "commands": ["release_collection"] },
+        "INVESTIGATE": { "owner": "operations", "commands": [] }
+      }
+    },
+    "SETTLEMENT": {
+      "what": "a batch that was approved and is not committed, or that has not arrived in full; its amount is what is missing",
+      "subject_type": ["settlement_batch"],
+      "steps": {
+        "COMMIT": { "owner": "operations", "commands": ["commit_settlement"] },
+        "CANCEL": { "owner": "finance", "commands": ["cancel_settlement_batch"] },
+        "AWAIT_RECEIPT": { "owner": "reconciliation", "commands": ["register_bank_receipt", "allocate_receipt"] },
+        "INVESTIGATE": { "owner": "operations", "commands": [] },
+        "AWAIT_RECOVERY": { "owner": "provisioning", "commands": ["prov_complete_recovery_inventory"] }
+      }
+    },
+    "RECEIPT": {
+      "what": "money that arrived at the merchant's bank and is not allocated in full; its amount is the rest",
+      "subject_type": ["bank_receipt"],
+      "steps": {
+        "ALLOCATE": { "owner": "reconciliation", "commands": ["allocate_receipt"] },
+        "INVESTIGATE": { "owner": "operations", "commands": [] }
+      }
+    },
+    "FROZEN_FUNDS": {
+      "what": "money of the merchant that operations froze",
+      "subject_type": ["journal"],
+      "steps": {
+        "INVESTIGATE": { "owner": "operations", "commands": [] }
+      }
+    },
+    "CONFLICT": {
+      "what": "a contradiction that no two people have seen when they lifted a stop",
+      "subject_type": ["incident"],
+      "steps": {
+        "INVESTIGATE": { "owner": "operations", "commands": [] }
+      }
+    },
+    "RECOVERY": {
+      "what": "a receipt of a payment or a batch that the restored books lack or contradict",
+      "subject_type": ["recovery_receipt"],
+      "steps": {
+        "PROPOSE": { "owner": "finance", "commands": ["propose_order_reconstruction", "propose_batch_reconstruction"] },
+        "AWAIT_APPROVAL": { "owner": "finance", "commands": ["approve_order_reconstruction", "approve_batch_reconstruction", "reject_proposal"] },
+        "INVESTIGATE": { "owner": "operations", "commands": [] }
+      }
+    },
+    "STOPPED": {
+      "what": "the merchant is paused, or the book is stopped; the amount is all that cannot leave meanwhile, the same for both",
+      "subject_type": ["tenant", "book"],
+      "steps": {
+        "PROPOSE": { "owner": "operations", "commands": ["propose_resume", "propose_unfreeze"] },
+        "AWAIT_APPROVAL": { "owner": "finance", "commands": ["approve_resume", "approve_unfreeze", "reject_proposal"] },
+        "INVESTIGATE": { "owner": "operations", "commands": [] },
+        "COMPLETE_RECOVERY": { "owner": "provisioning", "commands": ["prov_complete_recovery_inventory"] }
+      }
+    },
+    "STATEMENT": {
+      "what": "the first thing that keeps the statements of the account from going on; its amount is all that cannot leave once they are too late",
+      "subject_type": ["book"],
+      "steps": {
+        "COMPARE_STATEMENT": { "owner": "reconciliation", "commands": ["compare_statement"] },
+        "REQUEST_STATEMENT": { "owner": "evidence", "commands": ["record_statement"] },
+        "INVESTIGATE": { "owner": "operations", "commands": [] }
+      }
+    },
+    "PROPOSAL": {
+      "what": "a proposal that waits for its second person",
+      "subject_type": ["approval_proposal"],
+      "steps": {
+        "APPROVE": {
+          "owner": "finance",
+          "commands": [
+            "approve_batch_reconstruction", "approve_collection_correction", "approve_credit_note", "approve_debit_correction",
+            "approve_fee_correction", "approve_invoice_reversal", "approve_order_reconstruction", "approve_payment_reversal",
+            "approve_payout_limits", "approve_prefund_correction", "approve_resume", "approve_settlement_batch",
+            "approve_settlement_destination", "approve_unfreeze", "reject_proposal", "reject_settlement_batch"
+          ]
+        }
+      }
+    },
+    "NOTIFICATION": {
+      "what": "a channel that does not deliver",
+      "subject_type": ["notification_channel"],
+      "steps": {
+        "REPAIR": { "owner": "operations", "commands": [] }
+      }
+    }
+  },
+  "next_action": {
+    "ALLOCATE": "allocate the receipt to the settlement that it is for",
+    "APPROVE": "a second person approves or rejects",
+    "AWAIT_APPROVAL": "it was proposed; the proposal is an item of its own",
+    "AWAIT_DISPATCH": "it waits to be sent",
+    "AWAIT_FEE": "it waits for evidence of the fee",
+    "AWAIT_RECEIPT": "it waits for the money at the bank",
+    "AWAIT_RECOVERY": "the lost primary may have sent it: nobody decides it before the receipts of the recovery are complete",
+    "AWAIT_RELEASE": "it waits for the evidence that the money is available",
+    "AWAIT_RESULT": "it may have been paid: do not pay again, and wait for evidence",
+    "AWAIT_STATEMENT": "it waits for the processor's statement to show the return",
+    "CANCEL": "it can no longer go out: cancel it",
+    "COMMIT": "commit the approved batch before its approval ends",
+    "COMPARE_STATEMENT": "compare the statement with the books",
+    "COMPLETE_RECOVERY": "present the receipts of the gap and complete their inventory",
+    "INVESTIGATE": "a person has to look at it",
+    "PROPOSE": "the first of two people proposes how it ends",
+    "QUERY_RESULT": "ask the processor what became of it, and do not pay again",
+    "RELEASE_HOLD": "its time is over: give the held money back",
+    "REPAIR": "find out why the channel does not deliver",
+    "REQUEST_STATEMENT": "get the statement, or a whole one, from the processor"
+  },
+  "owners": {
+    "merchant": "the merchant, through its API",
+    "gateway": "the sender of payments",
+    "evidence": "whoever brings what the processor says",
+    "reconciliation": "whoever compares it with the books",
+    "operations": "VolumeRail's operations",
+    "finance": "VolumeRail's finance",
+    "provisioning": "whoever restores and provisions the database"
+  }
+}

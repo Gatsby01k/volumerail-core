@@ -19,7 +19,7 @@ import {
   assertBookIntegrity, batchFacts, behindTheTriggers, bound, commitBatch, copyDatabase, dropDatabase, financeFor,
   merchantWorld, nonZero, observe, person, prefund, proposeBatch, proposeBatchReconstruction, proposeResume,
   proposeUnfreeze, provisioner, rejectsWith, row, scalar, settle, settlementReceipt, sha, sleep, uid, uuid, waitsForLock,
-  worldIn, type BatchFacts, type BatchProposal, type Destination, type FinancePair, type MerchantWorld, type Proposed,
+  worldIn, type BatchFacts, type BatchProposal, type BookOfWork, type Destination, type FinancePair, type MerchantWorld, type Proposed,
   type SettlementReceipt,
 } from './harness.ts';
 
@@ -613,6 +613,13 @@ describe('reconstruction of a settlement batch the backup lacks', () => {
       /the backup holds the batch's proposal decided or with other facts: the receipt contradicts it/);
     await rejectsWith(proposeUnfreeze(w), 'VR423', /gap in this funding perimeter \(RECOVERY_CONFLICT\): a receipt that contradicts the ledger/);
     assert.deepEqual(await restriction(db, w.book), { state: 'FROZEN', reason: 'RECOVERY_MISSING_IDENTITY' });
+    // The queue sends nobody to propose what nobody can put back, and does not forget it either.
+    const { books: [b] } = await w.ops.call<{ books: BookOfWork[] }>('work_queue', []);
+    assert.deepEqual(ids.map((id) => b!.items.filter((i) => i.subject_id === id).map((i) => [i.queue, i.owner, i.next_action, i.facts.blocked_by])), [
+      [],
+      [['RECOVERY', 'operations', 'INVESTIGATE', 'the ledger already holds a batch under this receipt\'s identities']],
+      [['RECOVERY', 'operations', 'INVESTIGATE', 'the backup holds the batch\'s proposal decided or with other facts: the receipt contradicts it']],
+    ]);
     await assertBookIntegrity(w.book, db);
   });
 });

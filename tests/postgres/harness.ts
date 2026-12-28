@@ -1196,6 +1196,92 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertComparisons(book, db, statements);
   await assertProgress(book, db);
   await assertAnswers(book, db);
+  await assertQueue(book, db);
+}
+
+/** An item of the work queue (0055), and the queue of one book. */
+export interface WorkItem {
+  queue: string; subject_type: string; subject_id: string; amount: string | null; fee: string | null; waits_since: string;
+  owner: string; next_action: string; escalate_at: string; escalated: boolean; source: string | null; evidence_at: string | null;
+  evidence_age_seconds: number | null; facts: Record<string, unknown>;
+}
+export interface BookOfWork {
+  book_id: string; asset_id: string; restriction_state: string; not_available: Record<string, string>; explained: Record<string, string>;
+  adds_up: boolean; more: number; items: WorkItem[];
+  queues: Record<string, { items: number; to_do: number; escalated: number; amount: string; fee: string }>;
+}
+export interface WorkContract {
+  item: object; next_action: object; owners: object;
+  queues: Record<string, { subject_type: string[]; steps: Record<string, { owner: string; commands: string[] }> }>;
+}
+
+/** What the work queue shows of a book, against the book: its items add up to the money that the merchant cannot use, each is one that
+ *  the contract knows, the step and the last evidence of a payment are those that its status gives, and there is one for whatever
+ *  has not ended. */
+export async function assertQueue(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regtype('vr.work_item') IS NOT NULL`, [], db)) return; // a database before 0055
+  type Status = { next_action: string; evidence: { last_at: string | null } };
+  const { rows: [r] } = await db.query<{ q: BookOfWork; statuses: Record<string, Status> | null; open: string[] }>(
+    `SELECT vr.work_of_book(t, b, statement_timestamp(), '7 days', '7 days', 100000) AS q,
+            (SELECT jsonb_object_agg(o.order_id, vr.payment_answer(o.tenant_id, o.order_id, statement_timestamp()))
+               FROM vr.payment_order o WHERE o.book_id = b.book_id AND NOT vr.awaits_recovery_resume(t)
+                AND o.state NOT IN ('EXECUTED', 'NOT_EXECUTED', 'CANCELLED')) AS statuses,
+            ARRAY(SELECT CASE o.state WHEN 'RESERVED' THEN 'NOT_SENT ' ELSE 'UNKNOWN_RESULT ' END || o.order_id
+                    FROM vr.payment_order o WHERE o.book_id = b.book_id AND o.state NOT IN ('EXECUTED', 'NOT_EXECUTED', 'CANCELLED')
+                  UNION ALL
+                  SELECT 'FEE ' || i.order_id FROM vr.execution_instruction i JOIN vr.reservation r USING (reservation_id)
+                   WHERE i.book_id = b.book_id AND i.terminal_at IS NOT NULL AND r.fee_state <> 'RESOLVED' AND r.fee_cap > 0
+                  UNION ALL
+                  SELECT 'RETURN ' || x.reversal_id FROM vr.payment_reversal x WHERE x.book_id = b.book_id AND x.state NOT IN ('POSTED', 'REJECTED_EVIDENCE')
+                  UNION ALL
+                  SELECT 'COLLECTION ' || x.collection_id FROM vr.collection x WHERE x.book_id = b.book_id AND x.state = 'PROVISIONAL'
+                  UNION ALL
+                  SELECT 'SETTLEMENT ' || x.batch_id FROM vr.settlement_batch x WHERE x.book_id = b.book_id AND x.state NOT IN ('RECEIVED', 'CANCELLED')
+                  UNION ALL
+                  SELECT 'RECEIPT ' || x.receipt_id FROM vr.bank_receipt x
+                   WHERE x.book_id = b.book_id
+                     AND x.amount > (SELECT coalesce(sum(d.amount), 0) FROM vr.discharge d WHERE d.receipt_id = x.receipt_id)
+                  UNION ALL
+                  SELECT 'FROZEN_FUNDS ' || x.journal_id FROM vr.journal x WHERE x.book_id = b.book_id AND x.journal_kind = 'J15'
+                  UNION ALL
+                  SELECT 'STOPPED ' || t.tenant_id WHERE t.execution_state <> 'ACTIVE'
+                  UNION ALL
+                  SELECT 'STOPPED ' || b.book_id WHERE b.restriction_state <> 'OPEN'
+                  UNION ALL
+                  SELECT 'CONFLICT ' || f.incident_id FROM vr.financial_incident f
+                   WHERE f.book_id = b.book_id AND f.kind <> 'RECOVERY_MISSING_IDENTITY' AND NOT EXISTS (
+                           SELECT 1 FROM vr.approval_consumption a JOIN vr.approval_proposal p USING (proposal_id),
+                                  jsonb_array_elements(p.exposure -> 'incidents') e
+                            WHERE p.action = 'BOOK_UNFREEZE' AND e ->> 'incident_id' = f.incident_id::text AND a.result_control_change_id IS NOT NULL)
+                  UNION ALL
+                  SELECT 'RECOVERY ' || x.receipt_id FROM vr.recovery_receipt x
+                   WHERE x.book_id = b.book_id AND x.outcome = 'MISSING_IDENTITY'
+                     AND NOT EXISTS (SELECT 1 FROM vr.execution_instruction i
+                                      WHERE (i.tenant_id, i.order_id, i.instruction_id, i.provider_execution_id, i.payload_digest)
+                                            = (x.tenant_id, x.order_id, x.instruction_id, x.provider_execution_id, x.payload_digest))
+                     AND NOT EXISTS (SELECT 1 FROM vr.obligation o JOIN vr.settlement_batch s ON s.batch_id = o.settlement_batch_id
+                                      WHERE (s.tenant_id, s.batch_id, s.payload_digest) = (x.tenant_id, x.batch_id, x.payload_digest))
+                  UNION ALL
+                  SELECT 'PROPOSAL ' || p.proposal_id FROM vr.approval_proposal p, vr.authority_epoch e
+                   WHERE p.book_id = b.book_id AND p.expires_at > statement_timestamp() AND coalesce(p.authorization_epoch, e.current_epoch) = e.current_epoch
+                     AND NOT EXISTS (SELECT 1 FROM vr.approval_consumption a WHERE a.proposal_id = p.proposal_id)) AS open
+       FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
+  if (!r) return; // a book of VolumeRail itself
+  assert.deepEqual(r.q.explained, r.q.not_available, 'what waits does not add up to the money that the merchant cannot use');
+  assert.deepEqual(r.q.items.filter((i) => i.queue !== 'STATEMENT').map((i) => `${i.queue} ${i.subject_id}`).sort(), [...r.open].sort(),
+    'the work queue does not show what is open');
+  const { queues } = readJson<WorkContract>('contracts/work-queue.json');
+  for (const i of r.q.items) {
+    const what = `${i.queue}: ${i.owner} ${i.next_action}`;
+    assert.equal(queues[i.queue]?.steps[i.next_action]?.owner, i.owner, `${what} is not in the contract`);
+    assert.ok(queues[i.queue]!.subject_type.includes(i.subject_type) && i.waits_since && i.escalate_at, `${what} is not complete`);
+    const status: Status | undefined = r.statuses?.[i.subject_id];
+    if (!status) continue;
+    assert.equal(i.evidence_at, status.evidence.last_at, `${what}: the status of the payment knows of other evidence`);
+    if (!['RELEASE_HOLD', 'AWAIT_RECOVERY', 'QUERY_RESULT'].includes(i.next_action)) {
+      assert.equal(i.next_action, status.next_action, `${what}, and the status of the payment says something else`);
+    }
+  }
 }
 
 /** What a payout still may take of the book's window (0017), against the payouts themselves: the totals of 0051, and the window

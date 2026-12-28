@@ -94,6 +94,7 @@ const T = {
   ledger: 'tests/postgres/ledger.test.ts',
   corporate: 'tests/postgres/corporate.test.ts',
   roles: 'tests/postgres/roles.test.ts',
+  workQueue: 'tests/postgres/work-queue.test.ts',
   concurrency: 'tests/postgres/concurrency.test.ts',
   model: 'tests/postgres/model.test.ts',
   recovery: 'tests/postgres/recovery.test.ts',
@@ -718,6 +719,25 @@ const LOOKED_FOR = { file: T.paymentStatus, test: 'such a debit is looked for in
 const LEASE = { file: T.notifications, test: 'a worker that dies loses its lease' };
 const CONTAINMENT = { file: T.notifications, test: 'a stolen payout key can neither add, disable' };
 const ENDPOINT = { file: T.notifications, test: 'a channel\'s endpoint is a public https address' };
+// 0055
+const OPERATIONS_HOME = 'Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, '
+                      + 'then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time"';
+const STEP_OF_PAYMENT = 'vr.next_step(vr.payment_order,vr.execution_instruction,vr.reservation,vr.book,text,timestamp with time zone)';
+const WAITING_PAYMENTS = 'vr.waiting_payments(vr.tenant,vr.book,timestamp with time zone,interval,interval)';
+const WAITING_MONEY = 'vr.waiting_money(vr.book,timestamp with time zone,interval)';
+const WAITING_CASES = 'vr.waiting_cases(vr.tenant,vr.book,timestamp with time zone,interval)';
+const WORK_OF_BOOK = 'vr.work_of_book(vr.tenant,vr.book,timestamp with time zone,interval,interval,integer)';
+const WORK_QUEUE = 'vr_api.work_queue(integer,integer,integer,integer)';
+const ALL_THAT_WAITS = { file: T.workQueue, test: 'shows everything that waits, once' };
+const QUEUE_STEPS = { file: T.workQueue, test: 'the next step changes with time' };
+const AS_ITS_STATUS = { file: T.workQueue, test: 'the next step of a payment is the one that its status gives' };
+const QUEUE_ORDER = { file: T.workQueue, test: 'what somebody can do now comes first' };
+const LIFTED = { file: T.workQueue, test: 'a stop says whether two people could lift it' };
+const NEXT_STATEMENT = { file: T.workQueue, test: 'the statements wait where they do not go on' };
+const BEFORE_THE_RESTORE = { file: T.workQueue, test: 'nobody decides a payment of before until' };
+const OWN_QUEUE = { file: T.workQueue, test: 'is for operations, of its own merchant' };
+const WHAT_CAME_BACK = { file: T.workQueue, test: 'what came back waits for the statement' };
+const EACH_ITS_OWN = { file: T.workQueue, test: 'every account of a merchant has a list of its own' };
 
 const POST_JOURNAL =
   'vr.post_journal(uuid,uuid,text,text,text[],text[],numeric[],uuid,uuid,text,uuid,timestamp with time zone)';
@@ -9912,6 +9932,269 @@ const LISTED: UnsafeVariant[] = [
       replace: "AND a.attoptions::text[] @> ARRAY['n_distinct=1'] -- UNSAFE: only the merchant",
     }],
     probes: [NEW_DATABASE],
+    expect: 'killed',
+  },
+  {
+    id: 'U731',
+    title: 'What is held for a fee is in no queue',
+    property: 'Everything that waits is in the queue, and it adds up to the books',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS,
+      find: "AND r.principal_state IN ('CONSUMED', 'RELEASED') AND r.fee_cap > 0)",
+      replace: "AND r.principal_state = 'HELD' AND r.fee_cap > 0) -- UNSAFE: nobody looks for them",
+    }],
+    probes: [ALL_THAT_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U732',
+    title: 'A settlement that arrived in part still shows its whole amount',
+    property: 'Everything that waits is in the queue, and it adds up to the books',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_MONEY,
+      find: 'x.batch_id, x.total - x.discharged_total, 0,',
+      replace: 'x.batch_id, x.total /* UNSAFE: what arrived is missing too */, 0,',
+    }],
+    probes: [ALL_THAT_WAITS],
+    expect: 'killed',
+  },
+  {
+    id: 'U733',
+    title: 'A payment without a result may be cancelled once it has waited long enough',
+    property: 'An unknown result is asked about, and never becomes a payment that did not happen',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS,
+      find: "'operations',     'QUERY_RESULT', ",
+      replace: "'merchant',       'CANCEL', /* UNSAFE */ ",
+    }],
+    probes: [QUEUE_STEPS],
+    expect: 'killed',
+  },
+  {
+    id: 'U734',
+    title: 'A payment whose hold is over still waits for its dispatch',
+    property: 'The next step in the queue is one that can be taken',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS,
+      find: "(2, 'NOT_SENT',       w.expires_at <= p_at, ",
+      replace: "(2, 'NOT_SENT',       false, /* UNSAFE */ ",
+    }],
+    probes: [QUEUE_STEPS],
+    expect: 'killed',
+  },
+  {
+    id: 'U735',
+    title: 'What nobody verified is shown as the last evidence',
+    property: 'An item names its last verified evidence',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS,
+      find: "WHERE y.provider_execution_id = w.provider_execution_id AND y.authenticity = 'VERIFIED'",
+      replace: 'WHERE y.provider_execution_id = w.provider_execution_id -- UNSAFE: whoever says so',
+    }],
+    probes: [QUEUE_STEPS],
+    expect: 'killed',
+  },
+  {
+    id: 'U736',
+    title: 'A proposal whose time is over still waits for its second person',
+    property: 'The next step in the queue is one that can be taken',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: 'vr.open_proposals(uuid,timestamp with time zone)',
+      find: 'p.tenant_id = p_tenant AND p.expires_at > p_at AND',
+      replace: 'p.tenant_id = p_tenant AND /* UNSAFE */',
+    }],
+    probes: [QUEUE_STEPS],
+    expect: 'killed',
+  },
+  {
+    id: 'U737',
+    title: 'A second attempt is sent although the first may have been paid',
+    property: 'The next step of a payment is the one that its status gives',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: STEP_OF_PAYMENT,
+      find: "    RETURN vr.payment_answer(o.tenant_id, o.order_id, p_at) ->> 'next_action';",
+      replace: "    RETURN CASE o.state WHEN 'RESERVED' THEN 'AWAIT_DISPATCH' ELSE 'AWAIT_RESULT' END; -- UNSAFE: whatever its status says",
+    }],
+    probes: [AS_ITS_STATUS],
+    expect: 'killed',
+  },
+  {
+    id: 'U738',
+    title: 'The status of a payment is not asked although there is evidence of it',
+    property: 'The next step of a payment is the one that its status gives',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: STEP_OF_PAYMENT,
+      find: '     OR EXISTS (SELECT 1 FROM vr.external_movement x WHERE x.instruction_id = i.instruction_id)\n'
+          + '     OR EXISTS (SELECT 1 FROM vr.observation x\n'
+          + '                 WHERE x.tenant_id = i.tenant_id AND x.provider_execution_id = i.provider_execution_id)\n',
+      replace: '     -- UNSAFE: only the attempts at its debt count\n',
+    }],
+    probes: [AS_ITS_STATUS],
+    expect: 'killed',
+  },
+  {
+    id: 'U739',
+    title: 'The amounts do not order the queue',
+    property: 'What more money hangs on comes first',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WORK_OF_BOOK,
+      find: "w.next_action LIKE 'AWAIT%', coalesce(w.amount, 0) + w.fee DESC,",
+      replace: "w.next_action LIKE 'AWAIT%', -- UNSAFE: whatever hangs on it",
+    }],
+    probes: [QUEUE_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U740',
+    title: 'What waits for something else stands before what somebody can do',
+    property: 'What somebody can do now comes first',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WORK_OF_BOOK,
+      find: "ORDER BY w.next_action LIKE 'AWAIT%', coalesce(w.amount, 0) + w.fee DESC,",
+      replace: 'ORDER BY /* UNSAFE */ coalesce(w.amount, 0) + w.fee DESC,',
+    }],
+    probes: [QUEUE_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U741',
+    title: 'A short answer does not say that it leaves something out',
+    property: 'A limit hides nothing silently',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WORK_OF_BOOK,
+      find: "'more', greatest(items.n - p_limit, 0))",
+      replace: "'more', 0) -- UNSAFE: nobody asks for the rest",
+    }],
+    probes: [QUEUE_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U742',
+    title: 'What two people have decided about waits again',
+    property: 'What is decided leaves the queue',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_CASES,
+      find: "@> jsonb_build_array(jsonb_build_object('incident_id', f.incident_id)), false)",
+      replace: "@> jsonb_build_array(jsonb_build_object('incident_id', f.incident_id)) AND false /* UNSAFE */, false)",
+    }],
+    probes: [LIFTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U743',
+    title: 'A stop that nobody can lift is to be proposed',
+    property: 'The next step in the queue is one that can be taken',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: 'vr.unfreeze_blocked_by(vr.book)',
+      find: '  PERFORM vr.require_unfreezable(b);\n',
+      replace: '  -- UNSAFE: whatever is in the way\n',
+    }],
+    probes: [LIFTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U744',
+    title: 'A statement whose gap was filled is asked for again',
+    property: 'The next step in the queue is one that can be taken',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_CASES,
+      find: "AND (n.state IS NULL OR n.gaps = '{}')",
+      replace: 'AND n.state IS NULL /* UNSAFE */',
+    }],
+    probes: [NEXT_STATEMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U745',
+    title: 'A payment of before a restore can be cancelled while its receipt may still come',
+    property: 'The next step in the queue is one that can be taken',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS,
+      find: 'vr.restored_pending_inventory(i.authorization_epoch) AS inventory',
+      replace: 'false /* UNSAFE */ AS inventory',
+    }],
+    probes: [BEFORE_THE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U746',
+    title: 'The queue asks for the books of everybody',
+    property: 'A merchant sees no other one',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WORK_QUEUE,
+      find: "WHERE x.tenant_id = c.tenant_id AND x.book_class = 'SERVICING'",
+      replace: "WHERE x.book_class = 'SERVICING' /* UNSAFE */",
+    }],
+    probes: [OWN_QUEUE],
+    expect: 'held',
+    heldBy: 'row security shows a command only the rows of its caller\'s tenant',
+  },
+  {
+    id: 'U747',
+    title: 'A return that was proposed is to be proposed again',
+    property: 'The next step in the queue is one that can be taken',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_MONEY,
+      find: "           (1, x.state = 'VALIDATING' AND EXISTS (",
+      replace: "           (1, false /* UNSAFE */ AND EXISTS (",
+    }],
+    probes: [WHAT_CAME_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U748',
+    title: 'A payment waits in every book of its merchant',
+    property: 'Every book has a list of its own',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS,
+      find: "WHERE o.book_id = (b).book_id AND o.state IN",
+      replace: "WHERE o.tenant_id = (b).tenant_id /* UNSAFE */ AND o.state IN",
+    }],
+    probes: [EACH_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U749',
+    title: 'What nobody can put back is to be proposed',
+    property: 'The next step in the queue is one that can be taken',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_CASES,
+      find: '           (1, y.why IS NOT NULL,',
+      replace: '           (1, false /* UNSAFE */,',
+    }],
+    probes: [EXACT_BATCH],
+    expect: 'killed',
+  },
+  {
+    id: 'U750',
+    title: 'A receipt that contradicts the ledger is in no queue',
+    property: 'Everything that waits is in the queue, and it adds up to the books',
+    foundation: OPERATIONS_HOME,
+    edits: [{
+      kind: 'function', fn: WAITING_CASES,
+      find: 'ELSE vr.receipt_order_held(x) END) IS NOT TRUE',
+      replace: 'ELSE vr.receipt_order_held(x) END) IS NULL /* UNSAFE */',
+    }],
+    probes: [EXACT_BATCH],
     expect: 'killed',
   },
 ];

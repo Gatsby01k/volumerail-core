@@ -8,7 +8,7 @@ import { describe, test } from 'node:test';
 import { MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { COMMANDS, type Command } from '../../modules/finance/kernel.ts';
 import {
-  admin, beneficiary, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith, row, sha, uid, uuid,
+  admin, beneficiary, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith, row, sha, uid, uuid, type WorkContract,
 } from './harness.ts';
 
 interface Chart { accounts: Record<string, { book_class: string; role: string; normal_side: string; floor: string; enabled: boolean }> }
@@ -124,6 +124,35 @@ describe('contracts', () => {
     const documented = Object.entries(c).filter(([name]) => name in answers).map(([name, v]) => [name, Object.keys(v).sort()]);
     const possible = Object.entries(answers).map(([name, v]) => [name, [...new Set(v)].sort()]);
     assert.deepEqual(Object.fromEntries(documented), Object.fromEntries(possible));
+  });
+
+  test('what work_queue may show equals contracts/work-queue.json', async () => {
+    const c = readJson<WorkContract>('contracts/work-queue.json');
+    const steps = Object.values(c.queues).flatMap((q) => Object.entries(q.steps));
+    assert.deepEqual(new Set(steps.map(([step]) => step)), new Set(Object.keys(c.next_action)), 'each step has a meaning');
+    assert.deepEqual(new Set(steps.map(([, { owner }]) => owner)), new Set(Object.keys(c.owners)), 'each owner is somebody');
+    // Whoever is told to take a step may call each of its commands. Only where a person has to look, or to ask somebody, is there none.
+    for (const [step, { owner, commands }] of steps) {
+      const may = (await admin.query<{ name: string }>(
+        `SELECT p.proname AS name FROM pg_proc p WHERE p.pronamespace = 'vr_api'::regnamespace AND p.proname = ANY ($1)
+            AND has_function_privilege($2, p.oid, 'EXECUTE')`, [commands, owner === 'merchant' ? 'vr_rt_api' : `vr_rt_${owner}`])).rows.map((r) => r.name);
+      assert.deepEqual(may.sort(), [...commands].sort(), `${owner} ${step}`);
+      assert.equal(commands.length === 0, ['INVESTIGATE', 'QUERY_RESULT', 'REPAIR'].includes(step), `${owner} ${step}`);
+    }
+    const bodies = (await admin.query<{ d: string }>(
+      `SELECT pg_get_functiondef(oid) AS d FROM pg_proc WHERE pronamespace = 'vr'::regnamespace AND proname LIKE 'waiting\\_%'`))
+      .rows.map((r) => r.d.replace(/--.*$/gm, '')).join('\n');
+    // Every word in capitals is said, or it is a state, a kind or an action that these functions look for.
+    const LOOKED_FOR = ['APPROVED', 'BEHIND', 'BOOK_UNFREEZE', 'BOOK_UNFROZEN', 'COMMITTED', 'CONSUMED', 'CURRENT', 'DEAD', 'DISPATCH_COMMITTED',
+      'EXECUTION', 'FROZEN', 'HELD', 'INCOMPLETE', 'MISSING_IDENTITY', 'PARTIAL', 'PAUSED', 'PROCESSING', 'PROVISIONAL',
+      'RECOVERY_MISSING_IDENTITY', 'RELEASED', 'REPORTED', 'RESERVED', 'SERVICING', 'TENANT_RESUME', 'UNKNOWN', 'VALIDATING', 'VERIFIED'];
+    const words = [...new Set([...bodies.matchAll(/'([A-Z][A-Z_]+)'/g)].map((m) => m[1]!))].filter((x) => !LOOKED_FOR.includes(x));
+    assert.deepEqual(words.sort(), [...new Set([...Object.keys(c.queues), ...Object.keys(c.next_action)])].sort());
+    const kinds = [...new Set([...bodies.matchAll(/(?:'[A-Z_]+'|w\.queue), '([a-z_]+)', /g)].map((m) => m[1]!))].filter((x) => !(x in c.owners));
+    assert.deepEqual(kinds.sort(), [...new Set(Object.values(c.queues).flatMap((q) => q.subject_type))].sort());
+    const json = (await admin.query<{ d: string }>(
+      `SELECT pg_get_functiondef('vr.work_json(vr.work_item,timestamptz)'::regprocedure) AS d`)).rows[0]!.d;
+    assert.deepEqual([...json.slice(json.indexOf('SELECT')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!).sort(), Object.keys(c.item).sort());
   });
 
   test('what an adapter has to know and to say equals contracts/integration.json', async () => {

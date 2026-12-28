@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
-import { changedVariants, edited, jobs, normalise, parseShare, pooled, shareOf, variantsOf } from '../../scripts/unsafe-variants.ts';
+import { changedVariants, edited, failure, jobs, normalise, parseShare, pooled, shareOf, variantsOf } from '../../scripts/unsafe-variants.ts';
 import { cutShort } from '../postgres/shown.ts';
 import { VARIANTS } from '../unsafe/variants.ts';
 
@@ -41,6 +41,36 @@ describe('the text of a counterexample', () => {
     const paid = '{"amount":"1200","state":"PAID","at":"2026-12-26T18:04:56.123Z","ref":"10:20:30"}';
     assert.equal(cutShort(paid), paid);
     assert.equal(cutShort('0123456789', 4), '0123');
+  });
+
+  test('a test that failed through those within it says what the first of them says, and no line of a source', () => {
+    // What `node --test` prints: the test itself is not in the list, and those within it are there in the order of their ends.
+    const listed = (name: string, line: number) => `
+test at tests/a.test.ts:${line}:9
+✖ ${name} (${line}.5ms)
+  AssertionError [ERR_ASSERTION]: what ${name} says
+${'  '}
+  1 !== 2
+${'  '}
+      at TestContext.<anonymous> (file:///repo/tests/a.test.ts:${line}:45) {
+    code: 'ERR_ASSERTION',
+  }
+`;
+    const seeds = [['seed 1', 7], ['seed 2', 8]] as const;
+    for (const order of [seeds, seeds.toReversed()]) {
+      const output = `▶ weeks\n${order.map(([name]) => `  ✖ ${name} (3ms)\n`).join('')}✖ weeks (4ms)\nℹ fail 3\n\n✖ failing tests:\n`
+        + order.map(([name, line]) => listed(name, line)).join('');
+      const says = (name: string) => `AssertionError [ERR_ASSERTION]: what ${name} says\n\n1 !== 2`;
+      assert.equal(failure(output, 'weeks'), says('seed 1'));
+      assert.equal(failure(output, 'seed 2'), says('seed 2'));
+    }
+    // An error among the values that a message compares brings its own stack.
+    const compared = ['+   [', '+     KernelError: accept_payout: VR402 no', '+         at Kernel.once (file:///repo/modules/kernel.ts:164:37)',
+      '+         ... 5 lines matching cause stack trace ...', '+         at async Promise.all (index 0)', '+         at async run (node:internal/test:387:3) {', "+       code: 'VR402'"];
+    assert.equal(failure(`✖ failing tests:\n\ntest at a.test.ts:1:1\n✖ weeks (1ms)\n${compared.map((l) => `  ${l}\n`).join('')}      at run (a.ts:1:1)`,
+      'weeks'), [compared[0], compared[1], compared.at(-1)].join('\n'));
+    // A program that ended before it could list anything is shown by its last lines.
+    assert.equal(failure('node:internal/x:1\nError: no such file', 'weeks'), 'node:internal/x:1\nError: no such file');
   });
 });
 

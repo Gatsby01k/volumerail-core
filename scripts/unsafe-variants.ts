@@ -93,18 +93,27 @@ export function normalise(text: string): string {
     .replace(/\b([a-z]+-)[0-9a-f]{12}\b/g, '$1<id>');
 }
 
-/** The failing assertion of one test from spec-reporter output: message lines up to the stack. */
-function failure(output: string, test: string): string {
+/** A line of the stack of an error that an assertion message shows among the values that it compares. */
+const FRAME = /^[+-]\s+(?:at \S.*(?::\d+:\d+\)?|\(index \d+\))(?: \{)?|\.{3} \d+ lines matching cause stack trace \.{3})$/;
+
+/**
+ * The failing assertion of one test from spec-reporter output: its message without any stack, whose line numbers change with
+ * every edit of a source. The reporter does not list a test that failed because others within it did. It lists those, in the
+ * order in which they ended, so the first one by name speaks for it.
+ */
+export function failure(output: string, test: string): string {
   const all = output.split('\n');
   const section = all.slice(Math.max(0, all.findLastIndex((l) => l.startsWith('✖ failing tests:'))));
-  const head = section.findIndex((l) => l.startsWith('✖ ') && l.includes(test));
-  if (head === -1) return normalise(all.slice(-20).join('\n').trim());
+  const listed = [...section.keys()].filter((i) => i > 0 && section[i]!.startsWith('✖ '));
+  const head = listed.find((i) => section[i]!.includes(test))
+    ?? listed.sort((a, b) => (section[a]! < section[b]! ? -1 : 1))[0];
+  if (head === undefined) return normalise(all.slice(-20).join('\n').trim());
   const lines: string[] = [];
   for (const raw of section.slice(head + 1)) {
     const line = raw.trimEnd();
     const t = line.trim();
     if (t.startsWith('at ') || t.startsWith('test at ') || t.startsWith('✖ ') || t.startsWith('generatedMessage:')) break;
-    if (t === '' && lines.length === 0) continue;
+    if ((t === '' && lines.length === 0) || FRAME.test(t)) continue;
     lines.push(line.replace(/^ {2}/, ''));
     if (lines.length >= 14) break;
   }

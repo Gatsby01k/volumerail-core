@@ -1,0 +1,38 @@
+{
+  "$comment": "What the kernel is built from and runs on, and under which license. tests/unit/components.test.ts compares this list with package-lock.json, with what is installed, with the workflow and with scripts/db.ts: a component that is not here, another version of one or another license fails the verification. So a new component is a decision that somebody writes down. Each verification keeps the list as a software bill of materials, sbom.cdx.json, with the Node and the PostgreSQL that it really had. Source: Master Foundation v1.2.0, development plan, CI: \"license/advisory review for actual binary/components\", \"SBOM/provenance\". The repository holds none of these components; whoever ships them has to keep their notices.",
+  "licenses": {
+    "MIT": { "asks": "to keep the notice", "says": "Permission is hereby granted, free of charge, to any person obtaining a copy" },
+    "ISC": { "asks": "to keep the notice", "says": "Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted" },
+    "Apache-2.0": { "asks": "to keep the notices and to name changes", "says": "Apache License Version 2.0" },
+    "PostgreSQL": { "asks": "to keep the notice", "says": "Permission to use, copy, modify, and distribute this software and its documentation for any purpose, without fee" }
+  },
+  "runtime": {
+    "node": { "version": "24.21.0", "license": "MIT", "for": "runs the programs around the kernel, the migrations and the tests" },
+    "postgres": { "version": "18.7", "license": "PostgreSQL", "for": "the kernel itself" }
+  },
+  "packages": {
+    "pg": { "version": "8.23.1", "license": "MIT", "for": "the client of PostgreSQL, the only package that the programs name" },
+    "pg-connection-string": { "version": "2.14.1", "license": "MIT", "for": "pg" },
+    "pg-pool": { "version": "3.14.0", "license": "MIT", "for": "pg" },
+    "pg-protocol": { "version": "1.16.1", "license": "MIT", "for": "pg" },
+    "pg-types": { "version": "2.2.0", "license": "MIT", "for": "pg" },
+    "pgpass": { "version": "1.0.5", "license": "MIT", "for": "pg" },
+    "pg-cloudflare": { "version": "1.4.1", "license": "MIT", "for": "pg, on a platform that this project does not use" },
+    "pg-int8": { "version": "1.0.1", "license": "ISC", "for": "pg-types" },
+    "postgres-array": { "version": "2.0.0", "license": "MIT", "for": "pg-types" },
+    "postgres-bytea": { "version": "1.0.1", "license": "MIT", "for": "pg-types" },
+    "postgres-date": { "version": "1.0.7", "license": "MIT", "for": "pg-types" },
+    "postgres-interval": { "version": "1.2.0", "license": "MIT", "for": "pg-types" },
+    "xtend": { "version": "4.0.2", "license": "MIT", "for": "postgres-interval" },
+    "split2": { "version": "4.2.0", "license": "ISC", "for": "pgpass" },
+    "typescript": { "version": "5.9.3", "license": "Apache-2.0", "for": "the typecheck; not at runtime" },
+    "@types/node": { "version": "24.19.4", "license": "MIT", "for": "the typecheck; not at runtime" },
+    "@types/pg": { "version": "8.23.1", "license": "MIT", "for": "the typecheck; not at runtime" },
+    "undici-types": { "version": "7.24.6", "license": "MIT", "for": "@types/node; not at runtime" }
+  },
+  "actions": {
+    "actions/checkout": { "version": "v7.0.1", "commit": "3d3c42e5aac5ba805825da76410c181273ba90b1", "license": "MIT", "for": "the workflow" },
+    "actions/setup-node": { "version": "v7.2.0", "commit": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", "license": "MIT", "for": "the workflow" },
+    "actions/upload-artifact": { "version": "v7.0.2", "commit": "cf430e030ddbb5b0abf93d22962f4752f3646cd9", "license": "MIT", "for": "the workflow" }
+  }
+}

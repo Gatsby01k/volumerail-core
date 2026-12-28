@@ -1,7 +1,7 @@
 // Full verification, local or in CI (.github/workflows/verify.yml):
 //   1. typecheck  2. unit tests  3. fresh PostgreSQL 18 (127.0.0.1, data in memory) + bootstrap
 //   + migrations  4. PostgreSQL acceptance tests  5. unsafe variants (scripts/unsafe-variants.ts)
-//   6. evidence in .tmp/evidence/, redacted and scanned  7. remove the database
+//   6. evidence in .tmp/evidence/, redacted and scanned, with a bill of materials  7. remove the database
 //
 //   node scripts/verify.ts            everything, database removed at the end (also on failure)
 //   node scripts/verify.ts --reuse    run tests against the database started by `npm run db:up`
@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { format } from 'node:util';
 import { loadMigrations } from '../db/migrate.ts';
 import { marker, Redactor, type Finding } from '../modules/redaction/redact.ts';
+import { billOfMaterials, named, otherThanListed, type Server } from './components.ts';
 import { down, readState, serverLog, serverRunning, up, type DbState } from './db.ts';
 import { changedVariants, keepPristine, parseShare, renderDoc, runUnsafeVariants } from './unsafe-variants.ts';
 
@@ -147,6 +148,7 @@ function report(s: Scan): string[] {
   ];
 }
 
+const parts = named(); // docs/components.json and what the repository names: a list that cannot be read ends the run here
 rmSync(EVIDENCE, { recursive: true, force: true }); // evidence of this run only
 mkdirSync(EVIDENCE, { recursive: true });
 console.log(`redaction canary for this run: ${canary}`);
@@ -226,6 +228,15 @@ try {
   if (!keep) down();
 }
 
+// What this run was made of, with the server that it really had.
+const server: Server | undefined = state?.serverVersion ? {
+  version: state.serverVersion,
+  ...(state.engine === 'native' && state.binDir ? { sha256: sha256(join(state.binDir, 'postgres')) } : { image: state.image }),
+} : undefined;
+const other = otherThanListed(parts, server);
+if (other.length) console.log(`not the versions of docs/components.json: ${other.join(', ')}`);
+writeEvidence('sbom.cdx.json', JSON.stringify(billOfMaterials(parts, new Date().toISOString(), server), null, 2) + '\n');
+
 // The scan covers every evidence file and the committed counterexamples. The console log is
 // written last, so it is checked after it is complete.
 const kept = readdirSync(EVIDENCE).map((f) => resolve(EVIDENCE, f));
@@ -270,7 +281,7 @@ const summary = {
     ? {
         engine: state.engine ?? 'docker',
         source: state.engine === 'native' ? 'local binaries (VR_PG_BIN)' : state.image,
-        binary_sha256: state.engine === 'native' && state.binDir ? sha256(join(state.binDir, 'postgres')) : undefined,
+        binary_sha256: server?.sha256,
         server_version: state.serverVersion,
         bound_to: `${state.host}:${state.port}`,
         data: state.engine === 'native' ? 'RAM disk' : 'tmpfs',
@@ -279,6 +290,7 @@ const summary = {
   database_removed: !keep,
   migrations: loadMigrations().map((m) => ({ version: m.version, name: m.name, sha256: m.checksum })),
   tests: results,
+  components: { listed_in: 'docs/components.json', other_than_listed: other },
   redaction: {
     files_scanned: [...first.files, 'verify.log', 'summary.json'].length,
     findings: first.findings.length,

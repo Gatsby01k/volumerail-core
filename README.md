@@ -84,7 +84,8 @@ It contains PostgreSQL 18 migrations, protected commands, a thin TypeScript clie
 | `tests/unsafe/variants.ts` | Deliberately unsafe variants of the kernel, the sender, the evidence worker and the adapter, and the tests that must notice them. |
 | `scripts/db.ts`, `scripts/state.ts`, `scripts/verify.ts` | A disposable PostgreSQL 18 (a Docker container or local binaries on a RAM disk), its state file, and full verification with redacted, scanned evidence. |
 | `scripts/unsafe-variants.ts` | Runs each unsafe variant in a disposable copy of the database, and of the sources if it changes those, several at a time, and retains the counterexamples. |
-| `docs/` | Evidence, traceability and the unsafe-variant counterexamples. |
+| `scripts/components.ts` | Compares the list of components with what the repository names, and writes the software bill of materials. |
+| `docs/` | Evidence, traceability, the unsafe-variant counterexamples and the list of components with their licenses. |
 | `.github/workflows/verify.yml` | CI: the four parts of `npm run verify` side by side, with the Docker engine, on every push to `main` and every pull request. |
 
 ## Run
@@ -165,7 +166,8 @@ npm run db:down
 **CI.** [.github/workflows/verify.yml](.github/workflows/verify.yml) runs the verification with the Docker engine on GitHub Actions (ubuntu-24.04), for every push to `main` and every pull request.
 
 - Four jobs run side by side, each with a server of its own: the tests, and a third of the unsafe variants in each of the others. One that fails does not stop the others. A unit test checks that together they are everything.
-- Actions are pinned by commit, the image by digest, and Node to 24.21.0.
+- Actions are pinned by commit, the image by digest, and Node to 24.21.0. One job checks the registry's signatures of the npm packages and asks for known advisories about them.
+- `docs/components.json` lists everything that the kernel is built from and runs on, each with its license. A test compares it with the lockfile, the installed packages, the workflow and the image, so another component, version or license fails until somebody has written it down. Each verification keeps the list as a software bill of materials (`sbom.cdx.json`, CycloneDX), with the Node and the PostgreSQL that it really had.
 - The jobs can only read the repository. They hold no secret, keep no token in the checkout (`persist-credentials: false`) and run no install scripts (`npm ci --ignore-scripts`).
 - Each job keeps its redacted evidence, also when it fails, for 30 days: the artifacts `evidence-tests` and `evidence-variants-1-of-3` to `evidence-variants-3-of-3`. `summary.json` names the part, the commit, the platform and the run.
 

@@ -6,16 +6,16 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  adminFor, anotherAccount, apiKey, approveBatch, approveDestination, assertBookIntegrity, collect, collectionFee, commitBatch, copyDatabase, dispatch,
-  dropDatabase, executed, financeFor, merchantWorld, observe, payout, prefund, proposeBatch, proposeReturn, provisioner, rejectsWith, reportReturn,
-  reportSettlementReturn, resume, sha, uid, type Accepted, type Found, type MerchantWorld,
+  adminFor, anotherAccount, apiKey, approveBatch, approveDestination, askPlayer, assertBookIntegrity, collect, collectionFee, commitBatch,
+  copyDatabase, dispatch, dropDatabase, executed, financeFor, merchantWorld, observe, payout, prefund, proposeBatch, proposeReturn, provisioner,
+  rejectsWith, reportReturn, reportSettlementReturn, resume, sha, uid, type Accepted, type Found, type MerchantWorld,
 } from './harness.ts';
 
 const find = async (w: MerchantWorld, name: string, k: Kernel = w.api): Promise<Found[]> =>
   (await k.call<{ payments: Found[] }>('find_payments', [name])).payments;
 /** What was found, under the names that a test gives the payments. */
 const seen = (found: Found[], made: Record<string, string>): string[] => found.map((x) => {
-  const id = x.payment.order_id ?? x.payment.collection_id ?? x.payment.batch_id;
+  const id = x.payment.order_id ?? x.payment.collection_id ?? x.payment.batch_id ?? x.payment.intent_id;
   return `${x.kind} ${Object.keys(made).find((k) => made[k] === id) ?? 'another'}: ${x.found_by.join(' ')}`;
 });
 /** The payment of a player that the processor calls by this name. */
@@ -59,6 +59,35 @@ describe('a payment is found by a name', { concurrency: 6 }, () => {
                                 [r.provider_execution_id, 'REFUND r: EXECUTION'], [r.order_id, 'REFUND r: ID']] as const) {
       assert.deepEqual(seen(await find(w, name), made), [what]);
     }
+    await assertBookIntegrity(w.book);
+  });
+
+  test('a request to a player by the merchant\'s reference, by the processor\'s name for it and by its id (0073), and what came for it by the '
+     + 'processor\'s name too', async () => {
+    const w = await merchantWorld();
+    const [ref, other] = [`request-${uid()}`, `request-${uid()}`];
+    const [x, waits] = [await askPlayer(w, { ref }), await askPlayer(w, { ref: other })];
+    await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+    const came: string[] = [];
+    for (const movementRef of [`collection-${uid()}`, `collection-${uid()}`]) {
+      came.push((await w.recon.call<{ collection_id: string }>('recognize_collection', [await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '100',
+        movementRef, payerRef: x.payer, providerExecutionId: x.provider_execution_id })])).collection_id);
+    }
+    const made = { it: x.intent_id, waits: waits.intent_id, first: came[0]!, second: came[1]! };
+    assert.deepEqual(seen(await find(w, ref), made), ['REQUEST it: REFERENCE']);
+    assert.deepEqual(seen(await find(w, x.provider_execution_id), made),
+      ['COLLECTION second: EXECUTION', 'COLLECTION first: EXECUTION', 'REQUEST it: EXECUTION']);
+    assert.deepEqual(seen(await find(w, x.intent_id), made), ['REQUEST it: ID']);
+    assert.deepEqual([...seen(await find(w, other), made), ...seen(await find(w, waits.provider_execution_id), made)],
+      ['REQUEST waits: REFERENCE', 'REQUEST waits: EXECUTION']);
+    const [{ payment }] = await find(w, ref) as [Found];
+    assert.deepEqual([payment.status, payment.received, payment.differs], ['PAID', '200', ['AMOUNT', 'SEVERAL']]);
+    // A payout may have the same reference: they are different things of the merchant.
+    await prefund(w, '500');
+    const p = await payout(w, { amount: '10', merchantRef: ref });
+    assert.deepEqual(seen(await find(w, ref), { ...made, p: p.order_id }), ['PAYOUT p: REFERENCE', 'REQUEST it: REFERENCE']);
+    const stranger = await merchantWorld();
+    for (const name of [ref, x.provider_execution_id, x.intent_id]) assert.deepEqual(await find(stranger, name), []);
     await assertBookIntegrity(w.book);
   });
 

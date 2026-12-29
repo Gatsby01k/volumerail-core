@@ -12,18 +12,17 @@ import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '..
 import { EvidenceWorker } from '../../modules/execution/evidence.ts';
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
-  approveUnfreeze, askAll, askPlayer, assertBookIntegrity, assertGatewayWork, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount,
-  collectionFee, collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime,
-  debitStatement, dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, FIGURES, financeFor,
-  IDENTITY_COLUMNS_SQL, integrate, integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted,
-  notificationChannel, observe, orderFacts, orderState, orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund,
-  proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination,
-  proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction, proposeResume, proposeReturn, proposeReversal,
-  proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, reportSettlementReturn, returnedAmount,
-  returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES, settlementReceipt, settleTo, sha, sleep, state, uid, uuid, worldIn, type Accepted,
-  type BookFigures, type Collected, type ExportInput, type FeeProposal, type Figures, type IntentTold, type LateWork, type MerchantWorld, type ObservationInput,
-  type Page, type Proposed, type RecordedFee, type StatementLine,
+  admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume, approveUnfreeze, askAll,
+  askPlayer, assertBookIntegrity, assertGatewayWork, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount, collectionFee,
+  collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement, dispatch,
+  dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, FIGURES, financeFor, IDENTITY_COLUMNS_SQL, integrate,
+  integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted, notificationChannel, observe, orderFacts, orderState,
+  orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection,
+  proposeCorrection, proposeCreditNote, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction,
+  proposeResume, proposeReturn, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, reportSettlementReturn,
+  REQUEST_FIGURES, returnedAmount, returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES, settlementReceipt, settleTo, sha, sleep, state, uid,
+  uuid, worldIn, type Accepted, type Asked, type BookFigures, type Collected, type ExportInput, type FeeProposal, type Figures, type IntentTold,
+  type LateWork, type MerchantWorld, type ObservationInput, type Page, type Proposed, type RecordedFee, type RequestFigures, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -1348,6 +1347,47 @@ describe('migrations', () => {
     await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
     assert.equal((await credit(x.provider_execution_id, '250')).intent_id, x.intent_id);
     assert.equal((await w.api.call<IntentTold>('collection_intent_status', [x.intent_id])).status, 'PAID');
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0073 applies over requests to players in every state, with what came for them: the merchant finds each of them, and every day has '
+     + 'them all', async () => {
+    const database = await databaseAt('vr_upgrade', '0072');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const asks = (amount: string) => askPlayer(w, { amount });
+    const send = (x: Asked) => w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+    const pays = async (x: Asked, amount: string) => w.recon.call<{ collection_id: string }>('recognize_collection', [await observe(w, {
+      assertion: 'COLLECTION_CREDIT', amount, movementRef: `collection-${uid()}`, payerRef: x.payer, providerExecutionId: x.provider_execution_id })]);
+    const [waits, back, asked, lost, refused, paid, twice] = [await asks('1'), await asks('2'), await asks('4'), await asks('8'), await asks('16'),
+      await asks('32'), await asks('64')];
+    await w.api.call('cancel_collection', [back.intent_id]);
+    for (const x of [asked, lost, refused, paid, twice]) await send(x);
+    await w.gateway.call('record_collection_outcome', [lost.intent_id, 'UNKNOWN']);
+    await notExecuted(w, refused.provider_execution_id);
+    await pays(paid, '30');
+    for (const amount of ['64', '64']) await pays(twice, amount);
+    await collect(w, '500'); // a payment that names no request
+    const before = await rowsAsBefore('collection_intent', db);
+    assert.equal(before.length, 7);
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0073_requests_listed');
+    assert.deepEqual(await rowsAsBefore('collection_intent', db), before);
+    const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+    const figures = async () => (await w.api.call<{ books: BookFigures[] }>('payment_figures', [day(1), day(0)])).books[0]!.requests;
+    const told = (x: RequestFigures) => REQUEST_FIGURES.filter((k) => x[k].requests).map((k) => `${k} ${x[k].requests}: ${x[k].amount}`);
+    assert.deepEqual(told(await figures()), ['accepted 7: 127', 'cancelled 1: 2', 'waiting 1: 1', 'asked 5: 124', 'paid 2: 96', 'not_paid 1: 16',
+      'unclear 2: 12', 'received 3: 158', 'not_compared 2: 96']);
+    assert.equal((await w.api.call<Page>('merchant_payments', [w.book, 'REQUEST'])).payments.length, 7);
+    await assertBookIntegrity(w.book, db);
+    const lines = (await db.query<{ l: StatementLine }>(
+      `SELECT jsonb_strip_nulls(jsonb_build_object('movement_ref', movement_ref, 'event_type', event_type, 'direction', direction,
+                                                   'amount', amount::text, 'related_ref', related_ref)) AS l
+         FROM vr.recorded_movement WHERE perimeter_id = $1 ORDER BY received_at`, [w.perimeter])).rows.map((r) => r.l);
+    await compareStatement(w, await exportStatement(w, lines, { db }));
+    assert.deepEqual((await figures()).matched, { requests: 2, amount: '96' }, 'what came before says until when the statements have to reach');
+    await pays(waits, '1');
+    assert.deepEqual((await figures()).paid, { requests: 3, amount: '97' });
     await assertBookIntegrity(w.book, db);
   });
 

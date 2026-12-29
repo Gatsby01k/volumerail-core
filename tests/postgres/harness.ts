@@ -21,7 +21,7 @@ import { scramVerifier } from '../../db/scram.ts';
 import type { Question } from '../../modules/execution/evidence.ts';
 import { type Command, Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
-import { COMPLETE_STATEMENTS, EXECUTION_DAYS, FEE_DAYS, ORDER_DAYS } from './history.ts';
+import { COMPLETE_STATEMENTS, EXECUTION_DAYS, FEE_DAYS, INTENT_DAYS, ORDER_DAYS } from './history.ts';
 import { cutShort } from './shown.ts';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -1626,7 +1626,7 @@ export interface ToldOfSettlement {
            state: string; last_arrival_at: string | null }[];
 }
 export interface Page { kind: string; payments: Record<string, unknown>[]; more: boolean }
-const LISTS = { PAYOUT: 'order_id', REFUND: 'order_id', COLLECTION: 'collection_id', SETTLEMENT: 'batch_id' } as const;
+const LISTS = { PAYOUT: 'order_id', REFUND: 'order_id', COLLECTION: 'collection_id', SETTLEMENT: 'batch_id', REQUEST: 'intent_id' } as const;
 type Listed = keyof typeof LISTS;
 
 /** The lines of the complete statements of a book's account, and until when they reach. */
@@ -1685,6 +1685,17 @@ export async function askPlayer(w: MerchantWorld, o: {
     o.book ?? w.book, o.amount ?? '100', o.method ?? 'MTN_MOMO_GH', payer, o.seconds ?? 900]);
   return { ...x, payer };
 }
+/** The time of a request has been over for so many seconds. It was made an hour earlier, maybe on the day before, and so its account counts the
+ *  days of its requests again (0073). */
+export async function timeOver(x: Pick<Asked, 'intent_id'>, seconds = 0, db: pg.Pool = admin): Promise<void> {
+  await behindTheTriggers(`UPDATE vr.collection_intent SET created_at = created_at - interval '1 hour',
+                             open_until = clock_timestamp() - make_interval(secs => $2) WHERE intent_id = $1`, [x.intent_id, seconds], db);
+  if (!await scalar<boolean>(`SELECT to_regclass('vr.intent_day') IS NOT NULL`, [], db)) return;
+  const account = await scalar<string>('SELECT perimeter_id FROM vr.collection_intent WHERE intent_id = $1', [x.intent_id], db);
+  await behindTheTriggers('DELETE FROM vr.intent_day WHERE perimeter_id = $1', [account], db);
+  await behindTheTriggers(`INSERT INTO vr.intent_day (tenant_id, perimeter_id, day, counted_as, requests, amount, last_seq, heard_until)
+                           SELECT * FROM (${INTENT_DAYS}) d WHERE d.perimeter_id = $1`, [account], db);
+}
 /** What is told of it (contracts/collection-intent.json). */
 export interface IntentTold {
   intent_id: string; merchant_ref: string; as_of: string; book_id: string; asset_id: string; amount: string; method: string; payer_ref: string;
@@ -1728,8 +1739,9 @@ export async function assertIntents(book: string, db: pg.Pool = admin): Promise<
 
 /** What find_payments (0070) says of a payment that has a name: its account, which of its names it is, and the line of its list. */
 export interface Found { kind: Listed; found_by: string[]; book_id: string; asset_id: string; payment: Record<string, unknown> }
-/** Every name of everything that the merchant of a book has. A movement belongs to the payment that the processor named with it. */
-const NAMES = `
+/** Every name of everything that the merchant of a book has. A movement belongs to the payment that the processor named with it; since 0073 a
+ *  request to a player is there too, and what came for it has the processor's name for it. */
+const namesOf = (requests: boolean): string => `
   WITH t AS (SELECT tenant_id FROM vr.book WHERE book_id = $1), m AS (
     SELECT x.perimeter_id, x.movement_ref, o.assertion, o.provider_execution_id, o.related_movement_ref
       FROM vr.external_movement x JOIN t USING (tenant_id) JOIN vr.observation o ON o.observation_id = x.first_observation_id)
@@ -1747,6 +1759,11 @@ const NAMES = `
     UNION ALL SELECT i.instruction_id::text, i.order_id, 'ID' FROM vr.execution_instruction i JOIN t USING (tenant_id)
     UNION ALL SELECT c.collection_id::text, c.collection_id, 'ID' FROM vr.collection c JOIN t USING (tenant_id)
     UNION ALL SELECT s.batch_id::text, s.batch_id, 'ID' FROM vr.settlement_batch s JOIN t USING (tenant_id)
+    ${requests ? `UNION ALL SELECT i.merchant_ref, i.intent_id, 'REFERENCE' FROM vr.collection_intent i JOIN t USING (tenant_id)
+    UNION ALL SELECT i.provider_execution_id::text, i.intent_id, 'EXECUTION' FROM vr.collection_intent i JOIN t USING (tenant_id)
+    UNION ALL SELECT i.provider_execution_id::text, c.collection_id, 'EXECUTION'
+                FROM vr.collection c JOIN vr.collection_intent i USING (intent_id) JOIN t ON t.tenant_id = i.tenant_id
+    UNION ALL SELECT i.intent_id::text, i.intent_id, 'ID' FROM vr.collection_intent i JOIN t USING (tenant_id)` : ''}
     UNION ALL SELECT o.obligation_id::text, o.settlement_batch_id, 'ID' FROM vr.obligation o JOIN t USING (tenant_id)) x
    WHERE x.name IS NOT NULL AND x.id IS NOT NULL GROUP BY x.name, x.id`;
 
@@ -1754,6 +1771,7 @@ const NAMES = `
  *  against the rows, the journals, the receipts and the statements. */
 export async function assertLists(book: string, db: pg.Pool = admin): Promise<void> {
   if (!await scalar<boolean>(`SELECT to_regproc('vr_api.merchant_payments') IS NOT NULL`, [], db)) return; // a database before 0063
+  const requests = await scalar<boolean>(`SELECT to_regproc('vr.intent_told') IS NOT NULL`, [], db); // listed since 0073
   const c = await db.connect();
   try {
     await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
@@ -1762,11 +1780,14 @@ export async function assertLists(book: string, db: pg.Pool = admin): Promise<vo
              ARRAY(SELECT order_id::text FROM vr.payment_order WHERE book_id = $1 AND direction = 'PAYOUT' ORDER BY created_at DESC, order_id DESC) AS "PAYOUT",
              ARRAY(SELECT order_id::text FROM vr.payment_order WHERE book_id = $1 AND direction = 'REFUND' ORDER BY created_at DESC, order_id DESC) AS "REFUND",
              ARRAY(SELECT collection_id::text FROM vr.collection WHERE book_id = $1 ORDER BY created_at DESC, collection_id DESC) AS "COLLECTION",
-             ARRAY(SELECT batch_id::text FROM vr.settlement_batch WHERE book_id = $1 ORDER BY approved_at DESC, batch_id DESC) AS "SETTLEMENT"`, [book]);
+             ARRAY(SELECT batch_id::text FROM vr.settlement_batch WHERE book_id = $1 ORDER BY approved_at DESC, batch_id DESC) AS "SETTLEMENT",
+             ${requests ? `ARRAY(SELECT i.intent_id::text FROM vr.collection_intent i JOIN vr.book b USING (perimeter_id) WHERE b.book_id = $1
+                                  ORDER BY i.created_at DESC, i.intent_id DESC)` : `'{}'::text[]`} AS "REQUEST"`, [book]);
     const key = r!.key;
     if (!key) return;
     const listed = new Map<string, Record<string, unknown>>();
-    for (const kind of Object.keys(LISTS) as Listed[]) {
+    const kinds = (Object.keys(LISTS) as Listed[]).filter((kind) => kind !== 'REQUEST' || requests);
+    for (const kind of kinds) {
       const shown: string[] = [];
       let more = true;
       while (more && shown.length < 21) {
@@ -1821,16 +1842,22 @@ export async function assertLists(book: string, db: pg.Pool = admin): Promise<vo
         'a list says something else of a payment than payment_status');
       assert.ok(!has_financial_exception || x.has_financial_exception, 'a list knows of a dispute that payment_status does not');
     }
+    for (const id of r!.REQUEST.slice(0, 3)) {
+      const x = await toldTo<IntentTold & Record<string, unknown>>(c, key, `collection_intent_status('${id}')`);
+      const line = listed.get(id)!;
+      // Its time may be over between the two questions.
+      if (line.status === x.status && line.next_action === x.next_action || Date.now() < Date.parse(x.open_until)) alike(id, x);
+    }
     // The newest of each list are found by every name that they have, together with whatever else of the merchant has it (0070).
     if (!await scalar<boolean>(`SELECT to_regproc('vr_api.find_payments') IS NOT NULL`, [], c)) return;
-    const named = (await c.query<{ name: string; id: string; found_by: string[] }>(NAMES, [book])).rows;
-    const newest = new Set((Object.keys(LISTS) as Listed[]).flatMap((kind) => r![kind].slice(0, 2)));
+    const named = (await c.query<{ name: string; id: string; found_by: string[] }>(namesOf(requests), [book])).rows;
+    const newest = new Set(kinds.flatMap((kind) => r![kind].slice(0, 2)));
     for (const name of new Set(named.filter((x) => newest.has(x.id)).map((x) => x.name))) {
       const { payments }: { payments: Found[] } = await toldTo<{ payments: Found[] }>(c, key, `find_payments(${pg.escapeLiteral(name)})`);
       const found = payments.map((x) => ({ x, id: x.payment[LISTS[x.kind]] as string }));
       sameThings(found.map(({ x, id }) => `${x.found_by.join(' ')} ${id}`),
         named.filter((x) => x.name === name).map((x) => `${x.found_by.join(' ')} ${x.id}`), 'a name does not find what has it');
-      for (const { x, id } of found) if (listed.has(id)) alike(id, x.payment);
+      for (const { x, id } of found) if (listed.has(id) && (x.kind !== 'REQUEST' || x.payment.status === listed.get(id)!.status)) alike(id, x.payment);
     }
   } finally {
     await c.query('ROLLBACK');
@@ -1843,20 +1870,27 @@ export const FIGURES = ['accepted', 'cancelled', 'not_sent', 'sent', 'executed',
   'not_compared'] as const;
 export type Figure = typeof FIGURES[number];
 export type Figures = Record<Figure, { orders: number; amount: string }>;
+/** The same of what players were asked for (0073). */
+export const REQUEST_FIGURES = ['accepted', 'cancelled', 'not_asked', 'waiting', 'asked', 'paid', 'not_paid', 'unclear', 'received', 'matched',
+  'contradicted', 'not_compared'] as const;
+export type RequestFigure = typeof REQUEST_FIGURES[number];
+export type RequestFigures = Record<RequestFigure, { requests: number; amount: string }>;
 export interface BookFigures {
-  book_id: string; asset_id: string; statements_until: string | null; payouts: Figures; refunds: Figures;
-  days: { day: string; payouts: Figures; refunds: Figures }[];
+  book_id: string; asset_id: string; statements_until: string | null; payouts: Figures; refunds: Figures; requests: RequestFigures;
+  days: { day: string; payouts: Figures; refunds: Figures; requests: RequestFigures }[];
 }
-/** Every payment that a book accepted since a day ($2): what became of it, whether the last comparison of the last complete statement had
- *  each debit that ever executed it, and whether the statements show the one that executed it as the books have it. */
-const PAYMENTS_OF_DAYS = `
-  WITH ${SHOWN_TO},
-  k AS MATERIALIZED (  -- none, if a statement of its period or of one before it has come in since
+/** How far the statements of a book are compared: none, if a statement of the last period or of one before it has come in since. */
+const COMPARED_TO = `
+  k AS MATERIALIZED (
     SELECT x.seen_until, s.until FROM s, LATERAL (
              SELECT c.seen_until FROM vr.statement y JOIN vr.statement_comparison c USING (statement_id)
               WHERE y.perimeter_id = s.perimeter_id AND y.period_from = s.last_from ORDER BY y.version DESC, c.run_no DESC LIMIT 1) x
      WHERE NOT EXISTS (SELECT 1 FROM vr.statement z
-                        WHERE z.perimeter_id = s.perimeter_id AND z.period_from <= s.last_from AND z.db_seq > x.seen_until))
+                        WHERE z.perimeter_id = s.perimeter_id AND z.period_from <= s.last_from AND z.db_seq > x.seen_until))`;
+/** Every payment that a book accepted since a day ($2): what became of it, whether the last comparison of the last complete statement had
+ *  each debit that ever executed it, and whether the statements show the one that executed it as the books have it. */
+const PAYMENTS_OF_DAYS = `
+  WITH ${SHOWN_TO}, ${COMPARED_TO}
   SELECT to_char(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, o.direction, o.state, o.amount::text AS amount,
          o.returned_amount::text AS back, coalesce(e.reached, true) AS reached, coalesce(e.shown, false) AS shown
     FROM vr.payment_order o, LATERAL (
@@ -1874,7 +1908,52 @@ const PAYMENTS_OF_DAYS = `
             WHERE i.order_id = o.order_id AND 'EXECUTION' = ANY (m.classification || c.classes)) e
    WHERE o.book_id = $1 AND (o.created_at AT TIME ZONE 'UTC')::date >= $2`;
 
-/** How many payments of each day became what, against the payments themselves, the debits and the statements (0064). */
+/** Every request to a player that an account accepted since a day ($2): what became of it, what came for it, whether the last comparison had
+ *  all of that, and whether the statements show all of it as the books have it. */
+const REQUESTS_OF_DAYS = `
+  WITH ${SHOWN_TO}, ${COMPARED_TO}
+  SELECT to_char(i.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, i.state, i.amount::text AS amount, e.credits::int AS credits,
+         e.came::text AS came, coalesce(e.reached, true) AS reached, coalesce(e.shown, false) AS shown
+    FROM vr.collection_intent i JOIN vr.book b USING (perimeter_id), LATERAL (
+           SELECT count(*) AS credits, coalesce(sum(c.amount), 0) AS came,
+                  bool_and(coalesce(m.db_seq <= k.seen_until AND r.received_at < k.until, false)) AS reached, bool_and(coalesce(y.shown, false)) AS shown
+             FROM vr.collection c JOIN vr.external_movement m ON (m.perimeter_id, m.movement_ref) = (c.perimeter_id, c.movement_ref)
+             JOIN vr.observation r ON r.observation_id = m.first_observation_id LEFT JOIN k ON true,
+                  LATERAL (SELECT bool_and((l.event_type, l.direction, l.amount) = ('COLLECTION_CREDIT', 'CREDIT', c.amount)) AS shown
+                             FROM l WHERE l.movement_ref = c.movement_ref) y
+            WHERE c.intent_id = i.intent_id) e
+   WHERE b.book_id = $1 AND (i.created_at AT TIME ZONE 'UTC')::date >= $2`;
+type Tally<F extends string> = Record<F, { n: number; amount: bigint }>;
+/** What the requests of each day and of the whole period come to, counted one by one. */
+async function requestFigures(c: pg.PoolClient, book: string, since: string): Promise<{ period: RequestFigures; days: Map<string, RequestFigures> }> {
+  const { rows } = await c.query<{ day: string; state: string; amount: string; credits: number; came: string; reached: boolean; shown: boolean }>(
+    REQUESTS_OF_DAYS, [book, since]);
+  const none = () => Object.fromEntries(REQUEST_FIGURES.map((f) => [f, { n: 0, amount: 0n }])) as Tally<RequestFigure>;
+  const [period, days] = [none(), new Map<string, Tally<RequestFigure>>()];
+  const late = new Set(rows.filter((x) => !x.reached).map((x) => x.day));
+  for (const x of rows) {
+    if (!days.has(x.day)) days.set(x.day, none());
+    const asked = !['ACCEPTED', 'CANCELLED', 'NOT_ASKED'].includes(x.state);
+    const does: [RequestFigure, boolean, number?, string?][] = [
+      ['accepted', true], ['cancelled', x.state === 'CANCELLED'], ['not_asked', x.state === 'NOT_ASKED'], ['waiting', x.state === 'ACCEPTED'],
+      ['asked', asked], ['paid', x.credits > 0], ['not_paid', x.state === 'NOT_PAID'], ['unclear', asked && !['PAID', 'NOT_PAID'].includes(x.state)],
+      ['received', x.credits > 0, x.credits, x.came], [late.has(x.day) ? 'not_compared' : x.shown ? 'matched' : 'contradicted', x.credits > 0],
+    ];
+    for (const [f, counts, n = 1, amount = x.amount] of does) {
+      if (!counts) continue;
+      for (const sums of [days.get(x.day)!, period]) {
+        sums[f].n += n;
+        sums[f].amount += BigInt(amount);
+      }
+    }
+  }
+  const told = (s: Tally<RequestFigure>) =>
+    Object.fromEntries(REQUEST_FIGURES.map((f) => [f, { requests: s[f].n, amount: String(s[f].amount) }])) as RequestFigures;
+  return { period: told(period), days: new Map([...days].map(([day, x]) => [day, told(x)])) };
+}
+
+/** How many payments of each day became what, against the payments themselves, the debits and the statements (0064), and the same of the
+ *  requests to players (0073). */
 export async function assertFigures(book: string, db: pg.Pool = admin): Promise<void> {
   if (!await scalar<boolean>(`SELECT to_regproc('vr_api.payment_figures') IS NOT NULL`, [], db)) return; // a database before 0064
   const c = await db.connect();
@@ -1895,6 +1974,21 @@ export async function assertFigures(book: string, db: pg.Pool = admin): Promise<
              (SELECT to_char(today - 365, 'YYYY-MM-DD') FROM p) AS first, (SELECT to_char(today, 'YYYY-MM-DD') FROM p) AS last,
              (SELECT ${READER} FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING') AS key`, [book]);
     assert.equal(r!.apart, null, 'the payments of a day are not those that the book accepted on it');
+    const requests = await scalar<boolean>(`SELECT to_regclass('vr.intent_day') IS NOT NULL`, [], c); // counted since 0073
+    if (requests) {
+      const { rows: [q] } = await c.query<{ apart: string[] | null }>(`
+        WITH p AS (SELECT perimeter_id FROM vr.book WHERE book_id = $1),
+             t AS (SELECT day, counted_as, requests, amount, last_seq, heard_until FROM vr.intent_day JOIN p USING (perimeter_id)),
+             o AS (SELECT x.day, x.counted_as, x.requests, x.amount, x.last_seq, x.heard_until FROM (${INTENT_DAYS}) x JOIN p USING (perimeter_id))
+        SELECT array_agg(format('%s days ago, %s: %s of %s and not %s of %s%s', (statement_timestamp() AT TIME ZONE 'UTC')::date - day, counted_as,
+                                coalesce(t.requests, 0), coalesce(t.amount, 0), coalesce(o.requests, 0), coalesce(o.amount, 0),
+                                CASE WHEN (t.last_seq, t.heard_until) IS DISTINCT FROM (o.last_seq, o.heard_until) THEN ', and another last credit' END)
+                         ORDER BY day, counted_as) AS apart
+          FROM t FULL JOIN o USING (day, counted_as)
+         WHERE (coalesce(t.requests, 0), coalesce(t.amount, 0), t.last_seq, t.heard_until)
+                 IS DISTINCT FROM (coalesce(o.requests, 0), coalesce(o.amount, 0), o.last_seq, o.heard_until)`, [book]);
+      assert.equal(q!.apart, null, 'the requests of a day are not those that the account accepted on it');
+    }
     if (!r!.key) return;
     const paid = (await c.query<{ day: string; direction: string; state: string; amount: string; back: string; reached: boolean; shown: boolean }>(
       PAYMENTS_OF_DAYS, [book, r!.first])).rows;
@@ -1922,11 +2016,16 @@ export async function assertFigures(book: string, db: pg.Pool = admin): Promise<
     }
     const told = (s: Sums): Figures => Object.fromEntries(FIGURES.map((f) => [f, { orders: s[f].orders, amount: String(s[f].amount) }])) as Figures;
     const { books } = await toldTo<{ books: BookFigures[] }>(c, r!.key, `payment_figures('${r!.first}', '${r!.last}')`);
-    const { payouts, refunds, days: each } = books.find((b) => b.book_id === book)!;
-    assert.deepEqual({ payouts, refunds, days: each }, {
+    const { payouts, refunds, requests: asked, days: each } = books.find((b) => b.book_id === book)!;
+    assert.deepEqual({ payouts, refunds, days: each.map(({ day, ...x }) => ({ day, payouts: x.payouts, refunds: x.refunds })).filter((x) => days.has(x.day)) }, {
       payouts: told(period.payouts), refunds: told(period.refunds),
       days: [...days].sort(([a], [b]) => (a < b ? -1 : 1)).map(([day, x]) => ({ day, payouts: told(x.payouts), refunds: told(x.refunds) })),
     }, 'the merchant is told other figures than its payments come to');
+    if (!requests) return;
+    const counted = await requestFigures(c, book, r!.first);
+    assert.deepEqual({ asked, days: each.filter((x) => counted.days.has(x.day)).map((x) => [x.day, x.requests]) },
+      { asked: counted.period, days: [...counted.days].sort(([a], [b]) => (a < b ? -1 : 1)) }, 'the merchant is told other figures than its requests come to');
+    assert.deepEqual(each.map((x) => x.day), [...new Set([...days.keys(), ...counted.days.keys()])].sort(), 'each day with a payment or a request once');
   } finally {
     await c.query('ROLLBACK');
     c.release();

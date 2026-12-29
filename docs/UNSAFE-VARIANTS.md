@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1110 killed, 65 held, 1175 in total.**
+**Result: every variant behaved as expected — 1130 killed, 66 held, 1196 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1190,6 +1190,27 @@ These variants show that these particular defects are detected. They do not show
 | U1173 | Every word about a request that was not paid counts as a refusal | Only the processor can say that no money comes, and only in the words that mean it | KILLED | **KILLED** |
 | U1174 | The processor is not told until when a player may agree | A player has the time that the merchant has set, and no more | KILLED | **KILLED** |
 | U1175 | Somebody whom the adapter does not know is asked all the same | A request goes to the player whom the merchant meant, or to nobody | KILLED | **KILLED** |
+| U1176 | Of the requests of one moment the next page leaves some out | Each payment of the account is in its list once | KILLED | **KILLED** |
+| U1177 | A page of requests goes on after a request of another account | Each payment of the account is in its list once | KILLED | **KILLED** |
+| U1178 | The list shows a request whose time is over as one that still waits | A list says of a request what its own answer says | KILLED | **KILLED** |
+| U1179 | A page of requests is found by reading every request of the account | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
+| U1180 | What came for a request is not found by the name that the processor has for it | Whoever has a name of a payment finds it, and everything else that has this name | KILLED | **KILLED** |
+| U1181 | What came for a request is said to have the merchant's reference as its name at the processor | What is found says by which of its names | KILLED | **KILLED** |
+| U1182 | A request of any merchant is found by its name | Nobody learns anything about another merchant | HELD | **HELD** |
+| U1183 | A request of any merchant is found by its name, and row-level security does not hide it | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U1184 | A request that the merchant took back and that was paid after all counts as both | Each request that was accepted is counted once, as what became of it | KILLED | **KILLED** |
+| U1185 | A request that may have gone out is told as one that still waits | Whether a player may have been asked is told as it is | KILLED | **KILLED** |
+| U1186 | The second payment for a request is added to the amount and not to the number | What came for the requests is told payment by payment | KILLED | **KILLED** |
+| U1187 | What came for a request counts on the day on which it came | A request belongs to the day on which it was accepted, with everything that came for it | KILLED | **KILLED** |
+| U1188 | A payment whose amount two people corrected counts with both amounts | What came for the requests is told as last corrected | KILLED | **KILLED** |
+| U1189 | Only the first payment for the requests of a day says how far the statements have to reach | A day is compared once the statements reach the last payment for its requests | KILLED | **KILLED** |
+| U1190 | A request counts once for each of its payments that the statements contradict | Each paid request is confirmed, contradicted or not compared | KILLED | **KILLED** |
+| U1191 | What a complete statement leaves out of the payments for a request is told as confirmed | A complete statement that leaves something out contradicts the books | KILLED | **KILLED** |
+| U1192 | A payment for a request that two people corrected is not asked about again | What two people changed is held against the statements as it stands now | KILLED | **KILLED** |
+| U1193 | A day on which only players were asked is left out | Every day with a payment or a request is told | KILLED | **KILLED** |
+| U1194 | The requests of every account of the merchant are told for each of them | Each account is told for itself | KILLED | **KILLED** |
+| U1195 | The requests of before are not counted | Whoever asks about a day before the upgrade is told of all its requests | KILLED | **KILLED** |
+| U1196 | What came for the requests of before does not say until when the statements have to reach | A day before the upgrade is compared as any other | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -19241,7 +19262,7 @@ Edits:
 Probe `tests/postgres/merchant-lists.test.ts` › a merchant asks about its own, with a key that may read: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR422 /one answer lists 1-100 payouts, refunds, collections or settlements/, but the command succeeded: {"kind":"PAYOUT","more":false,"as_of":"<time>","book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[]}
+AssertionError [ERR_ASSERTION]: expected VR422 /one answer lists 1-100 payouts, refunds, collections, settlements or requests/, but the command succeeded: {"kind":"PAYOUT","more":false,"as_of":"<time>","book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[]}
 ```
 
 ## U942 — The status of a payment is looked up among those of every merchant
@@ -22627,7 +22648,7 @@ Mirrors the foundation's control: System architecture, §9: "create/get collecti
 
 Edits:
 
-- `vr.found_by_name: AND x.merchant_ref = p_name AND p_id IS NULL /* UNSAFE */`
+- `vr.found_by_name: FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name AND p_id IS NULL /* UNSAFE */`
 
 Probe `tests/postgres/find-payments.test.ts` › one name may belong to several payments: **failed**
 
@@ -22725,7 +22746,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 
 Edits:
 
-- `vr.found_by_name: AND starts_with(x.merchant_ref, p_name) /* UNSAFE */`
+- `vr.found_by_name: FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND starts_with(x.merchant_ref, p_name) /* UNSAFE */`
 
 Probe `tests/postgres/find-payments.test.ts` › nothing is found by a part of a name: **failed**
 
@@ -22775,7 +22796,7 @@ AssertionError [ERR_ASSERTION]: expected VR403, but the command succeeded: []
 Edits:
 
 - `vr.found_by_name: WHERE /* UNSAFE */ x.book_class = 'SERVICING'`
-- `vr.found_by_name: WHERE /* UNSAFE */ x.merchant_ref = p_name`
+- `vr.found_by_name: FROM vr.payment_order x WHERE /* UNSAFE */ x.merchant_ref = p_name`
 - `vr.found_by_name: WHERE y.order_id = f.order_id /* UNSAFE */`
 
 Held: row-level security on the payments and the books, forced on the kernel's owner, still shows a login only those of its own tenant.
@@ -22787,7 +22808,7 @@ Probe `tests/postgres/find-payments.test.ts` › a merchant finds its own, with 
 Edits:
 
 - `vr.found_by_name: WHERE /* UNSAFE */ x.book_class = 'SERVICING'`
-- `vr.found_by_name: WHERE /* UNSAFE */ x.merchant_ref = p_name`
+- `vr.found_by_name: FROM vr.payment_order x WHERE /* UNSAFE */ x.merchant_ref = p_name`
 - `vr.found_by_name: WHERE y.order_id = f.order_id /* UNSAFE */`
 - `policy tenant_scope on vr.payment_order: USING (true)`
 - `policy tenant_scope on vr.book: USING (true)`
@@ -22975,7 +22996,7 @@ AssertionError [ERR_ASSERTION]: expected VR412 /time ends only a request that wa
 
 Edits:
 
-- `vr.intent_answer: edited`
+- `vr.intent_told: edited`
 
 Probe `tests/postgres/collection-intents.test.ts` › it may have been sent in the time that the books lost: **failed**
 
@@ -23061,7 +23082,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 
 Edits:
 
-- `vr.intent_answer: NULL /* UNSAFE */`
+- `vr.intent_told: NULL /* UNSAFE */`
 
 Probe `tests/postgres/collection-intents.test.ts` › what differs from the request is said: **failed**
 
@@ -23088,7 +23109,7 @@ Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did
 
 Edits:
 
-- `vr.intent_answer: WHEN x.state <> 'PAID' /* UNSAFE */ AND p_at >= x.open_until THEN 'NOT_ASKED'`
+- `vr.intent_told: WHEN x.state <> 'PAID' /* UNSAFE */ AND p_at >= x.open_until THEN 'NOT_ASKED'`
 
 Probe `tests/postgres/collection-intents.test.ts` › nobody is asked after its time, by a paused merchant: **failed**
 
@@ -23127,7 +23148,7 @@ Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did
 
 Edits:
 
-- `vr.intent_answer: CASE v_status WHEN 'NOT_PAID' THEN false /* UNSAFE */ ELSE`
+- `vr.intent_told: CASE v_status WHEN 'NOT_PAID' THEN false /* UNSAFE */ ELSE`
 
 Probe `tests/postgres/collection-intents.test.ts` › a refusal that is not known to be final leaves it open whether money comes: **failed**
 
@@ -23223,12 +23244,14 @@ Edits:
 Probe `tests/postgres/bounded-reads.test.ts` › what came for one request is looked up: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: whoever asks about one request reads what every player has paid
+AssertionError [ERR_ASSERTION]: whoever asks about one request, or about the newest, reads what every player was asked for or has paid
 + actual - expected
 
   [
     '100',
+    3,
 +   [
++     'merchant_payments collection',
 +     'collection_intent_status collection'
 +   ]
 -   []
@@ -24207,4 +24230,484 @@ Probe `tests/contract/adapter.test.ts` › a payment that was written for anothe
 AssertionError [ERR_ASSERTION]: The input did not match the regular expression /nobody has told this adapter who the player is/. Input:
 
 'AssertionError [ERR_ASSERTION]: nothing is sent'
+```
+
+## U1176 — Of the requests of one moment the next page leaves some out
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.payments_before: i.created_at < p_at /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › what players were asked for is a list of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: 1 on a page
++ actual - expected
+
+  [
+    '<uuid>',
+    '<uuid>',
+    '<uuid>',
+-   '<uuid>',
+-   '<uuid>',
+    '<uuid>',
+    '<uuid>'
+  ]
+```
+
+## U1177 — A page of requests goes on after a request of another account
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.payments_answer: WHERE i.intent_id = p_after /* UNSAFE */)`
+
+Probe `tests/postgres/merchant-lists.test.ts` › what players were asked for is a list of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /goes on after is not in this list/, but the command succeeded: {"kind":"REQUEST","more":false,"as_of":"<time>","book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[{"amount":"100","method":"MTN_MOMO_GH","status":"ACCEPTED","differs":[],"asked_at":null,"received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<uuid>
+```
+
+## U1178 — The list shows a request whose time is over as one that still waits
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr.payments_before: vr.intent_told(i, i.created_at) /* UNSAFE */`
+
+Probe `tests/postgres/merchant-lists.test.ts` › what players were asked for is a list of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: its time is over, and the gateway has not come to it
++ actual - expected
+
+  [
+    [
++     'ACCEPTED',
+-     'NOT_ASKED',
+      '0',
+      [],
++     true,
++     'AWAIT_DISPATCH'
+-     false,
+-     'ASK_AGAIN'
+    ]
+```
+
+## U1179 — A page of requests is found by reading every request of the account
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.collection_intent_page`
+
+Probe `tests/postgres/bounded-reads.test.ts` › what came for one request is looked up: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever asks about one request, or about the newest, reads what every player was asked for or has paid
++ actual - expected
+
+  [
+    '100',
+    3,
++   [
++     'merchant_payments collection_intent'
++   ]
+-   []
+  ]
+```
+
+## U1180 — What came for a request is not found by the name that the processor has for it
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.found_by_name: WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/find-payments.test.ts` › a request to a player by the merchant's reference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'COLLECTION second: EXECUTION',
+-   'COLLECTION first: EXECUTION',
+    'REQUEST it: EXECUTION'
+  ]
+```
+
+## U1181 — What came for a request is said to have the merchant's reference as its name at the processor
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.found_by_name: /* UNSAFE */`
+
+Probe `tests/postgres/find-payments.test.ts` › a request to a player by the merchant's reference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'COLLECTION second: EXECUTION',
++   'COLLECTION first: EXECUTION',
+    'REQUEST it: REFERENCE'
+  ]
+```
+
+## U1182 — A request of any merchant is found by its name
+
+Edits:
+
+- `vr.found_by_name: WHERE /* UNSAFE */ x.book_class = 'SERVICING'`
+- `vr.found_by_name: FROM vr.collection_intent x WHERE /* UNSAFE */ x.merchant_ref = p_name`
+- `vr.found_by_name: WHERE y.intent_id = f.intent_id /* UNSAFE */`
+
+Held: row-level security on the requests and the books, forced on the kernel's owner, still shows a login only those of its own tenant.
+
+Probe `tests/postgres/find-payments.test.ts` › a request to a player by the merchant's reference: **passed**
+
+## U1183 — A request of any merchant is found by its name, and row-level security does not hide it
+
+Edits:
+
+- `vr.found_by_name: WHERE /* UNSAFE */ x.book_class = 'SERVICING'`
+- `vr.found_by_name: FROM vr.collection_intent x WHERE /* UNSAFE */ x.merchant_ref = p_name`
+- `vr.found_by_name: WHERE y.intent_id = f.intent_id /* UNSAFE */`
+- `policy tenant_scope on vr.collection_intent: USING (true)`
+- `policy tenant_scope on vr.book: USING (true)`
+
+Probe `tests/postgres/find-payments.test.ts` › a request to a player by the merchant's reference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ [
++   {
++     asset_id: 'FIAT:GHS',
++     book_id: '<uuid>',
++     found_by: [
++       'REFERENCE'
++     ],
++     kind: 'REQUEST',
++     payment: {
++       amount: '100',
++       asked_at: '<time>',
+```
+
+## U1184 — A request that the merchant took back and that was paid after all counts as both
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.count_intent: WHERE false /* UNSAFE */ AND d.perimeter_id = NEW.perimeter_id AND d.day = v_day`
+
+Probe `tests/postgres/payment-figures.test.ts` › of every request that was accepted the merchant is told what became of it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    accepted: '8: 255',
+    asked: '6: 63',
++   cancelled: '1: 32',
+    not_asked: '1: 64',
+    not_compared: '3: 35',
+    not_paid: '1: 4',
+    paid: '3: 35',
+    received: '4: 37',
+    unclear: '2: 24',
++   waiting: '0: 96'
+```
+
+## U1185 — A request that may have gone out is told as one that still waits
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.intent_counts_as: (x).state NOT IN ('ACCEPTED', 'CANCELLED', 'NOT_ASKED', 'UNKNOWN') /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › of every request that was accepted the merchant is told what became of it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    accepted: '8: 255',
++   asked: '4: 15',
++   unclear: '4: 15',
++   waiting: '4: 240'
+-   asked: '5: 31',
+-   unclear: '5: 31',
+-   waiting: '3: 224'
+  }
+```
+
+## U1186 — The second payment for a request is added to the amount and not to the number
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.count_received: 0 /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › of every request that was accepted the merchant is told what became of it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the time of one is over, and the gateway has not come to it
++ actual - expected
+
+  {
+    accepted: '8: 255',
+    asked: '5: 31',
+    cancelled: '1: 32',
+    not_compared: '2: 3',
+    not_paid: '1: 4',
+    paid: '2: 3',
++   received: '1: 5',
+-   received: '3: 5',
+    unclear: '2: 24',
+    waiting: '2: 192'
+```
+
+## U1187 — What came for a request counts on the day on which it came
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.count_received: SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day`
+
+Probe `tests/postgres/payment-figures.test.ts` › a request belongs to the day on which it was accepted: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: paid is not matched and contradicted and not_compared
++ actual - expected
+
+  {
++   amount: '0',
++   requests: 0
+-   amount: '100',
+-   requests: 1
+  }
+```
+
+## U1188 — A payment whose amount two people corrected counts with both amounts
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.count_received: /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › what came is told as last corrected: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the statement in force still says 90
++ actual - expected
+
+  {
+    accepted: '1: 100',
+    asked: '1: 100',
+    contradicted: '1: 100',
+    paid: '1: 100',
++   received: '1: 190'
+-   received: '1: 100'
+  }
+```
+
+## U1189 — Only the first payment for the requests of a day says how far the statements have to reach
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.count_received: last_seq = d.last_seq, heard_until = d.heard_until /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › the statements show what came for a request: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the requests of a day are not those that the account accepted on it
++ actual - expected
+
++ [
++   '0 days ago, RECEIVED: 4 of 11 and not 4 of 11, and another last credit'
++ ]
+- null
+```
+
+## U1190 — A request counts once for each of its payments that the statements contradict
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.contradicted_requests: SELECT /* UNSAFE */ c.intent_id`
+
+Probe `tests/postgres/payment-figures.test.ts` › the statements show what came for a request: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   contradicted: '3: 10',
++   matched: '0: -3'
+-   contradicted: '2: 6',
+-   matched: '1: 1'
+  }
+```
+
+## U1191 — What a complete statement leaves out of the payments for a request is told as confirmed
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.contradicted_requests: x.comparison_id = p_comparison AND false /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › the statements show what came for a request: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   contradicted: '1: 2',
++   matched: '2: 5'
+-   contradicted: '2: 6',
+-   matched: '1: 1'
+  }
+```
+
+## U1192 — A payment for a request that two people corrected is not asked about again
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.contradicted_requests: WHERE k.book_id = (b).book_id AND false /* UNSAFE */)`
+
+Probe `tests/postgres/payment-figures.test.ts` › what came is told as last corrected: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the statement in force still says 90
++ actual - expected
+
+  {
+    accepted: '1: 100',
+    asked: '1: 100',
++   matched: '1: 100',
+-   contradicted: '1: 100',
+    paid: '1: 100',
+    received: '1: 100'
+  }
+```
+
+## U1193 — A day on which only players were asked is left out
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.figures_of_book: LEFT JOIN /* UNSAFE */ (SELECT q.day`
+
+Probe `tests/postgres/payment-figures.test.ts` › a request belongs to the day on which it was accepted: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the days of accepted are not the period
++ actual - expected
+
+  {
++   amount: '0',
++   requests: 0
+-   amount: '110',
+-   requests: 2
+  }
+```
+
+## U1194 — The requests of every account of the merchant are told for each of them
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.request_figures: FROM vr.intent_day x WHERE x.tenant_id = (b).tenant_id /* UNSAFE */`
+
+Probe `tests/postgres/payment-figures.test.ts` › requests that come in and end at the same time are all there: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      '<uuid>',
+      {
++       accepted: '25: 2405',
+-       accepted: '24: 2400',
+        asked: '18: 1800',
+        cancelled: '6: 600',
+        not_compared: '12: 1200',
+        not_paid: '6: 600',
+        paid: '12: 1200',
+```
+
+## U1195 — The requests of before are not counted
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `db/migrations/0073_requests_listed.sql: FROM vr.collection_intent i, vr.intent_counts_as(i) x WHERE i.state <> 'CANCELLED' /* UNSAFE */ GROUP BY`
+
+Probe `tests/postgres/migrations.test.ts` › 0073 applies over requests to players in every state: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'accepted 6: 125',
+-   'accepted 7: 127',
+-   'cancelled 1: 2',
+    'waiting 1: 1',
+    'asked 5: 124',
+    'paid 2: 96',
+    'not_paid 1: 16',
+    'unclear 2: 12',
+```
+
+## U1196 — What came for the requests of before does not say until when the statements have to reach
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `db/migrations/0073_requests_listed.sql: 'RECEIVED', count(*), sum(c.amount), NULL::bigint, NULL::timestamptz /* UNSAFE */`
+
+Probe `tests/postgres/migrations.test.ts` › 0073 applies over requests to players in every state: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the requests of a day are not those that the account accepted on it
++ actual - expected
+
++ [
++   '0 days ago, RECEIVED: 3 of 158 and not 3 of 158, and another last credit'
++ ]
+- null
 ```

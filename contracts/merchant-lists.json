@@ -1,11 +1,11 @@
 {
-  "$comment": "What vr_api.merchant_payments, vr_api.collection_status and vr_api.settlement_status (migration 0063), and vr_api.find_payments (0070), answer a merchant. Amounts are strings of minor units and times are UTC; what is not known is null, never zero. A list says of each payment what the payment's own answer says as well: collection_status and settlement_status begin with it, and payment_status (contracts/payment-status.json) says the rest about a payout or a refund. Source: Master Foundation v1.2.0, system architecture §9, and the workflows for a refund and for a merchant settlement.",
-  "version": "p0-2026-12-29.5",
+  "$comment": "What vr_api.merchant_payments, vr_api.collection_status and vr_api.settlement_status (migration 0063), and vr_api.find_payments (0070), answer a merchant. Amounts are strings of minor units and times are UTC; what is not known is null, never zero. A list says of each payment what the payment's own answer says as well: collection_status and settlement_status begin with it, and payment_status (contracts/payment-status.json) says the rest about a payout or a refund. A request to a player is no payment, and has a list of its own since 0073: collection_intent_status (contracts/collection-intent.json) says the rest about it. Source: Master Foundation v1.2.0, system architecture §9, and the workflows for a refund and for a merchant settlement.",
+  "version": "p0-2026-12-29.6",
   "page": {
     "as_of": "when the books were read",
     "book_id": "the account",
     "asset_id": "its currency",
-    "kind": "PAYOUT, REFUND, COLLECTION or SETTLEMENT, as it was asked for",
+    "kind": "PAYOUT, REFUND, COLLECTION, SETTLEMENT or REQUEST, as it was asked for",
     "payments": "the newest first, at most as many as were asked for, and never more than 100",
     "more": "whether there are older ones: the id of the last payment here, as p_after, gives the next page"
   },
@@ -14,18 +14,18 @@
     "payments": "everything of the merchant that has this name, the newest first; empty if nothing has it. Different payments can have the same one: the merchant may call a payment as the processor calls another"
   },
   "found": {
-    "kind": "PAYOUT, REFUND, COLLECTION or SETTLEMENT",
+    "kind": "PAYOUT, REFUND, COLLECTION, SETTLEMENT or REQUEST",
     "found_by": "which of its names it is, each one of found_by",
     "book_id": "the account",
     "asset_id": "its currency",
     "payment": "what the list of this kind says of it"
   },
   "found_by": {
-    "REFERENCE": "the merchant's own name for a payout or a refund (merchant_ref)",
-    "EXECUTION": "the name under which the processor knows a payout or a refund (provider_execution_id)",
+    "REFERENCE": "the merchant's own name for a payout, a refund or a request to a player (merchant_ref)",
+    "EXECUTION": "the name under which the processor knows a payout, a refund or a request to a player (provider_execution_id); what came for a request is found by it too",
     "MOVEMENT": "the processor's name for a movement of its money: a debit, a fee, the credit of a player, or what is said to have come back",
     "BANK": "the bank's name for a credit that paid some of a settlement",
-    "ID": "an id of these books: of the payment, its instruction, the settlement or one of its lines"
+    "ID": "an id of these books: of the payment, its instruction, the request, the settlement or one of its lines"
   },
   "order": {
     "order_id": "the payout or refund, as payment_status takes it",
@@ -47,6 +47,22 @@
     "refundable": "what a new refund can still give back: 0 until the money is released, and while the evidence about a refund of it contradicts itself. Whether the account may pay and has the money is another question, which merchant_position answers",
     "intent_id": "the request to a player that it answers (contracts/collection-intent.json), or null",
     "has_contradiction": "whether the evidence about a refund of it contradicts itself; a person has to look at it"
+  },
+  "request": {
+    "intent_id": "the request",
+    "merchant_ref": "the merchant's own name for it",
+    "amount": "what the player is asked for",
+    "method": "the payment method",
+    "payer_ref": "who is asked",
+    "recorded_at": "when the merchant asked for it",
+    "open_until": "until when the player may be asked. It says nothing about when a payment can arrive",
+    "asked_at": "when the request was first handed out to be sent, or when the books learned that it may have been, or null",
+    "status": "what became of it, one of status",
+    "received": "what came for it, as last corrected",
+    "differs": "in what the payments are not what was asked for, each one of differs; empty if they are, or if there is none",
+    "may_still_arrive": "nothing came yet, and money still may: as long as this is true, asking the player again may cost them twice",
+    "next_action": "what has to be done now, one of next_action",
+    "next_action_by": "by whom, one of next_action_by, or null if nothing has to be done"
   },
   "settlement": {
     "batch_id": "the settlement",

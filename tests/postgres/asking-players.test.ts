@@ -15,8 +15,8 @@ import type { Kernel } from '../../modules/finance/kernel.ts';
 import { answers, certify, fakeSandbox } from '../contract/certification.ts';
 import type { Course, Guarantee } from '../contract/fake-processor.ts';
 import {
-  adminFor, approveResume, assertBookIntegrity, behindTheTriggers, copyDatabase, dropDatabase, financeFor, GUARANTEES,
-  integrate, openEvidence, proposeResume, provisioner, rejectsWith, scalar, uid, worldIn, type Asked, type IntentTold,
+  adminFor, approveResume, assertBookIntegrity, copyDatabase, dropDatabase, financeFor, GUARANTEES,
+  integrate, openEvidence, proposeResume, provisioner, rejectsWith, scalar, uid, worldIn, timeOver, type Asked, type IntentTold,
   type RequestWork,
 } from './harness.ts';
 import {
@@ -32,8 +32,7 @@ const arrived = (c: Link, x: Asked): number => c.processor.arrivals.filter((name
 const paid = (c: Link, x: Asked): number => c.processor.credits(x.provider_execution_id).length;
 /** The time of a request is over, for the kernel and for the processor. */
 const over = async (c: Link, x: Asked): Promise<void> => {
-  await behindTheTriggers(`UPDATE vr.collection_intent SET created_at = created_at - interval '1 hour', open_until = clock_timestamp()
-                            WHERE intent_id = $1`, [x.intent_id], c.db);
+  await timeOver(x, 0, c.db);
   const there = c.processor.requests.get(x.provider_execution_id);
   if (there) there.until = new Date().toISOString();
 };

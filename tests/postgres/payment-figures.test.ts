@@ -3,26 +3,30 @@
 //   - Whatever the kernel accepted is in the figures of the day on which it did: also what somebody withdrew, and what has no answer.
 //   - The figures add up, so nothing can be left out without being seen.
 //   - What the processor's statements say of the executed ones is told apart, for each day as a whole.
+//   - The same is told of what players were asked for (0073), and beside it what came: a player may pay twice, or another amount.
 //
-// After every test of this repository the harness holds what the merchant's own key is told against the payments, the debits and the
-// statements (assertFigures). These tests are about what the words mean.
+// After every test of this repository the harness holds what the merchant's own key is told against the payments, the debits, the requests,
+// the credits and the statements (assertFigures). These tests are about what the words mean.
 
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, anotherAccount, apiKey, assertBookIntegrity, behindTheTriggers, collect, compareStatement, copyDatabase, debitStatement,
-  dispatch, dropDatabase, executed, executedPayout, exportStatement, FIGURES, financeFor, merchantWorld, notExecuted, observe, orderState,
-  payout, person, prefund, proposeReturn, provisioner, readJson, recognize, rejectsWith, resume, scalar, sleep, uid, type Accepted, type BookFigures,
-  type ExportInput, type Exported, type Figure, type Figures, type FinancePair, type MerchantWorld, type Proposed,
-  type StatementLine,
+  admin, adminFor, anotherAccount, apiKey, askPlayer, assertBookIntegrity, behindTheTriggers, collect, collectionStatement, compareStatement,
+  copyDatabase, debitStatement, dispatch, dropDatabase, executed, executedPayout, exportStatement, FIGURES, financeFor, merchantWorld, notExecuted,
+  observe, orderState, payout, person, prefund, proposeReturn, provisioner, readJson, recognize, rejectsWith, REQUEST_FIGURES,
+  resume, scalar, sleep, uid, type Accepted, type Asked, type BookFigures, type Exported, type ExportInput, type Figure, type Figures,
+  type FinancePair, type MerchantWorld, type Proposed, type RequestFigure, type RequestFigures, type StatementLine,
 } from './harness.ts';
 
 type Words = Record<string, string>;
-const CONTRACT = readJson<Record<'answer' | 'book' | 'day' | 'figures' | 'figure', Words>>('contracts/payment-figures.json');
+const CONTRACT = readJson<Record<'answer' | 'book' | 'day' | 'figures' | 'figure' | 'request_figures' | 'request_figure', Words>>(
+  'contracts/payment-figures.json');
 /** What each of them is made of, with nothing left. */
 const SUMS: [Figure, Figure[]][] = [['accepted', ['cancelled', 'not_sent', 'sent']], ['sent', ['executed', 'not_executed', 'unclear']],
                                     ['executed', ['matched', 'contradicted', 'not_compared']]];
+const REQUEST_SUMS: [RequestFigure, RequestFigure[]][] = [['accepted', ['cancelled', 'not_asked', 'waiting', 'asked']],
+  ['asked', ['paid', 'not_paid', 'unclear']], ['paid', ['matched', 'contradicted', 'not_compared']]];
 
 const DAY = 86_400_000;
 const daysAgo = (n: number): string => new Date(Date.now() - n * DAY).toISOString().slice(0, 10);
@@ -59,6 +63,14 @@ async function figures(w: MerchantWorld, o: { from?: string; to?: string; k?: Ke
       }
       for (const f of FIGURES) assert.deepEqual(add(b.days.map((d) => d[part]), f), b[part][f], `the days of ${f} are not the period`);
     }
+    const sum = (all: RequestFigures[RequestFigure][]) => ({
+      requests: all.reduce((n, y) => n + y.requests, 0), amount: String(all.reduce((n, y) => n + BigInt(y.amount), 0n)) });
+    for (const x of [b.requests, ...b.days.map((d) => d.requests)]) {
+      assert.deepEqual(keys(x), keys(CONTRACT.request_figures));
+      for (const f of REQUEST_FIGURES) assert.deepEqual(keys(x[f]), keys(CONTRACT.request_figure));
+      for (const [whole, parts] of REQUEST_SUMS) assert.deepEqual(sum(parts.map((f) => x[f])), x[whole], `${whole} is not ${parts.join(' and ')}`);
+    }
+    for (const f of REQUEST_FIGURES) assert.deepEqual(sum(b.days.map((d) => d.requests[f])), b.requests[f], `the days of ${f} are not the period`);
   }
   return answer.books;
 }
@@ -71,12 +83,24 @@ async function told(w: MerchantWorld, o: Parameters<typeof figures>[1] = {}): Pr
   assert.deepEqual(books.map((b) => b.book_id), [w.book]);
   return brief(books[0]!.payouts);
 }
+/** And of what its players were asked for. */
+const briefly = (x: RequestFigures): Partial<Record<RequestFigure, string>> => Object.fromEntries(
+  REQUEST_FIGURES.filter((f) => x[f].requests > 0 || x[f].amount !== '0').map((f) => [f, `${x[f].requests}: ${x[f].amount}`]));
+const asked = async (w: MerchantWorld): Promise<Partial<Record<RequestFigure, string>>> => briefly((await figures(w))[0]!.requests);
 /** What the statements say of the executed ones. */
 const compared = async (w: MerchantWorld): Promise<Partial<Record<Figure, string>>> => {
   const { matched, contradicted, not_compared } = await told(w);
   return { ...(matched && { matched }), ...(contradicted && { contradicted }), ...(not_compared && { not_compared }) };
 };
 
+/** A request goes out, and money comes for it. */
+const send = (w: MerchantWorld, x: Asked) => w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+async function pays(w: MerchantWorld, x: Asked, amount: string): Promise<{ collection_id: string; movementRef: string; payerRef: string }> {
+  const movementRef = `collection-${uid()}`;
+  const { collection_id } = await w.recon.call<{ collection_id: string }>('recognize_collection', [await observe(w, {
+    assertion: 'COLLECTION_CREDIT', amount, movementRef, payerRef: x.payer, providerExecutionId: x.provider_execution_id })]);
+  return { collection_id, movementRef, payerRef: x.payer };
+}
 const refund = (w: MerchantWorld, c: string, amount: string) =>
   w.api.call<Accepted>('accept_refund', [`idem-${uid()}`, `refund-${uid()}`, c, amount, '0']);
 /** Two people take a debit as the processor's statement shows it (0042). */
@@ -326,6 +350,132 @@ describe('what the statements say of the executed ones', { concurrency: 4 }, () 
     await correct(w, f, { provider_execution_id: p.provider_execution_id, debit }, '100');
     assert.equal(await orderState(p.order_id), 'EXECUTED');
     assert.deepEqual(await compared(w), { matched: '1: 1', contradicted: '1: 100' });
+    await assertBookIntegrity(w.book);
+  });
+});
+
+describe('how many requests to players are paid', { concurrency: 4 }, () => {
+  test('of every request that was accepted the merchant is told what became of it, also if nobody was asked, and what came for all of them', async () => {
+    const w = await merchantWorld();
+    assert.deepEqual([await asked(w), (await figures(w))[0]!.days], [{}, []]);
+    // Each amount is a power of two, as above.
+    const x = Object.fromEntries(await Promise.all(['1', '2', '4', '8', '16', '32', '128'].map(
+      async (amount) => [amount, await askPlayer(w, { amount })] as const)));
+    const late = await askPlayer(w, { amount: '64', seconds: 1 });
+    assert.deepEqual(await asked(w), { accepted: '8: 255', waiting: '8: 255' });
+    for (const amount of ['1', '2', '4', '8', '16']) await send(w, x[amount]!);
+    await w.gateway.call('record_collection_outcome', [x['8']!.intent_id, 'ACKNOWLEDGED']);
+    await w.gateway.call('record_collection_outcome', [x['16']!.intent_id, 'UNKNOWN']);
+    assert.deepEqual(await asked(w), { accepted: '8: 255', waiting: '3: 224', asked: '5: 31', unclear: '5: 31' });
+    // One player pays twice, one pays more than it was asked for, and one refuses.
+    for (const [amount, came] of [['1', '1'], ['1', '1'], ['2', '3']] as const) await pays(w, x[amount]!, came);
+    await notExecuted(w, x['4']!.provider_execution_id);
+    await w.api.call('cancel_collection', [x['32']!.intent_id]);
+    await sleep(1_100);
+    const waits = { accepted: '8: 255', cancelled: '1: 32', waiting: '2: 192', asked: '5: 31', paid: '2: 3', not_paid: '1: 4', unclear: '2: 24',
+                    received: '3: 5', not_compared: '2: 3' };
+    assert.deepEqual(await asked(w), waits, 'the time of one is over, and the gateway has not come to it');
+    await w.gateway.call('expire_collection', [late.intent_id]);
+    assert.deepEqual(await asked(w), { ...waits, not_asked: '1: 64', waiting: '1: 128' });
+    // Money for the one that the merchant had taken back: its player was asked after all, or paid without that.
+    await pays(w, x['32']!, '32');
+    const { cancelled: _, ...rest } = waits;
+    assert.deepEqual(await asked(w), { ...rest, not_asked: '1: 64', waiting: '1: 128', asked: '6: 63', paid: '3: 35', received: '4: 37',
+                                       not_compared: '3: 35' });
+    assert.deepEqual(await told(w), {}, 'a request is no payment of the merchant');
+    await assertBookIntegrity(w.book);
+  });
+
+  test('a request belongs to the day on which it was accepted, whenever the player pays; a day may have requests alone, or payouts alone', async () => {
+    const w = await merchantWorld();
+    await prefund(w, '1000');
+    const early = await askPlayer(w, { amount: '100' });
+    await send(w, early);
+    await dispatch(w, (await payout(w, { amount: '7' })).instruction_id);
+    // Three days pass for the request, and two for the payout.
+    for (const [moved, id] of [
+      [`collection_intent SET (created_at, open_until) = (created_at - make_interval(days => 3), open_until - make_interval(days => 3))
+         WHERE perimeter_id`, w.perimeter],
+      ['intent_day SET day = day - 3 WHERE perimeter_id', w.perimeter],
+      ['payment_order SET created_at = created_at - make_interval(days => 2) WHERE book_id', w.book],
+      ['order_day SET day = day - 2 WHERE book_id', w.book],
+      ['payout_total SET starts_at = starts_at - make_interval(days => 2) WHERE book_id', w.book]] as const) {
+      await behindTheTriggers(`UPDATE vr.${moved} = $1`, [id]);
+    }
+    const late = await askPlayer(w, { amount: '10' });
+    const days = async (from: number, to: number) => (await figures(w, { from: daysAgo(from), to: daysAgo(to) }))[0]!.days
+      .map((d) => [ago(d.day), brief(d.payouts), briefly(d.requests)]);
+    const paidOut = [2, { accepted: '1: 7', sent: '1: 7', unclear: '1: 7' }, {}];
+    assert.deepEqual(await days(3, 0), [[3, {}, { accepted: '1: 100', asked: '1: 100', unclear: '1: 100' }], paidOut,
+                                        [0, {}, { accepted: '1: 10', waiting: '1: 10' }]]);
+    await pays(w, early, '100');
+    await send(w, late);
+    await notExecuted(w, late.provider_execution_id);
+    const [first, last] = [[3, {}, { accepted: '1: 100', asked: '1: 100', paid: '1: 100', received: '1: 100', not_compared: '1: 100' }],
+                           [0, {}, { accepted: '1: 10', asked: '1: 10', not_paid: '1: 10' }]];
+    assert.deepEqual([await days(3, 0), await days(5, 3), await days(1, 1), await days(2, 0)],
+                     [[first, paidOut, last], [first], [], [paidOut, last]]);
+    await assertBookIntegrity(w.book);
+  });
+
+  test('requests that come in and end at the same time are all there, each once, and each account of the merchant for itself', async () => {
+    const w = await merchantWorld();
+    const second = await anotherAccount(w);
+    await Promise.all(Array.from({ length: 24 }, async (_, i) => {
+      const x = await askPlayer(w, { amount: '100' });
+      if (i % 4 === 0) return w.api.call('cancel_collection', [x.intent_id]);
+      await send(w, x);
+      return i % 4 === 1 ? notExecuted(w, x.provider_execution_id) : pays(w, x, '90');
+    }));
+    await askPlayer(second, { amount: '5' });
+    const books = await figures(w);
+    assert.deepEqual(books.map((b) => [b.book_id, briefly(b.requests)]).sort(([a]) => (a === w.book ? -1 : 1)), [
+      [w.book, { accepted: '24: 2400', cancelled: '6: 600', asked: '18: 1800', paid: '12: 1200', not_paid: '6: 600', received: '12: 1080',
+                 not_compared: '12: 1200' }],
+      [second.book, { accepted: '1: 5', waiting: '1: 5' }]]);
+    for (const book of [w.book, second.book]) await assertBookIntegrity(book);
+  });
+
+  test('the statements show what came for a request as the books have it, or show another amount, or leave it out', async () => {
+    const w = await merchantWorld();
+    const [a, b, c, more] = [await askPlayer(w, { amount: '1' }), await askPlayer(w, { amount: '2' }), await askPlayer(w, { amount: '4' }),
+                             await askPlayer(w, { amount: '8' })];
+    for (const x of [a, b, c, more]) await send(w, x);
+    // The statement has another amount for the second one, and neither of the two payments for the third one.
+    const [, other, ...gone] = [await pays(w, a, '1'), await pays(w, b, '2'), await pays(w, c, '4'), await pays(w, c, '4')];
+    const lines = (await recorded(w)).filter((l) => !gone.some((x) => x.movementRef === l.movement_ref))
+      .map((l) => (l.movement_ref === other!.movementRef ? { ...l, amount: '3' } : l));
+    const s = await exportStatement(w, lines);
+    const said = async () => {
+      const { matched, contradicted, not_compared } = await asked(w);
+      return { ...(matched && { matched }), ...(contradicted && { contradicted }), ...(not_compared && { not_compared }) };
+    };
+    assert.deepEqual(await said(), { not_compared: '3: 7' }, 'nobody has compared it yet');
+    assert.equal((await compareStatement(w, s)).state, 'BREAKS');
+    assert.deepEqual(await said(), { matched: '1: 1', contradicted: '2: 6' });
+    await assertBookIntegrity(w.book);
+    // The last player pays too: nothing that came for the requests of this day counts as compared until the statements reach it.
+    const last = await pays(w, more, '8');
+    assert.deepEqual(await said(), { not_compared: '4: 15' });
+    await show(w, (await recorded(w)).filter((l) => l.movement_ref === last.movementRef || l.movement_ref === gone[0]!.movementRef),
+               { from: s.to, opening: s.closing });
+    assert.deepEqual(await said(), { matched: '2: 9', contradicted: '2: 6' }, 'one of the two payments for the third request is still missing');
+    await assertBookIntegrity(w.book);
+  });
+
+  test('what came is told as last corrected and is asked about as it stands now, and the request keeps what was asked for', async () => {
+    const [w, x] = await merchantWorld().then(async (m) => [m, await askPlayer(m, { amount: '100' })] as const);
+    const f = await financeFor(w.tenant);
+    await send(w, x);
+    const c = await pays(w, x, '90');
+    const before = { accepted: '1: 100', asked: '1: 100', paid: '1: 100', received: '1: 90' };
+    assert.deepEqual(await asked(w), { ...before, not_compared: '1: 100' });
+    await show(w, await recorded(w));
+    assert.deepEqual(await asked(w), { ...before, matched: '1: 100' }, 'the statement shows the amount that came');
+    const p = await f.makerA.call<Proposed>('propose_collection_correction',
+      [c.collection_id, await collectionStatement(w, c, '100'), null, 'the statement shows another amount', 600]);
+    await f.checkerB.call('approve_collection_correction', [p.proposal_id, p.payload_digest]);
+    assert.deepEqual(await asked(w), { ...before, received: '1: 100', contradicted: '1: 100' }, 'the statement in force still says 90');
     await assertBookIntegrity(w.book);
   });
 });

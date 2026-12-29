@@ -157,8 +157,10 @@ async function pay(m: Merchant): Promise<void> {
                                                                  payerRef: pays.payer, providerExecutionId: pays.provider_execution_id })]);
   await notExecuted(w, refuses.provider_execution_id);
   for (const x of [pays, refuses, spared]) await w.api.call('collection_intent_status', [x.intent_id]);
+  for (const name of [pays.provider_execution_id, refuses.intent_id]) await w.api.call('find_payments', [name]);
+  await w.api.call('payment_figures', lastYear());
   // The first page, the next one and the last one of each list.
-  for (const kind of ['PAYOUT', 'REFUND', 'COLLECTION']) await pages(w, kind);
+  for (const kind of ['PAYOUT', 'REFUND', 'COLLECTION', 'REQUEST']) await pages(w, kind);
 }
 
 /** The pages of a list: three payments a page, and at most three pages. */
@@ -166,7 +168,8 @@ async function pages(w: MerchantWorld, kind: string): Promise<void> {
   for (let n = 0, after: unknown = null; n < 3; n++) {
     const { payments, more } = await w.api.call<Page>('merchant_payments', [w.book, kind, after, 3]);
     if (!more) return;
-    after = payments.at(-1)!.order_id ?? payments.at(-1)!.collection_id ?? payments.at(-1)!.batch_id;
+    const last = payments.at(-1)!;
+    after = last.order_id ?? last.collection_id ?? last.batch_id ?? last.intent_id;
   }
 }
 
@@ -704,12 +707,13 @@ describe('what a command reads', () => {
     const m = await open(name);
     const { w } = m;
     const since = await moment(db);
-    // The time of the first one is over. It is not made any older: a request of before the last recovery is asked about as well (0072).
-    const [, , left, doubt, paid] = [await askPlayer(w, { seconds: 1 }), await askPlayer(w), await askPlayer(w), await askPlayer(w), await askPlayer(w)];
+    // Those that have an end are older than all that wait, so whoever looks for these by time alone reads them. The time of the second one is over.
+    // It is not made any older: a request of before the last recovery is asked about as well (0072).
+    const [ended, , , left, doubt] = [await askPlayer(w), await askPlayer(w, { seconds: 1 }), await askPlayer(w), await askPlayer(w), await askPlayer(w)];
     await sleep(1_100);
-    for (const x of [left, doubt, paid]) await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+    for (const x of [ended, left, doubt]) await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
     await w.gateway.call('record_collection_outcome', [doubt.intent_id, 'UNKNOWN']);
-    await notExecuted(w, paid.provider_execution_id);
+    await notExecuted(w, ended.provider_execution_id);
     await repeat(db, [[since, await moment(db)]], LIMIT + 100);
     await db.query('VACUUM ANALYZE');
     const work = (o: Record<string, unknown> = {}): Promise<RequestWork> =>
@@ -763,7 +767,7 @@ describe('what a command reads', () => {
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [], 'whoever looks for one name reads what every other one has');
   });
 
-  test('what came for one request is looked up, and not among everything that other players have paid', async (t) => {
+  test('what came for one request is looked up, and not among everything that other players have paid; so is a page of the requests', async (t) => {
     const name = await copyDatabase('vr_reads');
     const db = adminFor(name);
     const m = await open(name);
@@ -782,11 +786,12 @@ describe('what a command reads', () => {
 
     m.reads.counting = true;
     const { received } = await w.api.call<{ received: string }>('collection_intent_status', [await paid()]);
+    const { payments } = await w.api.call<Page>('merchant_payments', [w.book, 'REQUEST', null, 3]);
     m.reads.counting = false;
     const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
     t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
-    assert.deepEqual([received, most.filter(([, n]) => n > LIMIT).map(([what]) => what)], ['100', []],
-                     'whoever asks about one request reads what every player has paid');
+    assert.deepEqual([received, payments.length, most.filter(([, n]) => n > LIMIT).map(([what]) => what)], ['100', 3, []],
+                     'whoever asks about one request, or about the newest, reads what every player was asked for or has paid');
   });
 
   test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT, and no server '
@@ -812,7 +817,7 @@ describe('what a command reads', () => {
          FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
         WHERE c.relnamespace = 'vr'::regnamespace AND c.relkind = 'r' ORDER BY c.relname`)).rows;
     assert.deepEqual(tables.filter((x) => !x.expected).map((x) => x.name), [
-      'account', 'account_balance', 'book', 'channel_backlog_change', 'control_change', 'fee_day', 'funding_perimeter', 'login_binding',
+      'account', 'account_balance', 'book', 'channel_backlog_change', 'control_change', 'fee_day', 'funding_perimeter', 'intent_day', 'login_binding',
       'notification_channel', 'order_day', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
       'statement_progress', 'tenant',
     ]);

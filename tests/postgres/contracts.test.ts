@@ -127,15 +127,16 @@ describe('contracts', () => {
     assert.deepEqual(Object.fromEntries(documented), Object.fromEntries(possible));
   });
 
-  test('what collection_intent_status may answer equals contracts/collection-intent.json', async () => {
+  test('what collection_intent_status may answer equals contracts/collection-intent.json, and a list says the same of a request', async () => {
     const c = readJson<Record<'request' | 'answer' | 'status' | 'differs' | 'next_action' | 'next_action_by', Record<string, string>>>(
       'contracts/collection-intent.json');
-    const { body } = await row<{ body: string }>(
-      `SELECT pg_get_functiondef('vr.intent_answer(uuid,uuid,timestamptz)'::regprocedure) AS body`);
+    // What the list and the search say of it too (0073), and what only this answer says.
+    const { body, rest } = await row<{ body: string; rest: string }>(`SELECT pg_get_functiondef('vr.intent_told(vr.collection_intent,timestamptz)'
+      ::regprocedure) AS body, pg_get_functiondef('vr.intent_answer(uuid,uuid,timestamptz)'::regprocedure) AS rest`);
     /** The words of the CASE, or of the list, that begins after `from`. */
     const said = (from: string, to: string) => {
       const at = body.indexOf(from);
-      assert.ok(at >= 0, `intent_answer no longer says ${from}`);
+      assert.ok(at >= 0, `intent_told no longer says ${from}`);
       return [...body.slice(at, body.indexOf(to, at)).matchAll(/(?:THEN|ELSE)\s+'([A-Z_]+)'/g)].map((m) => m[1]!);
     };
     const { d } = await row<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint
@@ -146,7 +147,10 @@ describe('contracts', () => {
     equal(said('array_remove(', 'NULL) AS differs'), c.differs);
     equal(said('v_next :=', 'END;'), c.next_action);
     equal(said(`'next_action_by',`, 'END)'), c.next_action_by);
-    equal([...body.slice(body.lastIndexOf('RETURN jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!), c.answer);
+    const fields = (text: string) => [...text.slice(text.lastIndexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
+    equal([...fields(body), ...fields(rest)], c.answer);
+    const { request } = readJson<{ request: Record<string, string> }>('contracts/merchant-lists.json');
+    assert.deepEqual(request, Object.fromEntries(Object.entries(c.answer).filter(([k]) => fields(body).includes(k))), 'the same words in both contracts');
     const { names } = await row<{ names: string[] }>(
       `SELECT proargnames AS names FROM pg_proc WHERE proname = 'accept_collection' AND pronamespace = 'vr_api'::regnamespace`);
     assert.deepEqual(names, Object.keys(c.request).filter((k) => !k.startsWith('$')).map((k) => `p_${k}`));

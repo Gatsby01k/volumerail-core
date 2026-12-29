@@ -966,6 +966,7 @@ const LOCK_INTENT = 'vr.lock_intent(uuid,uuid)';
 const ANSWERS_INTENT = 'vr.answers_intent(vr.observation,uuid)';
 const NO_PAYMENT = 'vr.no_payment_of_intent(vr.observation)';
 const INTENT_ANSWER = 'vr.intent_answer(uuid,uuid,timestamptz)';
+const INTENT_TOLD = 'vr.intent_told(vr.collection_intent,timestamptz)';
 const PAY_IN = 'Pay-in: "Merchant creates intent; player authorizes at MNO; processor credits merchant\'s position"';
 
 const EXPIRED_SCREEN = 'Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense"';
@@ -1001,6 +1002,21 @@ const BY_ITS_NAME = { file: T.worker, test: 'each question goes to the processor
 const ENDS_OF_A_REQUEST = { file: T.adapter, test: 'PAID, DECLINED and EXPIRED are the only ends of a request to a player' };
 const NAMES_THE_PLAYER = { file: T.adapter, test: 'a request to a player names the player and until when' };
 const NOT_FOR_THIS_ONE = { file: T.adapter, test: 'a payment that was written for another integration or in another currency does not leave' };
+// What players were asked for is listed, found and counted by day (0073).
+const COUNTS_INTENT_AS = 'vr.intent_counts_as(vr.collection_intent)';
+const COUNT_INTENT = 'vr.count_intent()';
+const COUNT_RECEIVED = 'vr.count_received()';
+const CONTRADICTED_REQUESTS = 'vr.contradicted_requests(vr.book,uuid,date,date)';
+const FIGURES_OF_REQUESTS = 'vr.request_figures(vr.book,date,date)';
+const REQUESTS_MIGRATION = 'db/migrations/0073_requests_listed.sql';
+const REQUESTS_LISTED = { file: T.lists, test: 'what players were asked for is a list of its own' };
+const REQUEST_BY_NAME = { file: T.named, test: 'a request to a player by the merchant\'s reference' };
+const EVERY_REQUEST = { file: T.figures, test: 'of every request that was accepted the merchant is told what became of it' };
+const REQUEST_DAY = { file: T.figures, test: 'a request belongs to the day on which it was accepted' };
+const REQUESTS_APART = { file: T.figures, test: 'requests that come in and end at the same time are all there' };
+const REQUESTS_SHOWN = { file: T.figures, test: 'the statements show what came for a request' };
+const REQUEST_CORRECTED = { file: T.figures, test: 'what came is told as last corrected' };
+const UPGRADED_REQUESTS = { file: T.migrations, test: '0073 applies over requests to players in every state' };
 // A payment is found by the name that somebody holds (0070).
 const FOUND_BY_NAME = 'vr.found_by_name(uuid,text,uuid,timestamptz)';
 const FIND_PAYMENTS = 'vr_api.find_payments(text)';
@@ -14878,8 +14894,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: PAGES,
     edits: [{
       kind: 'function', fn: FOUND_BY_NAME,
-      find: `AND x.merchant_ref = p_name`,
-      replace: `AND x.merchant_ref = p_name AND p_id IS NULL /* UNSAFE */`,
+      find: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name AND p_id IS NULL /* UNSAFE */`,
     }],
     probes: [ONE_NAME],
     expect: 'killed',
@@ -14929,8 +14945,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     property: 'Nobody learns anything by trying parts of a name',
     edits: [{
       kind: 'function', fn: FOUND_BY_NAME,
-      find: `AND x.merchant_ref = p_name`,
-      replace: `AND starts_with(x.merchant_ref, p_name) /* UNSAFE */`,
+      find: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND starts_with(x.merchant_ref, p_name) /* UNSAFE */`,
     }],
     probes: [NOT_A_PART],
     expect: 'killed',
@@ -14969,8 +14985,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
       replace: `WHERE /* UNSAFE */ x.book_class = 'SERVICING'`,
     }, {
       kind: 'function', fn: FOUND_BY_NAME,
-      find: `WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
-      replace: `WHERE /* UNSAFE */ x.merchant_ref = p_name`,
+      find: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.payment_order x WHERE /* UNSAFE */ x.merchant_ref = p_name`,
     }, {
       kind: 'function', fn: FOUND_BY_NAME,
       find: `WHERE y.order_id = f.order_id AND y.tenant_id = p_tenant`,
@@ -14990,8 +15006,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
       replace: `WHERE /* UNSAFE */ x.book_class = 'SERVICING'`,
     }, {
       kind: 'function', fn: FOUND_BY_NAME,
-      find: `WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
-      replace: `WHERE /* UNSAFE */ x.merchant_ref = p_name`,
+      find: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.payment_order x WHERE /* UNSAFE */ x.merchant_ref = p_name`,
     }, {
       kind: 'function', fn: FOUND_BY_NAME,
       find: `WHERE y.order_id = f.order_id AND y.tenant_id = p_tenant`,
@@ -15159,7 +15175,7 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     title: 'A merchant is told that a request from before a restore was not sent',
     property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
     edits: [{
-      kind: 'function', fn: INTENT_ANSWER,
+      kind: 'function', fn: INTENT_TOLD,
       find: `    WHEN x.state = 'ACCEPTED' AND x.authorization_epoch <> (SELECT e.current_epoch FROM vr.authority_epoch e) THEN 'UNKNOWN'
 `,
       replace: ``,
@@ -15227,7 +15243,7 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     title: 'A merchant is not told that somebody else has paid',
     property: 'What came is held against what was asked for',
     edits: [{
-      kind: 'function', fn: INTENT_ANSWER,
+      kind: 'function', fn: INTENT_TOLD,
       find: `CASE WHEN bool_or(c.payer_ref <> x.payer_ref) THEN 'PAYER' END`,
       replace: `NULL /* UNSAFE */`,
     }],
@@ -15240,7 +15256,7 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     property: 'Only the processor can say that no money comes',
     foundation: EXPIRED_SCREEN,
     edits: [{
-      kind: 'function', fn: INTENT_ANSWER,
+      kind: 'function', fn: INTENT_TOLD,
       find: `WHEN x.state = 'ACCEPTED' AND p_at >= x.open_until THEN 'NOT_ASKED'`,
       replace: `WHEN x.state <> 'PAID' /* UNSAFE */ AND p_at >= x.open_until THEN 'NOT_ASKED'`,
     }],
@@ -15265,7 +15281,7 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     property: 'Only the processor can say that no money comes',
     foundation: EXPIRED_SCREEN,
     edits: [{
-      kind: 'function', fn: INTENT_ANSWER,
+      kind: 'function', fn: INTENT_TOLD,
       find: `CASE v_status WHEN 'NOT_PAID' THEN NOT vr.refusal_is_final(x) ELSE`,
       replace: `CASE v_status WHEN 'NOT_PAID' THEN false /* UNSAFE */ ELSE`,
     }],
@@ -15885,6 +15901,290 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
 `,
     }],
     probes: [NOT_FOR_THIS_ONE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1176',
+    title: 'Of the requests of one moment the next page leaves some out',
+    property: 'Each payment of the account is in its list once',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: PAYMENTS_BEFORE,
+      find: `(i.created_at, i.intent_id) < (p_at, p_id)`,
+      replace: `i.created_at < p_at /* UNSAFE */`,
+    }],
+    probes: [REQUESTS_LISTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1177',
+    title: 'A page of requests goes on after a request of another account',
+    property: 'Each payment of the account is in its list once',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: PAYMENTS_ANSWER,
+      find: `WHERE i.intent_id = p_after AND i.perimeter_id = b.perimeter_id)`,
+      replace: `WHERE i.intent_id = p_after /* UNSAFE */)`,
+    }],
+    probes: [REQUESTS_LISTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1178',
+    title: 'The list shows a request whose time is over as one that still waits',
+    property: 'A list says of a request what its own answer says',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: PAYMENTS_BEFORE,
+      find: `vr.intent_told(i, p_now)`,
+      replace: `vr.intent_told(i, i.created_at) /* UNSAFE */`,
+    }],
+    probes: [REQUESTS_LISTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1179',
+    title: 'A page of requests is found by reading every request of the account',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.collection_intent_page' }],
+    probes: [ONE_OF_MANY_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1180',
+    title: 'What came for a request is not found by the name that the processor has for it',
+    property: 'Whoever has a name of a payment finds it, and everything else that has this name',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE i.found = 'EXECUTION'`,
+      replace: `WHERE false /* UNSAFE */`,
+    }],
+    probes: [REQUEST_BY_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1181',
+    title: 'What came for a request is said to have the merchant\'s reference as its name at the processor',
+    property: 'What is found says by which of its names',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE i.found = 'EXECUTION'`,
+      replace: `/* UNSAFE */`,
+    }],
+    probes: [REQUEST_BY_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1182',
+    title: 'A request of any merchant is found by its name',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE x.tenant_id = p_tenant AND x.book_class = 'SERVICING'`,
+      replace: `WHERE /* UNSAFE */ x.book_class = 'SERVICING'`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `FROM vr.collection_intent x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.collection_intent x WHERE /* UNSAFE */ x.merchant_ref = p_name`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE y.intent_id = f.intent_id AND y.tenant_id = p_tenant`,
+      replace: `WHERE y.intent_id = f.intent_id /* UNSAFE */`,
+    }],
+    probes: [REQUEST_BY_NAME],
+    expect: 'held',
+    heldBy: 'row-level security on the requests and the books, forced on the kernel\'s owner, still shows a login only those of its own tenant',
+  },
+  {
+    id: 'U1183',
+    title: 'A request of any merchant is found by its name, and row-level security does not hide it',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE x.tenant_id = p_tenant AND x.book_class = 'SERVICING'`,
+      replace: `WHERE /* UNSAFE */ x.book_class = 'SERVICING'`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `FROM vr.collection_intent x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.collection_intent x WHERE /* UNSAFE */ x.merchant_ref = p_name`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE y.intent_id = f.intent_id AND y.tenant_id = p_tenant`,
+      replace: `WHERE y.intent_id = f.intent_id /* UNSAFE */`,
+    }, { kind: 'policy', table: 'vr.collection_intent', policy: 'tenant_scope', using: 'true' }, { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' }],
+    probes: [REQUEST_BY_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1184',
+    title: 'A request that the merchant took back and that was paid after all counts as both',
+    property: 'Each request that was accepted is counted once, as what became of it',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNT_INTENT,
+      find: `WHERE d.perimeter_id = NEW.perimeter_id AND d.day = v_day`,
+      replace: `WHERE false /* UNSAFE */ AND d.perimeter_id = NEW.perimeter_id AND d.day = v_day`,
+    }],
+    probes: [EVERY_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1185',
+    title: 'A request that may have gone out is told as one that still waits',
+    property: 'Whether a player may have been asked is told as it is',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNTS_INTENT_AS,
+      find: `(x).state NOT IN ('ACCEPTED', 'CANCELLED', 'NOT_ASKED')`,
+      replace: `(x).state NOT IN ('ACCEPTED', 'CANCELLED', 'NOT_ASKED', 'UNKNOWN') /* UNSAFE */`,
+    }],
+    probes: [EVERY_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1186',
+    title: 'The second payment for a request is added to the amount and not to the number',
+    property: 'What came for the requests is told payment by payment',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNT_RECEIVED,
+      find: `CASE WHEN OLD.intent_id IS NULL THEN 1 ELSE 0 END`,
+      replace: `0 /* UNSAFE */`,
+    }],
+    probes: [EVERY_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1187',
+    title: 'What came for a request counts on the day on which it came',
+    property: 'A request belongs to the day on which it was accepted, with everything that came for it',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNT_RECEIVED,
+      find: `SELECT vr.utc_day(x.created_at) INTO STRICT v_day`,
+      replace: `SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day`,
+    }],
+    probes: [REQUEST_DAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1188',
+    title: 'A payment whose amount two people corrected counts with both amounts',
+    property: 'What came for the requests is told as last corrected',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNT_RECEIVED,
+      find: ` - CASE WHEN OLD.intent_id IS NULL THEN 0 ELSE OLD.amount END`,
+      replace: ` /* UNSAFE */`,
+    }],
+    probes: [REQUEST_CORRECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1189',
+    title: 'Only the first payment for the requests of a day says how far the statements have to reach',
+    property: 'A day is compared once the statements reach the last payment for its requests',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: COUNT_RECEIVED,
+      find: `last_seq = greatest(d.last_seq, EXCLUDED.last_seq), heard_until = greatest(d.heard_until, EXCLUDED.heard_until)`,
+      replace: `last_seq = d.last_seq, heard_until = d.heard_until /* UNSAFE */`,
+    }],
+    probes: [REQUESTS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1190',
+    title: 'A request counts once for each of its payments that the statements contradict',
+    property: 'Each paid request is confirmed, contradicted or not compared',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: CONTRADICTED_REQUESTS,
+      find: `SELECT DISTINCT c.intent_id`,
+      replace: `SELECT /* UNSAFE */ c.intent_id`,
+    }],
+    probes: [REQUESTS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1191',
+    title: 'What a complete statement leaves out of the payments for a request is told as confirmed',
+    property: 'A complete statement that leaves something out contradicts the books',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: CONTRADICTED_REQUESTS,
+      find: `x.comparison_id = p_comparison AND x.kind = 'MISSING'`,
+      replace: `x.comparison_id = p_comparison AND false /* UNSAFE */`,
+    }],
+    probes: [REQUESTS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1192',
+    title: 'A payment for a request that two people corrected is not asked about again',
+    property: 'What two people changed is held against the statements as it stands now',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: CONTRADICTED_REQUESTS,
+      find: `WHERE k.book_id = (b).book_id)`,
+      replace: `WHERE k.book_id = (b).book_id AND false /* UNSAFE */)`,
+    }],
+    probes: [REQUEST_CORRECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1193',
+    title: 'A day on which only players were asked is left out',
+    property: 'Every day with a payment or a request is told',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: FIGURES_OF_BOOK,
+      find: `FULL JOIN (SELECT q.day`,
+      replace: `LEFT JOIN /* UNSAFE */ (SELECT q.day`,
+    }],
+    probes: [REQUEST_DAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1194',
+    title: 'The requests of every account of the merchant are told for each of them',
+    property: 'Each account is told for itself',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: FIGURES_OF_REQUESTS,
+      find: `FROM vr.intent_day x WHERE x.perimeter_id = (b).perimeter_id`,
+      replace: `FROM vr.intent_day x WHERE x.tenant_id = (b).tenant_id /* UNSAFE */`,
+    }],
+    probes: [REQUESTS_APART],
+    expect: 'killed',
+  },
+  {
+    id: 'U1195',
+    title: 'The requests of before are not counted',
+    property: 'Whoever asks about a day before the upgrade is told of all its requests',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'source', file: REQUESTS_MIGRATION,
+      find: `FROM vr.collection_intent i, vr.intent_counts_as(i) x GROUP BY`,
+      replace: `FROM vr.collection_intent i, vr.intent_counts_as(i) x WHERE i.state <> 'CANCELLED' /* UNSAFE */ GROUP BY`,
+    }],
+    probes: [UPGRADED_REQUESTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1196',
+    title: 'What came for the requests of before does not say until when the statements have to reach',
+    property: 'A day before the upgrade is compared as any other',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'source', file: REQUESTS_MIGRATION,
+      find: `'RECEIVED', count(*), sum(c.amount), max(m.db_seq), max(o.received_at)`,
+      replace: `'RECEIVED', count(*), sum(c.amount), NULL::bigint, NULL::timestamptz /* UNSAFE */`,
+    }],
+    probes: [UPGRADED_REQUESTS],
     expect: 'killed',
   },
 ];

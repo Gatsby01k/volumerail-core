@@ -8,7 +8,7 @@ import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, apiKey, approveUnfreeze, askPlayer, assertBookIntegrity, behindTheTriggers, copyDatabase, dropDatabase, financeFor, INTEGRATION,
   integrate, merchantWorld, nonZero, observe, openEvidence, outboxTypes, payout, prefund, proposeUnfreeze, provisioner, rejectsWith, releaseEvidence,
-  resume, scalar, sha, uid, type Asked, type IntentTold, type MerchantWorld, type ObservationInput,
+  resume, scalar, sha, uid, timeOver, type Asked, type IntentTold, type MerchantWorld, type ObservationInput,
 } from './harness.ts';
 
 const status = (w: MerchantWorld, x: Pick<Asked, 'intent_id'>, k: Kernel = w.api) => k.call<IntentTold>('collection_intent_status', [x.intent_id]);
@@ -30,9 +30,6 @@ const recognizeRefusal = async (w: MerchantWorld, observation: string) =>
   w.recon.call<{ outcome: string; replayed?: boolean }>('recognize_no_execution', [observation]);
 const expire = (w: MerchantWorld, x: Pick<Asked, 'intent_id'>) =>
   w.gateway.call<{ state: string; replayed: boolean }>('expire_collection', [x.intent_id]);
-/** The time of a request is over: everything about it happened an hour earlier. */
-const over = (x: Pick<Asked, 'intent_id'>, db = admin) => behindTheTriggers(`UPDATE vr.collection_intent
-  SET created_at = created_at - interval '1 hour', open_until = open_until - interval '1 hour' WHERE intent_id = $1`, [x.intent_id], db);
 const answers = async (w: MerchantWorld, a: Record<string, string>, o: { resendSeconds?: number; integration?: string } = {}) =>
   integrate(await provisioner(), w.processorParty, w.asset, { answers: a, ...o });
 
@@ -120,7 +117,7 @@ describe('a merchant asks a player for a payment', { concurrency: 6 }, () => {
        async () => {
     const w = await merchantWorld();
     const [x, cancelled] = [await askPlayer(w), await askPlayer(w)];
-    await over(x);
+    await timeOver(x);
     assert.deepEqual(await brief(w, x), ['NOT_ASKED', '0', false, 'ASK_AGAIN', 'MERCHANT']);
     assert.deepEqual([(await heard(w, x, 'UNKNOWN')).replayed, (await heard(w, x, 'UNKNOWN')).replayed], [false, true]);
     assert.deepEqual(await brief(w, x), ['UNKNOWN', '0', true, 'INVESTIGATE', 'VOLUMERAIL']);
@@ -140,7 +137,7 @@ describe('a merchant asks a player for a payment', { concurrency: 6 }, () => {
     const [late, lost, held] = [await askPlayer(w), await askPlayer(w), await askPlayer(w)];
     const key = `send-${uid()}`;
     await send(w, lost, key);
-    for (const x of [late, lost]) await over(x);
+    for (const x of [late, lost]) await timeOver(x);
     await rejectsWith(send(w, late), 'VR412', /time of this request is over/);
     await rejectsWith(send(w, lost, key), 'VR412', /time of this request is over/);
     // Nobody was asked, and nobody will be; whoever was asked can still pay.
@@ -326,7 +323,7 @@ describe('a request after a restore', () => {
       const w = await merchantWorld({ database });
       const [x, y, cancelled, ended] = [await askPlayer(w), await askPlayer(w), await askPlayer(w), await askPlayer(w, { seconds: 1 })];
       await w.api.call('cancel_collection', [cancelled.intent_id]);
-      await over(ended, db);
+      await timeOver(ended, 0, db);
       await expire(w, ended);
       const prov = await provisioner(database);
       const { recovery_id } = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['primary lost; restored from the last backup']);
@@ -336,7 +333,7 @@ describe('a request after a restore', () => {
       assert.deepEqual(await brief(w, x), ['UNKNOWN', '0', true, 'INVESTIGATE', 'VOLUMERAIL']);
       await rejectsWith(send(w, x), 'VR423', /older authority epoch/);
       await rejectsWith(w.api.call('cancel_collection', [x.intent_id]), 'VR412', /only the processor can say/);
-      await over(x, db);
+      await timeOver(x, 0, db);
       await rejectsWith(expire(w, x), 'VR412', /time ends only a request that was not sent/);
       assert.deepEqual(await brief(w, x), ['UNKNOWN', '0', true, 'INVESTIGATE', 'VOLUMERAIL']);
       // What had ended in these books was not sent afterwards either.

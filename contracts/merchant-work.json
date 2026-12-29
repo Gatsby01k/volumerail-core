@@ -1,6 +1,6 @@
 {
   "$comment": "What vr_api.merchant_work (migration 0060) answers a merchant: one entry in books for each of its accounts at a processor, all of one moment (as_of). payments are those whose next step is the merchant's own and nobody else's, the same ones that the queue of operations gives to the merchant (contracts/work-queue.json). settlements are on their way to the merchant's bank; their outstanding amounts together are what merchant_position calls settling. Amounts are strings of minor units and times are UTC. A list shows at most as many items as the caller asks for, those whose time comes first, and more_payments and more_settlements say how many it leaves out. After a restore there is no answer before the merchant has resumed (VR423). Source: Master Foundation v1.2.0, product, operations and security, \"Product architecture\".",
-  "version": "p0-2026-12-29.5",
+  "version": "p0-2026-12-29.6",
   "book": {
     "book_id": "the book of this account, as the commands name it",
     "asset_id": "its currency",

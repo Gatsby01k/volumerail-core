@@ -8,7 +8,7 @@ import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, anotherAccount, askPlayer, assertBookIntegrity, assertRequestWork, behindTheTriggers, compareStatement, copyDatabase, dropDatabase,
   executed, exportStatement, financeFor, GATE, integrate, merchantWorld, provisioner, rejectsWith, resume, scalar, uid, uuid,
-  type Asked, type IntentTold, type MerchantWorld, type OpenQuestions, type RequestWork,
+  timeOver, type Asked, type IntentTold, type MerchantWorld, type OpenQuestions, type RequestWork,
 } from './harness.ts';
 
 /** What the gateway of a merchant is told. After how long a request without a report counts as left behind is the kernel's unless a test
@@ -30,9 +30,7 @@ const reported = (w: MerchantWorld, x: Asked, outcome: 'ACKNOWLEDGED' | 'UNKNOWN
   w.gateway.call('record_collection_outcome', [x.intent_id, outcome]);
 const doubted = async (w: MerchantWorld, x: Asked) => { await send(w, x); await reported(w, x, 'UNKNOWN'); };
 /** The time of a request was over so long ago. */
-const over = (x: Asked, seconds = 1, db = admin) => behindTheTriggers(`UPDATE vr.collection_intent
-  SET created_at = created_at - interval '1 hour', open_until = clock_timestamp() - make_interval(secs => $2) WHERE intent_id = $1`,
-  [x.intent_id, seconds], db);
+const over = (x: Asked, seconds = 1, db = admin) => timeOver(x, seconds, db);
 /** Since then the processor takes the same request once. */
 const handedOut = (x: Asked) => scalar<string>('SELECT vr.utc_text(sent_at) FROM vr.collection_intent WHERE intent_id = $1', [x.intent_id]);
 const seconds = (from: string, until: string | null) => (Date.parse(until!) - Date.parse(from)) / 1000;

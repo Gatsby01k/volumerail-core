@@ -110,8 +110,9 @@ export class Refused extends Error {
 }
 
 /**
- * pawaPay's statement, by its public documentation as read on 2026-12-28 (docs.pawapay.io/dashboard/finances/statements). No real
- * file has been seen yet. A column or a type that differs from the documentation is refused, so a mistake here shows at once.
+ * pawaPay's statement, by its public documentation as read on 2026-12-28 (docs.pawapay.io/dashboard/finances/statements) and by a file
+ * of its sandbox of 2026-12-29 (tests/fixtures/pawapay-statement.csv). A column or a type that differs from them is refused, so a mistake
+ * here shows at once.
  */
 const PAWAPAY: { columns: Record<string, string>; types: Record<string, MovementKind> } = {
   columns: { time: 'Creation date', transaction_id: 'Transaction ID', type: 'Type', amount: 'Amount', balance: 'Balance' },
@@ -132,6 +133,8 @@ const PAWAPAY: { columns: Record<string, string>; types: Record<string, Movement
     'Adjustment - Other (+)': 'other', 'Adjustment - Other': 'other', 'Compensation - Payouts debited in error': 'other', 'Compensation - Other': 'other',
   },
 };
+// The documentation writes PawaPay where the file has pawaPay.
+for (const [type, kind] of Object.entries(PAWAPAY.types)) PAWAPAY.types[type.replace('PawaPay', 'pawaPay')] = kind;
 
 const COLUMNS = {
   orders: {

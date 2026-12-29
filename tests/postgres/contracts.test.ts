@@ -172,13 +172,14 @@ describe('contracts', () => {
     assert.deepEqual(new Set(steps.map((s) => s.step)), new Set(Object.keys(c.next_action)), 'each step has a meaning');
     assert.deepEqual(new Set(steps.map((s) => s.owner)), new Set(Object.keys(c.owners)), 'each owner is somebody');
     // Whoever is told to take a step may call each of its commands. Only where a person has to look, or to ask somebody, is there none,
-    // except that a person may end evidence.
+    // except that a person may end evidence, and the search for an answer about a request.
     for (const { queue, step, owner, commands } of steps) {
       const may = (await admin.query<{ name: string }>(
         `SELECT p.proname AS name FROM pg_proc p WHERE p.pronamespace = 'vr_api'::regnamespace AND p.proname = ANY ($1)
             AND has_function_privilege($2, p.oid, 'EXECUTE')`, [commands, owner === 'merchant' ? 'vr_rt_api' : `vr_rt_${owner}`])).rows.map((r) => r.name);
       assert.deepEqual(may.sort(), [...commands].sort(), `${owner} ${step}`);
-      assert.equal(commands.length === 0, ['INVESTIGATE', 'QUERY_RESULT', 'REPAIR'].includes(step) && queue !== 'EVIDENCE', `${owner} ${step}`);
+      assert.equal(commands.length === 0, ['INVESTIGATE', 'QUERY_RESULT', 'REPAIR'].includes(step) && !['EVIDENCE', 'REQUEST'].includes(queue),
+                   `${owner} ${step}`);
     }
     // Who tells of it once it waits too long (0065): the reconciliation, and the older checks tell what the new one leaves to them.
     const told = (await admin.query<{ x: boolean }>(
@@ -194,9 +195,10 @@ describe('contracts', () => {
       `SELECT pg_get_functiondef(oid) AS d FROM pg_proc WHERE pronamespace = 'vr'::regnamespace AND proname LIKE 'waiting\\_%'`))
       .rows.map((r) => r.d.replace(/--.*$/gm, '')).join('\n');
     // Every word in capitals is said, or it is a state, a kind or an action that these functions look for.
-    const LOOKED_FOR = ['APPROVED', 'BEHIND', 'BOOK_UNFREEZE', 'BOOK_UNFROZEN', 'COMMITTED', 'CONSUMED', 'CURRENT', 'DEAD', 'DISPATCH_COMMITTED',
-      'EXECUTION', 'FROZEN', 'HELD', 'INCOMPLETE', 'MISSING_IDENTITY', 'OPEN', 'PARTIAL', 'PAUSED', 'PROCESSING', 'PROVISIONAL',
-      'RECOVERY_MISSING_IDENTITY', 'RELEASED', 'REPORTED', 'RESERVED', 'SERVICING', 'TENANT_RESUME', 'UNKNOWN', 'VALIDATING', 'VERIFIED'];
+    const LOOKED_FOR = ['ACCEPTED', 'ACKNOWLEDGED', 'APPROVED', 'BEHIND', 'BOOK_UNFREEZE', 'BOOK_UNFROZEN', 'COMMITTED', 'CONSUMED', 'CURRENT',
+      'DEAD', 'DISPATCH_COMMITTED', 'EXECUTION', 'FROZEN', 'HELD', 'INCOMPLETE', 'MISSING_IDENTITY', 'OPEN', 'PARTIAL', 'PAUSED', 'PROCESSING',
+      'PROVISIONAL', 'RECOVERY_MISSING_IDENTITY', 'RELEASED', 'REPORTED', 'RESERVED', 'SERVICING', 'TENANT_RESUME', 'UNKNOWN', 'VALIDATING',
+      'VERIFIED'];
     const words = [...new Set([...bodies.matchAll(/'([A-Z][A-Z_]+)'/g)].map((m) => m[1]!))].filter((x) => !LOOKED_FOR.includes(x));
     assert.deepEqual(words.sort(), [...new Set([...Object.keys(c.queues), ...Object.keys(c.next_action)])].sort());
     const kinds = [...new Set([...bodies.matchAll(/(?:'[A-Z_]+'|w\.queue), '([a-z_]+)', /g)].map((m) => m[1]!))].filter((x) => !(x in c.owners));
@@ -235,17 +237,15 @@ describe('contracts', () => {
                      commands(Object.values(queues).flatMap((q) => Object.entries(q.steps)).filter(([, s]) => s.owner === 'merchant')));
   });
 
-  test('what open_questions may answer equals contracts/open-questions.json, and each kind but the requests to players waits in a queue of '
-     + 'operations', async () => {
-    const c = readJson<Record<'answer' | 'question', object> & { about: Record<string, { queue: string | null }> }>('contracts/open-questions.json');
+  test('what open_questions may answer equals contracts/open-questions.json, and each kind waits in a queue of operations', async () => {
+    const c = readJson<Record<'answer' | 'question', object> & { about: Record<string, { queue: string }> }>('contracts/open-questions.json');
     const { list } = await row<{ list: string }>(`SELECT pg_get_functiondef(
       'vr.open_questions_of_book(vr.book,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,integer)'::regprocedure) AS list`);
     const names = [...list.slice(list.indexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
     assert.deepEqual(['as_of', 'book_id', ...names].sort(), [...Object.keys(c.answer), ...Object.keys(c.question)].sort());
     assert.deepEqual([...list.matchAll(/\(SELECT \d(?: AS kind)?, '([A-Z]+)'/g)].map((m) => m[1]!), Object.keys(c.about));
     const { queues } = readJson<{ queues: Record<string, object> }>('contracts/work-queue.json');
-    assert.deepEqual(Object.entries(c.about).filter(([, { queue }]) => queue === null || !(queue in queues)).map(([about, { queue }]) => [about, queue]),
-                     [['REQUEST', null]]);
+    assert.deepEqual(Object.values(c.about).map(({ queue }) => queue).filter((queue) => !(queue in queues)), []);
   });
 
   test('what dispatch_work and collection_work may answer equals contracts/dispatch-work.json and contracts/collection-work.json, their steps '
@@ -269,7 +269,7 @@ describe('contracts', () => {
     assert.deepEqual([...new Set([payments, requests].flatMap((x) => Object.values(x)).flatMap((s) => s.commands)), ...Object.keys(lists)].sort(), granted);
     const { queues } = readJson<{ queues: Record<string, { steps: Steps }> }>('contracts/work-queue.json');
     const left = Object.values(queues).flatMap((q) => Object.values(q.steps)).filter((s) => s.owner === 'gateway').flatMap((s) => s.commands);
-    assert.deepEqual(left.sort(), [...payments.SEND!.commands, ...payments.RELEASE_HOLD!.commands].sort());
+    assert.deepEqual(left.sort(), [payments.SEND!, payments.RELEASE_HOLD!, requests.EXPIRE!].flatMap((s) => s.commands).sort());
     // Whoever asks a player sends no money: of the reasons that close an account, the ones for money that goes out are left out.
     const reasons = [...(await row<{ d: string }>(
       `SELECT pg_get_functiondef('vr.closed_to_players(vr.tenant,vr.book,timestamptz)'::regprocedure) AS d`)).d.matchAll(/THEN '([A-Z_]+)' END/g)];

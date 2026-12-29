@@ -22,13 +22,13 @@ import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kerne
 import { moment, repeat, type Span } from './history.ts';
 import { Reads } from './reads.ts';
 import {
-  admin, adminFor, askPlayer, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary, bound,
-  collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout,
-  exportStatement, fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS,
-  person, prefund, proposeBatch, proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination,
-  proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, provisioner, recognize,
-  recordGroup, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, type Accepted, type Compared, type GatewayWork,
-  type MerchantWorld, type OpenQuestions, type Page, type Proposed, type RequestWork, type StatementLine,
+  admin, adminFor, askPlayer, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary,
+  bound, collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout, exportStatement,
+  fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund, proposeBatch,
+  proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits,
+  proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, provisioner, recognize, recordGroup, reportReturn, reportSettlementReturn,
+  saidAgain, scalar, sha, sleep, uid, timeOver, type Accepted, type BookOfWork, type Compared, type GatewayWork, type MerchantWorld,
+  type OpenQuestions, type Page, type Proposed, type RequestWork, type StatementLine,
 } from './harness.ts';
 
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
@@ -256,10 +256,13 @@ async function show(m: Merchant): Promise<void> {
   m.balance = right.closing;
 }
 
-/** An hour of a merchant. One payout is not sent in time. */
+/** An hour of a merchant. One payout is not sent in time, one player is not asked in time, and of another one nobody hears anything. */
 async function work(m: Merchant, payments: number): Promise<void> {
   await prefund(m.w, '50');
   const [late, nobody] = [await payout(m.w, { amount: '50', holdSeconds: 1 }), await askPlayer(m.w, { seconds: 1 })];
+  const silent = await askPlayer(m.w);
+  await m.w.gateway.call('dispatch_collection', [silent.intent_id, `send-${uid()}`]);
+  await timeOver(silent, 1, m.db);
   const expired = sleep(1_100);
   for (let i = 0; i < payments; i++) await pay(m);
   await review(m);
@@ -274,6 +277,9 @@ async function work(m: Merchant, payments: number): Promise<void> {
   const players = await m.w.gateway.call<RequestWork>('collection_work', [m.w.perimeter]);
   assert.ok(players.requests.some((x) => x.next_action === 'EXPIRE' && x.intent_id === nobody.intent_id));
   await m.w.gateway.call('expire_collection', [nobody.intent_id]);
+  const { books } = await m.w.ops.call<{ books: BookOfWork[] }>('work_queue', []);
+  assert.deepEqual(books.map((b) => b.queues.REQUEST?.items), [1]);
+  await m.w.ops.call('close_collection', [silent.intent_id, 'the processor knows nothing of it']);
 }
 
 /** The worker takes evidence that the kernel can act on or not, asks again about all that is open, and a person ends what stays. */

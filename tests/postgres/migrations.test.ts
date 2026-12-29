@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0071).
+// rows written before them (0030 to 0074).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -20,9 +20,10 @@ import {
   orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection,
   proposeCorrection, proposeCreditNote, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction,
   proposeResume, proposeReturn, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, reportSettlementReturn,
-  REQUEST_FIGURES, returnedAmount, returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES, settlementReceipt, settleTo, sha, sleep, state, uid,
-  uuid, worldIn, type Accepted, type Asked, type BookFigures, type Collected, type ExportInput, type FeeProposal, type Figures, type IntentTold,
-  type LateWork, type MerchantWorld, type ObservationInput, type Page, type Proposed, type RecordedFee, type RequestFigures, type StatementLine,
+  REQUEST_FIGURES, returnedAmount, returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES, settlementReceipt, settleTo, sha, sleep, state, timeOver,
+  uid, uuid, worldIn, type Accepted, type Asked, type BookFigures, type BookOfWork, type Collected, type ExportInput, type FeeProposal, type Figures,
+  type IntentTold, type LateWork, type MerchantWorld, type ObservationInput, type Page, type Proposed, type RecordedFee, type RequestFigures,
+  type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -39,10 +40,12 @@ const instructionsBefore0048 = async (db = admin) => (await db.query<{ i: Record
     ORDER BY instruction_id`)).rows.map((r) => r.i);
 
 /** The rows of a table without the columns that a later migration adds: 0052 to the statements, what they are compared with and the
- *  comparisons, 0062 to the settlements and the cases of what came back, 0066 to the payments, 0071 to the credits of payers. */
+ *  comparisons, 0062 to the settlements and the cases of what came back, 0066 to the payments, 0071 to the credits of payers, 0074 to the
+ *  requests to players. */
 const rowsAsBefore = async (table: string, db = admin) => {
   const later = ['db_seq', 'seen_until', 'open_from', 'failed_seq', ...(({ settlement_batch: ['returned_total'], obligation: ['returned_total'],
-    payment_reversal: ['obligation_id'], collection: ['intent_id'] } as Record<string, string[]>)[table] ?? [])];
+    payment_reversal: ['obligation_id'], collection: ['intent_id'],
+    collection_intent: ['closed_at', 'closed_reason', 'closed_by_login', 'closed_by_person_id'] } as Record<string, string[]>)[table] ?? [])];
   return (await db.query<{ x: Record<string, unknown> }>(
     `SELECT to_jsonb(x) - $1::text[] AS x FROM vr.${table} x ORDER BY 1`, [later])).rows;
 };
@@ -1352,6 +1355,35 @@ describe('migrations', () => {
     assert.equal((await w.api.call<IntentTold>('collection_intent_status', [x.intent_id])).status, 'PAID');
     await assertBookIntegrity(w.book, db);
   });
+
+  test('0074 applies over requests to players in every state: what nobody has answered waits for somebody since its time was over, and is closed',
+    async () => {
+      const database = await databaseAt('vr_upgrade', '0073');
+      const db = adminFor(database);
+      const w = await merchantWorld({ database });
+      const made: Record<string, Asked> = {};
+      for (const name of ['new', 'late', 'asked', 'doubt', 'open', 'back', 'refused', 'paid']) made[name] = await askPlayer(w);
+      for (const name of ['asked', 'doubt', 'open', 'refused', 'paid']) {
+        await w.gateway.call('dispatch_collection', [made[name]!.intent_id, `send-${uid()}`]);
+      }
+      await w.gateway.call('record_collection_outcome', [made.doubt!.intent_id, 'UNKNOWN']);
+      await w.api.call('cancel_collection', [made.back!.intent_id]);
+      await notExecuted(w, made.refused!.provider_execution_id);
+      await w.recon.call('recognize_collection', [await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '100', movementRef: `credit-${uid()}`,
+        payerRef: made.paid!.payer, providerExecutionId: made.paid!.provider_execution_id })]);
+      for (const name of ['late', 'asked', 'doubt']) await timeOver(made[name]!, 60, db);
+      const before = await rowsAsBefore('collection_intent', db);
+
+      assert.equal((await migrate({ ...migrator, database })).applied[0], '0074_closed_requests');
+      assert.deepEqual([before.length, await rowsAsBefore('collection_intent', db)], [8, before]);
+      const waits = async () => (await w.ops.call<{ books: BookOfWork[] }>('work_queue', { p_review_seconds: 30 })).books[0]!.items
+        .filter((i) => i.queue === 'REQUEST')
+        .map((i) => `${Object.keys(made).find((name) => made[name]!.intent_id === i.subject_id)}: ${i.owner} ${i.next_action}`).sort();
+      assert.deepEqual(await waits(), ['asked: operations INVESTIGATE', 'doubt: operations INVESTIGATE', 'late: gateway EXPIRE']);
+      await w.ops.call('close_collection', [made.doubt!.intent_id, 'the processor knows nothing of it']);
+      assert.deepEqual(await waits(), ['asked: operations INVESTIGATE', 'late: gateway EXPIRE']);
+      await assertBookIntegrity(w.book, db);
+    });
 
   test('0073 applies over requests to players in every state, with what came for them: the merchant finds each of them, and every day has '
      + 'them all', async () => {

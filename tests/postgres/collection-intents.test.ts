@@ -274,7 +274,7 @@ describe('what the player did not pay', { concurrency: 6 }, () => {
     const [x, y, z] = [await askPlayer(w), await askPlayer(w), await askPlayer(w)];
     for (const i of [x, y, z]) await send(w, i);
     await recognizeRefusal(w, await refused(w, x));
-    assert.deepEqual(await brief(w, x), ['NOT_PAID', '0', true, 'INVESTIGATE', 'VOLUMERAIL']);
+    assert.deepEqual(await brief(w, x), ['NOT_PAID', '0', true, 'DECIDE', 'MERCHANT']);
     // The refusal came first, and is read after the money.
     const early = await refused(w, y);
     await paid(w, y, '100');

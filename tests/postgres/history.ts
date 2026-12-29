@@ -59,7 +59,7 @@ export const INTENT_DAYS = `
     FROM (SELECT x.*, (x.created_at AT TIME ZONE 'UTC')::date AS day FROM vr.collection_intent x) i,
          LATERAL (VALUES ('ACCEPTED', true), ('CANCELLED', i.state = 'CANCELLED'), ('NOT_ASKED', i.state = 'NOT_ASKED'), ('PAID', i.state = 'PAID'),
                          ('NOT_PAID', i.state = 'NOT_PAID'),
-                         ('ASKED', i.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN', 'PAID', 'NOT_PAID'))) AS c (counted_as, does)
+                         ('ASKED', i.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN', 'PAID', 'NOT_PAID', 'CLOSED'))) AS c (counted_as, does)
    WHERE c.does GROUP BY 1, 2, 3, 4
    UNION ALL
   SELECT i.tenant_id, i.perimeter_id, (i.created_at AT TIME ZONE 'UTC')::date, 'RECEIVED', count(*), sum(c.amount), max(m.db_seq), max(r.received_at)

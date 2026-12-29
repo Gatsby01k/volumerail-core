@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1130 killed, 66 held, 1196 in total.**
+**Result: every variant behaved as expected — 1148 killed, 66 held, 1214 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1211,6 +1211,24 @@ These variants show that these particular defects are detected. They do not show
 | U1194 | The requests of every account of the merchant are told for each of them | Each account is told for itself | KILLED | **KILLED** |
 | U1195 | The requests of before are not counted | Whoever asks about a day before the upgrade is told of all its requests | KILLED | **KILLED** |
 | U1196 | What came for the requests of before does not say until when the statements have to reach | A day before the upgrade is compared as any other | KILLED | **KILLED** |
+| U1197 | A request that nobody answers is in no queue | What nobody has answered in time waits for somebody | KILLED | **KILLED** |
+| U1198 | That a request waits too long for an answer is told nobody | What waits too long is told, whatever it is | KILLED | **KILLED** |
+| U1199 | A player who still has time is the work of operations | Within its time a request waits for the player and for nobody else | KILLED | **KILLED** |
+| U1200 | Nobody notices that a gateway ends no request | A request that nobody has sent in time waits until the gateway has ended it | KILLED | **KILLED** |
+| U1201 | That a gateway ends no request is noticed a day later | A gateway has as long as the caller gives a program, and not a person | KILLED | **KILLED** |
+| U1202 | A gateway is to end what the lost database may have sent | After a restore time ends nothing that was made before | KILLED | **KILLED** |
+| U1203 | No person ever has to look at a request that nobody answers | After the time for a review a person has to look | KILLED | **KILLED** |
+| U1204 | The requests of every account of the merchant wait in each of them | Each account shows what was asked for it | KILLED | **KILLED** |
+| U1205 | A person closes a request that the player may still answer | Nobody ends the search for an answer before the time of the request is over | KILLED | **KILLED** |
+| U1206 | A person closes a request that nobody has sent | What was never sent is ended by the gateway, and the merchant may ask again at once | KILLED | **KILLED** |
+| U1207 | A request is closed without a word why | Whoever ends the search for an answer says why | KILLED | **KILLED** |
+| U1208 | Whoever closes a request after somebody else is told that it was their own closing | Who closed a request, and why, is one answer | KILLED | **KILLED** |
+| U1209 | The merchant is told why a request was closed | What operations write for themselves stays with them | KILLED | **KILLED** |
+| U1210 | A gateway that comes late with its notes about a closed request is refused | A late report about a request that has ended changes nothing, and the gateway is done | KILLED | **KILLED** |
+| U1211 | The merchant is told that nothing comes for a request that was closed | That people stop looking does not say that no money comes | KILLED | **KILLED** |
+| U1212 | The merchant is told that somebody still looks for an answer that nobody can find | When nobody can find out more, the merchant is told that it has to decide | KILLED | **KILLED** |
+| U1213 | What a gateway was permitted to send and did not send in time stays in its hands for ever | Of every request that was handed out somebody says what became of it, or that nobody knows | KILLED | **KILLED** |
+| U1214 | A merchant login reads who closed its request to a player | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -23161,10 +23179,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
     '0',
 +   false,
 +   'ASK_AGAIN',
-+   'MERCHANT'
 -   true,
--   'INVESTIGATE',
--   'VOLUMERAIL'
+-   'DECIDE',
+    'MERCHANT'
   ]
 ```
 
@@ -24710,4 +24727,369 @@ AssertionError [ERR_ASSERTION]: the requests of a day are not those that the acc
 +   '0 days ago, RECEIVED: 3 of 158 and not 3 of 158, and another last credit'
 + ]
 - null
+```
+
+## U1197 — A request that nobody answers is in no queue
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr.work_of_book: ), /* UNSAFE */`
+
+Probe `tests/postgres/closed-requests.test.ts` › waits in the queue of operations from the end of its time on: **failed**
+
+```text
+TypeError: Cannot read properties of undefined (reading 'escalate_at')
+```
+
+## U1198 — That a request waits too long for an answer is told nobody
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.late_items: SELECT * FROM vr.waiting_requests(b, p_at, p_result, p_review) WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/closed-requests.test.ts` › that nobody ends it or answers it is told as everything else that waits too long: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   0,
++   []
+-   1,
+-   [
+-     'REQUEST 1/1 50: 1 gateway EXPIRE'
+-   ]
+  ]
+```
+
+## U1199 — A player who still has time is the work of operations
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_requests: AND y.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN') /* UNSAFE */`
+
+Probe `tests/postgres/closed-requests.test.ts` › waits in the queue of operations from the end of its time on: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: what waits for the player is the work of nobody
++ actual - expected
+
++ [
++   {
++     amount: '700',
++     escalate_at: '<time>',
++     escalated: false,
++     evidence_age_seconds: null,
++     evidence_at: null,
++     facts: {
++       asked_at: '<time>',
++       provider_execution_id: '<uuid>',
++       state: 'DISPATCH_COMMITTED'
+```
+
+## U1200 — Nobody notices that a gateway ends no request
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_requests: AND y.state = 'ACCEPTED' AND false /* UNSAFE */`
+
+Probe `tests/postgres/closed-requests.test.ts` › one that nobody has sent waits there until the gateway ends it: **failed**
+
+```text
+TypeError: Cannot read properties of undefined (reading 'escalate_at')
+```
+
+## U1201 — That a gateway ends no request is noticed a day later
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_requests: 'EXPIRE',       x.open_until + p_review) /* UNSAFE */`
+
+Probe `tests/postgres/closed-requests.test.ts` › one that nobody has sent waits there until the gateway ends it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'gateway EXPIRE'
+    ],
++   86400,
+-   300,
+    null
+  ]
+```
+
+## U1202 — A gateway is to end what the lost database may have sent
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr.waiting_requests: (1, x.state = 'ACCEPTED', /* UNSAFE */`
+
+Probe `tests/postgres/closed-requests.test.ts` › waits for an answer although the books take it for unsent: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: time does not end them, and so not the gateway
++ actual - expected
+
+  [
+    [
++     'gateway EXPIRE',
++     'gateway EXPIRE'
+-     'reconciliation AWAIT_ANSWER',
+-     'reconciliation AWAIT_ANSWER'
+    ],
+    [
++     'gateway EXPIRE',
++     'gateway EXPIRE'
+-     'operations INVESTIGATE, late',
+```
+
+## U1203 — No person ever has to look at a request that nobody answers
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr.waiting_requests: (2, true, /* UNSAFE */`
+
+Probe `tests/postgres/closed-requests.test.ts` › waits in the queue of operations from the end of its time on: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'reconciliation AWAIT_ANSWER'
+    ],
+    [
++     'reconciliation AWAIT_ANSWER, late'
+-     'operations INVESTIGATE, late'
+    ]
+  ]
+```
+
+## U1204 — The requests of every account of the merchant wait in each of them
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_requests: WHERE y.tenant_id = (b).tenant_id /* UNSAFE */`
+
+Probe `tests/postgres/closed-requests.test.ts` › each account of a merchant shows its own requests: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    2,
+    [
+      '<uuid>'
+    ],
+    [
+      '<uuid>',
++     '<uuid>'
+    ]
+  ]
+```
+
+## U1205 — A person closes a request that the player may still answer
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr_api.close_collection: ELSIF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/closed-requests.test.ts` › what the player may still answer, what has ended and what belongs to somebody else: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /the time of this request is not over/, but the command succeeded: {"state":"CLOSED","replayed":false,"intent_id":"<uuid>"}
+```
+
+## U1206 — A person closes a request that nobody has sent
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr_api.close_collection: ELSIF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/closed-requests.test.ts` › one that nobody has sent waits there until the gateway ends it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /nobody has sent this request/, but the command succeeded: {"state":"CLOSED","replayed":false,"intent_id":"<uuid>"}
+```
+
+## U1207 — A request is closed without a word why
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr_api.close_collection: IF p_reason IS NULL /* UNSAFE */ THEN`
+
+Probe `tests/postgres/closed-requests.test.ts` › what the player may still answer, what has ended and what belongs to somebody else: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /a reason of 3-500 characters/, but the command succeeded: {"state":"CLOSED","replayed":false,"intent_id":"<uuid>"}
+```
+
+## U1208 — Whoever closes a request after somebody else is told that it was their own closing
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr_api.close_collection: IF x.closed_reason <> p_reason /* UNSAFE */ THEN`
+
+Probe `tests/postgres/closed-requests.test.ts` › a person ends the search: nobody asks the processor any more: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /for another reason or by somebody else/, but the command succeeded: {"state":"CLOSED","replayed":true,"intent_id":"<uuid>"}
+```
+
+## U1209 — The merchant is told why a request was closed
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr_api.close_collection: jsonb_build_object('intent_id', x.intent_id, 'state', 'CLOSED', 'reason', p_reason)); /* UNSAFE */`
+
+Probe `tests/postgres/closed-requests.test.ts` › the merchant is told that it was closed, in its list, its figures and by an event: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: The input was expected to not match the regular expression /lost its records/. Input:
+
+'[{"as_of":"<time>","amount":"700","method":"MTN_MOMO_GH","status":"CLOSED","book_id":"<uuid>","differs":[],"asked_at":"<time>","asset_id":"FIAT:GHS","payments":[],"received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","next_action":"DECIDE","recorded_at":"<time>","merchant_ref":"request-<id>","next_action_by":"MERCHANT","may_still_arrive":true},{"kind":"REQUEST","more":false,"as_of":"<time>","book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[{"amount":"700","method":"MTN_MOMO_GH","status":"CLOSED","differs":[],"asked_at":"<time>","received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","next_action":"DECIDE","recorded_at":"<time>","merchant_ref":"request-<id>","next_action_by":"MERCHANT","may_still_arrive":true}]},{"as_of":"<time>","payments":[{"kind":"REQUEST","book_id":"<uuid>","payment":{"amount":"700","method":"MTN_MOMO_GH","status":"CLOSED","differs":[],"asked_at":"<time>","received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","next_action":"DECIDE","recorded_at":"<time>","merchant_ref":"request-<id>","next_action_by":"MERCHANT","may_still_arrive":true},"asset_id":"FIAT:GHS","found_by":["EXECUTION"]}]},{"to":"2026-12-29","from":"2026-12-28","as_of":"<time>","books":[{"days":[{"day":"2026-12-29","payouts":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"refunds":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"requests":{"paid":{"amount":"0","requests":0},"asked":{"amount":"700","requests":1},"matched":{"amount":"0","requests":0},"unclear":{"amount":"700","requests":1},"waiting":{"amount":"0","requests":0},"accepted":{"amount":"700","requests":1},"not_paid":{"amount":"0","requests":0},"received":{"amount":"0","requests":0},"cancelled":{"amount":"0","requests":0},"not_asked":{"amount":"0","requests":0},"contradicted":{"amount":"0","requests":0},"not_compared":{"amount":"0","requests":0}}}],"book_id":"<uuid>","payouts":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"refunds":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"asset_id":"FIAT:GHS","requests":{"paid":{"amount":"0","requests":0},"asked":{"amount":"700","requests":1},"matched":{"amount":"0","requests":0},"unclear":{"amount":"700","requests":1},"waiting":{"amount":"0","requests":0},"accepted":{"amount":"700","requests":1},"not_paid":{"amount":"0","requests":0},"received":{"amount":"0","requests":0},"cancelled":{"amount":"0","requests":0},"not_asked":{"amount":"0","requests":0},"contradicted":{"amount":"0","requests":0},"not_compared":{"amount":"0","requests":0}},"statements_until":null}]},[{"payload":{"scopes":["collection","payout","read"],"login_id":"<uuid>"}},{"payload":{"state":"ACCEPTED","intent_id":"<uuid>"}},{"payload":{"state":"DISPATCH_COMMITTED","intent_id":"<uuid>"}},{"payload":{"state":"CLOSED","reason":"the processor lost its records","intent_id":"<uuid>"}}]]'
+```
+
+## U1210 — A gateway that comes late with its notes about a closed request is refused
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr_api.record_collection_outcome: IF x.state IN ('PAID', 'NOT_PAID') /* UNSAFE */ THEN`
+
+Probe `tests/postgres/closed-requests.test.ts` › whatever the processor says later counts as if nobody had closed it: **failed**
+
+```text
+Error [KernelError]: record_collection_outcome: VR412 collection_intent transition CLOSED -> UNKNOWN is not allowed
+```
+
+## U1211 — The merchant is told that nothing comes for a request that was closed
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr.intent_told: ELSE v_status IN ('ACCEPTED', 'ASKED', 'UNKNOWN') /* UNSAFE */ END;`
+
+Probe `tests/postgres/closed-requests.test.ts` › a person ends the search: nobody asks the processor any more: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'CLOSED',
+    '0',
++   false,
++   'ASK_AGAIN',
+-   true,
+-   'DECIDE',
+    'MERCHANT'
+  ]
+```
+
+## U1212 — The merchant is told that somebody still looks for an answer that nobody can find
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr.intent_told: WHEN v_status = 'CLOSED' THEN 'DECIDE' /* UNSAFE */`
+
+Probe `tests/postgres/closed-requests.test.ts` › after a refusal that the processor may take back, too, the merchant decides: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'NOT_PAID',
+      '0',
+      true,
++     'INVESTIGATE',
++     'VOLUMERAIL'
+-     'DECIDE',
+-     'MERCHANT'
+    ],
+    [],
+```
+
+## U1213 — What a gateway was permitted to send and did not send in time stays in its hands for ever
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `modules/execution/sender.ts: if (/* UNSAFE */ true || outcome.state !== 'DISPATCH_COMMITTED'`
+
+Probe `tests/postgres/asking-players.test.ts` › a sender dies before it has asked, and the time ends: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'VR412',
+    {
+      intent_id: '<uuid>',
+      sent: false,
++     state: 'DISPATCH_COMMITTED'
+-     state: 'UNKNOWN'
+    }
+  ]
+```
+
+## U1214 — A merchant login reads who closed its request to a player
+
+Mirrors the foundation's control: Corrections: "Person identity is distinct from login … Identity mapping is private".
+
+Edits:
+
+- `GRANT SELECT ON vr.collection_intent TO vr_rt_api`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a merchant login can read
++ actual - expected
+
++ [
++   'collection_intent: <uuid>',
++   'collection_intent: t_operations_<id>'
++ ]
+- []
 ```

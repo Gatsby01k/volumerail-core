@@ -16,8 +16,8 @@ import { answers, certify, fakeSandbox } from '../contract/certification.ts';
 import type { Course, Guarantee } from '../contract/fake-processor.ts';
 import {
   adminFor, approveResume, assertBookIntegrity, copyDatabase, dropDatabase, financeFor, GUARANTEES,
-  integrate, openEvidence, proposeResume, provisioner, rejectsWith, scalar, uid, worldIn, timeOver, type Asked, type IntentTold,
-  type RequestWork,
+  integrate, openEvidence, proposeResume, provisioner, rejectsWith, resume, scalar, uid, worldIn, timeOver, type Asked, type IntentTold,
+  type OpenQuestions, type RequestWork,
 } from './harness.ts';
 import {
   agrees, ask, asks, died, dispatched, hear, link, mulberry32, outcomes, pay, said, statement, unless, wants, workerOf, type Link,
@@ -99,6 +99,26 @@ describe('a player is asked through a processor with its own books', { concurren
       await agrees(c);
     });
 
+  test('a sender dies before it has asked, and the time ends: the request is in doubt, and the gateway has nothing left to do', async () => {
+    const c = await link();
+    const [x, y] = [await wants(c, '1000'), await wants(c, '1000')];
+    for (const i of [x, y]) await assert.rejects(asks(c, i, (s) => { if (s === 'authorized') throw new Error('died'); }), died);
+    assert.deepEqual((await work(c)).map((r) => r.next_action), ['REPORT', 'REPORT']);
+    await over(c, x);
+    const { refused, ...now } = await asks(c, x);
+    assert.deepEqual([refused?.code, now], ['VR412', { intent_id: x.intent_id, state: 'UNKNOWN', sent: false }]);
+    const t = await told(c, x);
+    assert.deepEqual([t.status, t.may_still_arrive, t.next_action, arrived(c, x)], ['UNKNOWN', true, 'INVESTIGATE', 0]);
+    // The other one still has time. An account that is closed for a moment changes nothing: it goes out afterwards, under the same key.
+    await c.w.ops.call('pause_tenant', ['a short stop']);
+    assert.deepEqual([(await asks(c, y)).refused?.code, (await work(c)).map((r) => r.intent_id)], ['VR423', [y.intent_id]]);
+    await resume(c.w);
+    assert.deepEqual([await asks(c, y), await work(c)], [{ intent_id: y.intent_id, state: 'ACKNOWLEDGED', sent: true }, []]);
+    await hear(c);
+    assert.deepEqual([await status(c, y), await status(c, x)], ['PAID', 'UNKNOWN']);
+    await agrees(c);
+  });
+
   for (const once of [true, false]) {
     test(`a sender that dies after any step goes on, and nobody is asked twice (${how(once)})`, async () => {
       const c = await link(once ? {} : ANYTHING);
@@ -170,7 +190,8 @@ describe('a player is asked through a processor with its own books', { concurren
     await agrees(c);
   });
 
-  test('a request that never arrived stays in doubt, also after its time: that the processor does not find it proves nothing', async () => {
+  test('a request that never arrived stays in doubt, also after its time: that the processor does not find it proves nothing. A person ends the '
+     + 'search, and then nobody asks', async () => {
     const c = await link(ANYTHING);
     const x = await wants(c, '1000');
     c.processor.courses.push({ request: 'lost' });
@@ -181,7 +202,11 @@ describe('a player is asked through a processor with its own books', { concurren
       const t = await told(c, x);
       assert.deepEqual([t.status, t.may_still_arrive, t.next_action, t.next_action_by], ['UNKNOWN', true, 'INVESTIGATE', 'VOLUMERAIL']);
     }
-    assert.equal(arrived(c, x), 0);
+    await c.w.ops.call('close_collection', [x.intent_id, 'the processor has never had this request']);
+    const { questions } = await c.w.recon.call<OpenQuestions>('open_questions', [c.w.perimeter]);
+    // The sender leaves alone what has ended.
+    assert.deepEqual([questions, await asks(c, x), await work(c), await status(c, x), arrived(c, x)],
+                     [[], { intent_id: x.intent_id, state: 'CLOSED', sent: false }, [], 'CLOSED', 0]);
   });
 
   test('time ends a request that nobody has sent; if the notes know of a send, the database was restored and the request is in doubt', async () => {
@@ -270,9 +295,10 @@ describe('a player is asked through a processor with its own books', { concurren
         await Promise.all([c.w.api, c.w.gateway, c.w.evidence, c.w.recon, c.w.ops].map((k) => k.close()));
       }
     })));
-    if (RUNS >= 8 && STEPS >= 40) {
-      assert.deepEqual([...seen].sort(), ['asked', 'died', 'ended', 'heard', 'in doubt', 'money used', 'not asked', 'not paid', 'over', 'paid', 'questions',
-        'recorded only', 'sent again', 'statement', 'taken back', 'time passed', 'two senders']);
+    // With other seeds a run may do less.
+    if (RUNS >= 8 && STEPS >= 40 && !process.env.VR_REQUESTS_SEED) {
+      assert.deepEqual([...seen].sort(), ['answered after all', 'asked', 'closed', 'died', 'ended', 'heard', 'in doubt', 'money used', 'not asked',
+        'not paid', 'over', 'paid', 'questions', 'recorded only', 'sent again', 'statement', 'taken back', 'time passed', 'two senders']);
     }
   });
 });
@@ -340,6 +366,7 @@ async function sequence(c: Link, seed: number, length: number, steps: string[], 
   });
   c.processor.usual = course;
   const made: Asked[] = [];
+  const closed = new Set<Asked>();
   const named = async (): Promise<{ x: Asked; step: string }[]> =>
     (await work(c)).map((r) => ({ x: made.find((x) => x.intent_id === r.intent_id)!, step: r.next_action }));
   const dying = new EvidenceWorker(c.w.evidence, { call: () => Promise.reject(new Error('died')) } as unknown as Kernel,
@@ -389,7 +416,7 @@ async function sequence(c: Link, seed: number, length: number, steps: string[], 
 
   for (let i = 0; i < length; i++) {
     const what = pick(['asked', 'asked', 'asked', 'asked', 'taken back', 'gateway', 'gateway', 'heard', 'heard', 'questions', 'time passed', 'over',
-                       'statement', 'money used']);
+                       'statement', 'money used', 'closed']);
     steps.push(what);
     if (what === 'asked') {
       const x = await wants(c, String(int(100, 5000)));
@@ -398,6 +425,15 @@ async function sequence(c: Link, seed: number, length: number, steps: string[], 
       seen.add(what);
     } else if (what === 'taken back') {
       if (made.length && await unless(c.w.api.call('cancel_collection', [pick(made).intent_id]))) seen.add(what);
+    } else if (what === 'closed') {
+      // Nobody closes one that the player may still answer, or that the gateway has not sent.
+      const open = made.filter((x) => c.notes.keys.get(x.intent_id)?.some((k) => k.used) && !closed.has(x));
+      const x = open.length ? pick(open) : null;
+      if (x) await over(c, x);
+      if (x && await unless(c.w.ops.call('close_collection', [x.intent_id, 'nobody answers']))) {
+        closed.add(x);
+        seen.add(what);
+      }
     } else if (what === 'gateway') {
       await gateway(int(1, 4));
     } else if (what === 'heard') {
@@ -444,13 +480,19 @@ async function sequence(c: Link, seed: number, length: number, steps: string[], 
   for (const x of made) {
     const there = c.processor.requests.get(x.provider_execution_id);
     const t = await told(c, x);
-    const left = c.notes.keys.get(x.intent_id)?.some((k) => k.used) ?? false;
+    // Whoever was permitted to send it may have done so.
+    const handedOut = await scalar<boolean>('SELECT EXISTS (SELECT 1 FROM vr.collection_send WHERE intent_id = $1)', [x.intent_id], c.db);
     const ends = { PAID: ['PAID'], DECLINED: ['NOT_PAID'], EXPIRED: ['NOT_PAID'], WAITING: [] as string[] };
-    const right = there ? ends[there.status] : left ? ['UNKNOWN'] : ['CANCELLED', 'NOT_ASKED'];
+    // Nobody asks about one that a person has closed. What is heard of it all the same counts as ever.
+    const right = [...(there ? ends[there.status] : handedOut ? ['UNKNOWN'] : ['CANCELLED', 'NOT_ASKED']), ...(closed.has(x) ? ['CLOSED'] : [])];
     assert.ok(right.includes(t.status), `a request is ${t.status}, and at the processor it is ${there?.status ?? 'not known'}`);
-    assert.equal(t.received, String(there?.credit?.amount ?? 0n));
-    seen.add({ PAID: 'paid', NOT_PAID: 'not paid', UNKNOWN: 'in doubt' }[t.status] ?? 'not asked');
+    assert.equal(t.received, t.status === 'CLOSED' ? '0' : String(there?.credit?.amount ?? 0n));
+    if (closed.has(x) && t.status !== 'CLOSED') seen.add('answered after all');
+    seen.add({ PAID: 'paid', NOT_PAID: 'not paid', UNKNOWN: 'in doubt', CLOSED: 'closed' }[t.status] ?? 'not asked');
   }
+  // What came for one that is closed may be on the statement alone. Then the worker asks when it can be used.
+  await statement(c);
+  await ask(c);
   const s = await statement(c);
   assert.deepEqual([s.compared.state, s.compared.gaps, await openEvidence(c.w)], ['MATCHED', [], []]);
   await agrees(c);

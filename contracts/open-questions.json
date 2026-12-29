@@ -1,6 +1,6 @@
 {
-  "$comment": "What vr_api.open_questions (migrations 0069 and 0072) answers the worker that asks a processor about one account of a merchant: what the books do not know yet, of one moment (as_of). The answer of the processor is evidence like any other: it is recorded, and the kernel says what follows from it. The same payments and credits wait in the queues UNKNOWN_RESULT, FEE and COLLECTION of the work queue (contracts/work-queue.json), whoever takes the next step there. No queue shows a request to a player yet. Each kind has an order and a limit of its own, the oldest first. A question may stay open for hours or days, so whoever asks goes on behind the last one of each kind that it was told of, and begins with the oldest again when no more wait. Times are UTC. Source: Master Foundation v1.2.0, \"Query/investigate; resend only existing identity under verified guarantee\" and \"Recognize once from trusted query/evidence; reconcile\".",
-  "version": "p0-2026-12-29.6",
+  "$comment": "What vr_api.open_questions (migrations 0069 and 0072) answers the worker that asks a processor about one account of a merchant: what the books do not know yet, of one moment (as_of). The answer of the processor is evidence like any other: it is recorded, and the kernel says what follows from it. The same payments and credits wait in the queues UNKNOWN_RESULT, FEE and COLLECTION of the work queue (contracts/work-queue.json), whoever takes the next step there. A request to a player waits in the queue REQUEST once its time is over, until money came for it, none will, or a person has closed it (0074). Each kind has an order and a limit of its own, the oldest first. A question may stay open for hours or days, so whoever asks goes on behind the last one of each kind that it was told of, and begins with the oldest again when no more wait. Times are UTC. Source: Master Foundation v1.2.0, \"Query/investigate; resend only existing identity under verified guarantee\" and \"Recognize once from trusted query/evidence; reconcile\".",
+  "version": "p0-2026-12-29.7",
   "answer": {
     "as_of": "the time of the answer, by the clock of the database",
     "book_id": "the book of this account",
@@ -18,6 +18,6 @@
     "RESULT": { "queue": "UNKNOWN_RESULT", "what": "a payment that was sent and has not ended: what became of it" },
     "FEE": { "queue": "FEE", "what": "a payment that has ended while money is still held for its fee: what it cost, or that it cost nothing" },
     "RELEASE": { "queue": "COLLECTION", "what": "money of a payer that cannot be used yet: whether it can be used now" },
-    "REQUEST": { "queue": null, "what": "a player who was asked for a payment: whether money came for it, or none will. After a restore also one of before that the books take for unsent, since it was made: the lost books may have sent it" }
+    "REQUEST": { "queue": "REQUEST", "what": "a player who was asked for a payment: whether money came for it, or none will. After a restore also one of before that the books take for unsent, since it was made: the lost books may have sent it" }
   }
 }

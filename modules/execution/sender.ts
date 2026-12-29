@@ -62,7 +62,8 @@ export interface DispatchStore {
 
 export type State = 'PREPARED' | 'CANCELLED_BEFORE_DISPATCH' | 'DISPATCH_COMMITTED' | 'ACKNOWLEDGED' | 'UNKNOWN' | 'EXECUTED'
   | 'NO_EXECUTION_PROVEN';
-export type RequestState = 'ACCEPTED' | 'CANCELLED' | 'NOT_ASKED' | 'DISPATCH_COMMITTED' | 'ACKNOWLEDGED' | 'UNKNOWN' | 'PAID' | 'NOT_PAID';
+export type RequestState = 'ACCEPTED' | 'CANCELLED' | 'NOT_ASKED' | 'DISPATCH_COMMITTED' | 'ACKNOWLEDGED' | 'UNKNOWN' | 'PAID' | 'NOT_PAID'
+  | 'CLOSED';
 
 interface Outcome<S> {
   /** What the kernel holds of it now. */
@@ -107,6 +108,8 @@ interface Way<P, S extends string> {
   first: Command;
   again: Command;
   report: Command;
+  /** Whether its time can be over after it was handed out, so that the kernel permits nobody to send it any more. */
+  timed: boolean;
   submit(adapter: Adapter, payload: P): Promise<Arrival>;
 }
 
@@ -126,7 +129,7 @@ const PAYMENT: Way<Instruction, State> = {
     return { state, integration, receipt: { receipt_ref: `receipt:${id}`, ...identity, ...(integration === null ? {} : { integration }) } };
   },
   learn: (id) => ['commit_dispatch', [id]],
-  first: 'commit_dispatch', again: 'authorize_send', report: 'record_dispatch_outcome',
+  first: 'commit_dispatch', again: 'authorize_send', report: 'record_dispatch_outcome', timed: false,
   submit: (adapter, payload) => adapter.submit(payload),
 };
 
@@ -134,7 +137,7 @@ const REQUEST: Way<PlayerRequest, RequestState> = {
   what: 'request', unsent: 'ACCEPTED',
   read: (k, id) => one(k, 'SELECT state, integration FROM vr.collection_intent WHERE intent_id = $1', id, 'request'),
   learn: (id) => ['record_collection_outcome', [id, 'UNKNOWN']],
-  first: 'dispatch_collection', again: 'dispatch_collection', report: 'record_collection_outcome',
+  first: 'dispatch_collection', again: 'dispatch_collection', report: 'record_collection_outcome', timed: true,
   submit: (adapter, payload) => adapter.askPlayer(payload),
 };
 
@@ -191,7 +194,12 @@ async function go<P, S extends string>(way: Way<P, S>, k: Kernel, adapter: Adapt
     await after('reported');
     return await now(true);
   } catch (err) {
-    return refused(way, k, id, err);
+    const outcome = await refused(way, k, id, err);
+    if (!way.timed || outcome.state !== 'DISPATCH_COMMITTED' || outcome.refused?.code !== 'VR412') return outcome;
+    // It was handed out and has not left, and its time is over. Somebody else may be about to send it under the same key, so nobody can say
+    // that the player was not asked: it is in doubt, and no longer in the hands of the gateway.
+    await certain(k, way.report, [id, 'UNKNOWN'], attempts);
+    return { ...outcome, state: (await way.read(k, id)).state };
   }
 }
 

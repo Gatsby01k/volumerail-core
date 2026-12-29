@@ -159,7 +159,7 @@ const T = {
   settlementReturns: 'tests/postgres/settlement-returns.test.ts',
   lists: 'tests/postgres/merchant-lists.test.ts', named: 'tests/postgres/find-payments.test.ts',
   intents: 'tests/postgres/collection-intents.test.ts', requestWork: 'tests/postgres/collection-work.test.ts',
-  players: 'tests/postgres/asking-players.test.ts',
+  players: 'tests/postgres/asking-players.test.ts', unanswered: 'tests/postgres/closed-requests.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -997,6 +997,7 @@ const REQUESTS_BEFORE = { file: T.requestWork, test: 'nobody is asked for what w
 const PLAYERS_ASKED_ABOUT = { file: T.openQuestions, test: 'a player who was asked, from the moment the request was handed out' };
 const TOLD_OF_REQUESTS = { file: T.boundedReads, test: 'of the requests to players too a gateway and a worker are told of the first ones' };
 const NOTES_KNOW = { file: T.players, test: 'the processor says what became of it although nobody began a recovery' };
+const NOT_SENT_IN_TIME = { file: T.players, test: 'a sender dies before it has asked, and the time ends' };
 const TIME_ENDS = { file: T.players, test: 'time ends a request that nobody has sent' };
 const BY_ITS_NAME = { file: T.worker, test: 'each question goes to the processor under the name that it knows' };
 const ENDS_OF_A_REQUEST = { file: T.adapter, test: 'PAID, DECLINED and EXPIRED are the only ends of a request to a player' };
@@ -1054,6 +1055,21 @@ const GOES_ON_FROM = { file: T.setAside, test: 'a comparison that goes on from a
 const TAKES_AT_ONCE = { file: T.processor, test: 'one that takes the money when the request arrives' };
 const PAID_AND_RETURNED = { file: T.processor, test: 'and one that was executed and came back before anybody said so' };
 const ASIDE_TOLD = { file: T.adapter, test: 'money that is set aside for a payment is only a line of the statement' };
+// Nobody answers a request to a player, and a person ends the search (0074).
+const WAITING_REQUESTS = 'vr.waiting_requests(vr.book,timestamptz,interval,interval)';
+const CLOSE_COLLECTION = 'vr_api.close_collection(uuid,text)';
+const EVERY_ITEM = 'Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time"';
+const LATE_PAYMENT = 'Workflows, collection: "Expiry screen does not say \'money cannot arrive\'; late-payment investigation path"';
+const WAITS_FOR_ANSWER = { file: T.unanswered, test: 'waits in the queue of operations from the end of its time on' };
+const WAITS_FOR_GATEWAY = { file: T.unanswered, test: 'one that nobody has sent waits there until the gateway ends it' };
+const SEARCH_ENDED = { file: T.unanswered, test: 'a person ends the search: nobody asks the processor any more' };
+const TOLD_NOT_WHY = { file: T.unanswered, test: 'the merchant is told that it was closed, in its list, its figures and by an event' };
+const NOT_CLOSED = { file: T.unanswered, test: 'what the player may still answer, what has ended and what belongs to somebody else' };
+const CLOSED_TOO_EARLY = { file: T.unanswered, test: 'whatever the processor says later counts as if nobody had closed it' };
+const MAY_BE_TAKEN_BACK = { file: T.unanswered, test: 'after a refusal that the processor may take back, too, the merchant decides' };
+const LATE_REQUESTS = { file: T.unanswered, test: 'that nobody ends it or answers it is told as everything else that waits too long' };
+const EACH_ACCOUNT = { file: T.unanswered, test: 'each account of a merchant shows its own requests' };
+const BEFORE_A_RESTORE = { file: T.unanswered, test: 'waits for an answer although the books take it for unsent' };
 
 // The report about one month of a merchant's payments. It reads files and no database.
 const MONTH = {
@@ -16185,6 +16201,239 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
       replace: `'RECEIVED', count(*), sum(c.amount), NULL::bigint, NULL::timestamptz /* UNSAFE */`,
     }],
     probes: [UPGRADED_REQUESTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1197',
+    title: 'A request that nobody answers is in no queue',
+    property: 'What nobody has answered in time waits for somebody',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: WORK_OF_BOOK,
+      find: `    UNION ALL
+    SELECT * FROM vr.waiting_requests(b, p_at, p_result, p_review)),`,
+      replace: `    ), /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1198',
+    title: 'That a request waits too long for an answer is told nobody',
+    property: 'What waits too long is told, whatever it is',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: LATE_ITEMS,
+      find: `SELECT * FROM vr.waiting_requests(b, p_at, p_result, p_review) WHERE (b).book_id IS NOT NULL`,
+      replace: `SELECT * FROM vr.waiting_requests(b, p_at, p_result, p_review) WHERE false /* UNSAFE */`,
+    }],
+    probes: [LATE_REQUESTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1199',
+    title: 'A player who still has time is the work of operations',
+    property: 'Within its time a request waits for the player and for nobody else',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `AND y.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN') AND y.open_until <= p_at`,
+      replace: `AND y.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN') /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1200',
+    title: 'Nobody notices that a gateway ends no request',
+    property: 'A request that nobody has sent in time waits until the gateway has ended it',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `AND y.state = 'ACCEPTED' AND y.open_until <= p_at`,
+      replace: `AND y.state = 'ACCEPTED' AND false /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_GATEWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1201',
+    title: 'That a gateway ends no request is noticed a day later',
+    property: 'A gateway has as long as the caller gives a program, and not a person',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `'EXPIRE',       x.open_until + p_result)`,
+      replace: `'EXPIRE',       x.open_until + p_review) /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_GATEWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1202',
+    title: 'A gateway is to end what the lost database may have sent',
+    property: 'After a restore time ends nothing that was made before',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `(1, x.state = 'ACCEPTED' AND x.authorization_epoch = (SELECT e.current_epoch FROM vr.authority_epoch e),`,
+      replace: `(1, x.state = 'ACCEPTED', /* UNSAFE */`,
+    }],
+    probes: [BEFORE_A_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1203',
+    title: 'No person ever has to look at a request that nobody answers',
+    property: 'After the time for a review a person has to look',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `(2, x.open_until + p_review > p_at,`,
+      replace: `(2, true, /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1204',
+    title: 'The requests of every account of the merchant wait in each of them',
+    property: 'Each account shows what was asked for it',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `WHERE y.tenant_id = (b).tenant_id AND y.perimeter_id = (b).perimeter_id
+`,
+      replace: `WHERE y.tenant_id = (b).tenant_id /* UNSAFE */
+`,
+    }],
+    probes: [EACH_ACCOUNT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1205',
+    title: 'A person closes a request that the player may still answer',
+    property: 'Nobody ends the search for an answer before the time of the request is over',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: CLOSE_COLLECTION,
+      find: `ELSIF clock_timestamp() < x.open_until THEN`,
+      replace: `ELSIF false /* UNSAFE */ THEN`,
+    }],
+    probes: [NOT_CLOSED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1206',
+    title: 'A person closes a request that nobody has sent',
+    property: 'What was never sent is ended by the gateway, and the merchant may ask again at once',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: CLOSE_COLLECTION,
+      find: `ELSIF x.state = 'ACCEPTED' AND x.authorization_epoch = v_epoch THEN`,
+      replace: `ELSIF false /* UNSAFE */ THEN`,
+    }],
+    probes: [WAITS_FOR_GATEWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1207',
+    title: 'A request is closed without a word why',
+    property: 'Whoever ends the search for an answer says why',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: CLOSE_COLLECTION,
+      find: `IF p_reason IS NULL OR length(p_reason) NOT BETWEEN 3 AND 500 THEN`,
+      replace: `IF p_reason IS NULL /* UNSAFE */ THEN`,
+    }],
+    probes: [NOT_CLOSED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1208',
+    title: 'Whoever closes a request after somebody else is told that it was their own closing',
+    property: 'Who closed a request, and why, is one answer',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: CLOSE_COLLECTION,
+      find: `IF x.closed_reason <> p_reason OR x.closed_by_login <> session_user THEN`,
+      replace: `IF x.closed_reason <> p_reason /* UNSAFE */ THEN`,
+    }],
+    probes: [SEARCH_ENDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1209',
+    title: 'The merchant is told why a request was closed',
+    property: 'What operations write for themselves stays with them',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: CLOSE_COLLECTION,
+      find: `jsonb_build_object('intent_id', x.intent_id, 'state', 'CLOSED'));`,
+      replace: `jsonb_build_object('intent_id', x.intent_id, 'state', 'CLOSED', 'reason', p_reason)); /* UNSAFE */`,
+    }],
+    probes: [TOLD_NOT_WHY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1210',
+    title: 'A gateway that comes late with its notes about a closed request is refused',
+    property: 'A late report about a request that has ended changes nothing, and the gateway is done',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: COLLECTION_OUTCOME,
+      find: `IF x.state IN ('PAID', 'NOT_PAID', 'CLOSED') THEN`,
+      replace: `IF x.state IN ('PAID', 'NOT_PAID') /* UNSAFE */ THEN`,
+    }],
+    probes: [CLOSED_TOO_EARLY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1211',
+    title: 'The merchant is told that nothing comes for a request that was closed',
+    property: 'That people stop looking does not say that no money comes',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: INTENT_TOLD,
+      find: `ELSE v_status IN ('ACCEPTED', 'ASKED', 'UNKNOWN', 'CLOSED') END;`,
+      replace: `ELSE v_status IN ('ACCEPTED', 'ASKED', 'UNKNOWN') /* UNSAFE */ END;`,
+    }],
+    probes: [SEARCH_ENDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1212',
+    title: 'The merchant is told that somebody still looks for an answer that nobody can find',
+    property: 'When nobody can find out more, the merchant is told that it has to decide',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: INTENT_TOLD,
+      find: `WHEN v_status IN ('CLOSED', 'NOT_PAID') THEN 'DECIDE'`,
+      replace: `WHEN v_status = 'CLOSED' THEN 'DECIDE' /* UNSAFE */`,
+    }],
+    probes: [MAY_BE_TAKEN_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1213',
+    title: 'What a gateway was permitted to send and did not send in time stays in its hands for ever',
+    property: 'Of every request that was handed out somebody says what became of it, or that nobody knows',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `if (!way.timed || outcome.state !== 'DISPATCH_COMMITTED'`,
+      replace: `if (/* UNSAFE */ true || outcome.state !== 'DISPATCH_COMMITTED'`,
+    }],
+    probes: [NOT_SENT_IN_TIME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1214',
+    title: 'A merchant login reads who closed its request to a player',
+    property: 'The mapping of logins to persons stays private to staff',
+    foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
+    edits: [{ kind: 'grant', table: 'vr.collection_intent', role: 'vr_rt_api' }],
+    probes: [NO_IDENTITY_READ],
     expect: 'killed',
   },
 ];

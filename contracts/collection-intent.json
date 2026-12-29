@@ -1,6 +1,6 @@
 {
-  "$comment": "What a merchant asks a player for, and what vr_api.collection_intent_status (migration 0071) answers about it. The request is no money: a payment is what came for it, and contracts/merchant-lists.json says what is told of one. Amounts are strings of minor units and times are UTC; what is not known is null. An answer is of one moment, and after a restore there is none before the merchant has resumed (VR423).",
-  "version": "p0-2026-12-29.6",
+  "$comment": "What a merchant asks a player for, and what vr_api.collection_intent_status (migrations 0071 to 0074) answers about it. The request is no money: a payment is what came for it, and contracts/merchant-lists.json says what is told of one. Amounts are strings of minor units and times are UTC; what is not known is null. An answer is of one moment, and after a restore there is none before the merchant has resumed (VR423).",
+  "version": "p0-2026-12-29.7",
   "request": {
     "$comment": "What accept_collection takes. The same key with the same request gets the same answer; with another request it is refused (VR409).",
     "idem_key": "the caller's key for this call, 8 to 200 characters",
@@ -38,7 +38,8 @@
     "ASKED": "it was handed out to be sent: the player was asked, or is about to be",
     "UNKNOWN": "nobody knows whether the player was asked",
     "PAID": "money for it is in the books",
-    "NOT_PAID": "the processor says that no money comes"
+    "NOT_PAID": "the processor says that no money comes",
+    "CLOSED": "its time is over, nobody could find out what became of it, and nobody waits for an answer any more. If money comes after all it is PAID"
   },
   "differs": {
     "AMOUNT": "more or less came than was asked for",
@@ -51,7 +52,8 @@
     "AWAIT_PLAYER": "the player has to agree or refuse",
     "INVESTIGATE": "money may still come, and no answer about it: the processor has to be asked, and the player must not be asked again",
     "CHECK_PAYMENT": "what came is not what was asked for: the merchant keeps it or gives it back",
-    "ASK_AGAIN": "nothing came and nothing will: a new request is safe"
+    "ASK_AGAIN": "nothing came and nothing will: a new request is safe",
+    "DECIDE": "nothing came, nobody can say that nothing will, and nobody can find out more: whoever asks the player again may be paid twice"
   },
   "next_action_by": {
     "MERCHANT": "the merchant",

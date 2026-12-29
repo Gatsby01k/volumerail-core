@@ -1714,10 +1714,12 @@ export async function assertIntents(book: string, db: pg.Pool = admin): Promise<
   const c = await db.connect();
   try {
     await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-    const { rows } = await c.query<{ key: string | null; id: string; sent: boolean; refused: boolean; journals: number; paid: [string, string][] }>(`
+    const { rows } = await c.query<{ key: string | null; id: string; sent: boolean; refused: boolean; closed: boolean; journals: number;
+                                     paid: [string, string][] }>(`
       SELECT (SELECT ${READER} FROM vr.tenant t WHERE t.tenant_id = b.tenant_id) AS key, i.intent_id AS id,
              EXISTS (SELECT 1 FROM vr.collection_send s WHERE s.intent_id = i.intent_id) AS sent,
              'NO_EXECUTION' = ANY (e.assertions) AS refused, (SELECT count(*)::int FROM vr.journal j WHERE j.reference_id = i.intent_id) AS journals,
+             to_jsonb(i) ->> 'closed_at' IS NOT NULL AS closed, -- since 0074
              (SELECT coalesce(jsonb_agg(jsonb_build_array(p.collection_id, p.amount::text) ORDER BY p.created_at, p.collection_id), '[]')
                 FROM vr.collection p WHERE p.perimeter_id = i.perimeter_id AND p.movement_ref = ANY (e.credits)) AS paid
         FROM vr.book b JOIN vr.collection_intent i USING (perimeter_id), LATERAL (
@@ -1731,8 +1733,8 @@ export async function assertIntents(book: string, db: pg.Pool = admin): Promise<
       const a = await toldTo<IntentTold>(c, x.key, `collection_intent_status('${x.id}')`);
       assert.deepEqual(a.payments.map((p) => [p.collection_id, p.amount]), x.paid, 'a request is not told of the payments that name it');
       assert.equal(a.received, String(x.paid.reduce((n, [, amount]) => n + BigInt(amount), 0n)), 'what came for a request');
-      const possible = x.paid.length > 0 ? ['PAID'] : x.refused ? ['NOT_PAID', 'CANCELLED', 'NOT_ASKED'] : x.sent ? ['ASKED', 'UNKNOWN']
-        : ['ACCEPTED', 'CANCELLED', 'NOT_ASKED', 'UNKNOWN'];
+      const possible = x.paid.length > 0 ? ['PAID'] : x.refused ? ['NOT_PAID', 'CANCELLED', 'NOT_ASKED'] : x.closed ? ['CLOSED']
+        : x.sent ? ['ASKED', 'UNKNOWN'] : ['ACCEPTED', 'CANCELLED', 'NOT_ASKED', 'UNKNOWN'];
       assert.ok(possible.includes(a.status), `a request is said to be ${a.status}, and the evidence says ${possible.join(' or ')}`);
       assert.ok(a.next_action !== 'ASK_AGAIN' || !a.may_still_arrive, 'a player is to be asked again while money may still come');
     }
@@ -2153,11 +2155,12 @@ export interface WorkContract {
  *  the contract knows, the step and the last evidence of a payment are those that its status gives, and there is one for whatever
  *  has not ended. */
 export async function assertQueue(book: string, db: pg.Pool = admin): Promise<void> {
-  const { queue, inbox } = await row<{ queue: boolean; inbox: boolean }>(
-    `SELECT to_regtype('vr.work_item') IS NOT NULL AS queue, to_regclass('vr.inbox') IS NOT NULL AS inbox`, [], db);
+  const { queue, inbox, requests } = await row<{ queue: boolean; inbox: boolean; requests: boolean }>(
+    `SELECT to_regtype('vr.work_item') IS NOT NULL AS queue, to_regclass('vr.inbox') IS NOT NULL AS inbox,
+            to_regproc('vr.waiting_requests') IS NOT NULL AS requests`, [], db);
   if (!queue) return; // a database before 0055
   type Status = { next_action: string; evidence: { last_at: string | null } };
-  const { rows: [r] } = await db.query<{ q: BookOfWork; statuses: Record<string, Status> | null; open: string[] }>(
+  const { rows: [r] } = await db.query<{ q: BookOfWork; statuses: Record<string, Status> | null; open: string[]; unsent: string[] }>(
     `SELECT vr.work_of_book(t, b, statement_timestamp(), '7 days', '7 days', 100000) AS q,
             (SELECT jsonb_object_agg(o.order_id, vr.payment_answer(o.tenant_id, o.order_id, statement_timestamp()))
                FROM vr.payment_order o WHERE o.book_id = b.book_id AND NOT vr.awaits_recovery_resume(t)
@@ -2204,7 +2207,12 @@ export async function assertQueue(book: string, db: pg.Pool = admin): Promise<vo
                   ${inbox ? `UNION ALL
                   SELECT 'EVIDENCE ' || o.observation_id FROM vr.observation o
                    WHERE o.perimeter_id = b.perimeter_id AND o.authenticity = 'VERIFIED' AND NOT EXISTS (
-                           SELECT 1 FROM vr.inbox x WHERE x.observation_id = o.observation_id AND x.state IN ('DONE', 'CLOSED'))` : ''}) AS open
+                           SELECT 1 FROM vr.inbox x WHERE x.observation_id = o.observation_id AND x.state IN ('DONE', 'CLOSED'))` : ''}
+                  ${requests ? `UNION ALL
+                  SELECT 'REQUEST ' || x.intent_id FROM vr.collection_intent x
+                   WHERE x.perimeter_id = b.perimeter_id AND x.ended_at IS NULL AND x.open_until <= statement_timestamp()` : ''}) AS open,
+            ${requests ? `ARRAY(SELECT x.intent_id::text FROM vr.collection_intent x, vr.authority_epoch e
+                   WHERE x.perimeter_id = b.perimeter_id AND x.state = 'ACCEPTED' AND x.authorization_epoch = e.current_epoch)` : `'{}'::text[]`} AS unsent
        FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
   if (!r) return; // a book of VolumeRail itself
   assert.deepEqual(r.q.explained, r.q.not_available, 'what waits does not add up to the money that the merchant cannot use');
@@ -2214,6 +2222,7 @@ export async function assertQueue(book: string, db: pg.Pool = admin): Promise<vo
     const what = `${i.queue}: ${i.owner} ${i.next_action}`;
     assert.equal(queues[i.queue]?.steps[i.next_action]?.owner, i.owner, `${what} is not in the contract`);
     assert.ok(queues[i.queue]!.subject_type.includes(i.subject_type) && i.waits_since && i.escalate_at, `${what} is not complete`);
+    if (i.queue === 'REQUEST') assert.equal(i.next_action === 'EXPIRE', r.unsent.includes(i.subject_id), `${what}: only what was never sent is ended by time`);
     const status: Status | undefined = r.statuses?.[i.subject_id];
     if (!status) continue;
     assert.equal(i.evidence_at, status.evidence.last_at, `${what}: the status of the payment knows of other evidence`);

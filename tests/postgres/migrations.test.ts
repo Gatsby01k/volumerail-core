@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, test } from 'node:test';
+import { afterEach, describe, test } from 'node:test';
 import { PURPOSES, purposeGroup } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '../../db/migrate.ts';
 import { EvidenceWorker } from '../../modules/execution/evidence.ts';
@@ -15,7 +15,7 @@ import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume, approveUnfreeze, askAll,
   askPlayer, assertBookIntegrity, assertGatewayWork, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount, collectionFee,
   collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement, dispatch,
-  dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, FIGURES, financeFor, IDENTITY_COLUMNS_SQL, integrate,
+  dispatchReceipt, dropDatabase, dropScratch, executed, executedPayout, exportStatement, fee, feeStatement, FIGURES, financeFor, IDENTITY_COLUMNS_SQL, integrate,
   integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted, notificationChannel, observe, orderFacts, orderState,
   orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection,
   proposeCorrection, proposeCreditNote, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction,
@@ -55,6 +55,9 @@ function copyMigrations(edit?: (dir: string) => void): string {
 }
 
 describe('migrations', () => {
+  // Every upgrade has a database of its own, and all of them together would not find room beside those of other tests.
+  afterEach(dropScratch);
+
   test('every applied migration is recorded with the checksum of the file on disk', async () => {
     const files = loadMigrations();
     assert.deepEqual(await ledger(), files.map((f) => ({ version: f.version, name: f.name, checksum: f.checksum })));

@@ -75,15 +75,15 @@ describe('what waits too long for somebody', { concurrency: 9 }, () => {
     await prefund(w, '10000');
     const ben = await beneficiary(w);
     const f = await settlementFinance(w); const d = await settlementDestination(w);
-    // Six seconds each, and one hour.
+    // Twelve seconds each, so that a computer with other work is not late for the first look, and one hour.
     const [unsent, unapproved, proposed, approved] = await Promise.all([
-      payout(w, { amount: '100', beneficiary: ben, holdSeconds: 6 }), payout(w, { amount: '1000', beneficiary: ben, holdSeconds: 6 }),
-      proposeBatch(f.makerA, w.book, d.destination_id, ['50'], { ttlSeconds: 6 }),
-      proposeBatch(f.makerA, w.book, d.destination_id, ['60'], { ttlSeconds: 6 })]);
+      payout(w, { amount: '100', beneficiary: ben, holdSeconds: 12 }), payout(w, { amount: '1000', beneficiary: ben, holdSeconds: 12 }),
+      proposeBatch(f.makerA, w.book, d.destination_id, ['50'], { ttlSeconds: 12 }),
+      proposeBatch(f.makerA, w.book, d.destination_id, ['60'], { ttlSeconds: 12 })]);
     await approveBatch(f.checkerB, approved);
     const long = await payout(w, { amount: '7', beneficiary: ben, holdSeconds: 3_600 });
     assert.deepEqual(await news(w), [0]);
-    await sleep(3_100);
+    await sleep(6_100);
     assert.deepEqual(await news(w), [4]);
     assert.deepEqual(await said(w), ['NOT_SENT 2/2 1100+0: 1 gateway AWAIT_DISPATCH, 1 merchant APPROVE', 'PROPOSAL 1/1 50+0: 1 finance APPROVE',
       'SETTLEMENT 1/1 60+0: 1 operations COMMIT']);
@@ -91,7 +91,7 @@ describe('what waits too long for somebody', { concurrency: 9 }, () => {
       [['1 gateway AWAIT_DISPATCH'], ['1 merchant APPROVE'], ['1 finance APPROVE'], ['1 operations COMMIT'], []]);
     assert.deepEqual(await news(w, { review: 1 }), [1], 'whoever reviews every second hears of the long hold too');
     // After the end nobody can approve the proposal any more; the hold is the business of 0045, and finance gives the batch up.
-    await sleep(3_000);
+    await sleep(6_000);
     assert.deepEqual(await news(w), [1]);
     assert.deepEqual([await steps(approved.proposal_id), await steps(proposed.proposal_id), await steps(unsent.order_id)],
       [['1 operations COMMIT', '2 finance CANCEL'], ['1 finance APPROVE'], ['1 gateway AWAIT_DISPATCH']]);

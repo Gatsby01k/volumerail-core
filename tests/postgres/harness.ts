@@ -234,6 +234,11 @@ export async function dropDatabase(name: string): Promise<void> {
   scratch.delete(name);
 }
 
+/** Drops every scratch database that this test file has made so far. */
+export async function dropScratch(): Promise<void> {
+  for (const name of scratch) await dropDatabase(name);
+}
+
 /** A review threshold above every amount the tests pay: 10^37 minor units. */
 const NO_REVIEW = `1${'0'.repeat(37)}`;
 /** Velocity caps, of the book or per beneficiary, that no test reaches: 10^37 minor units and 10^9 payouts. */

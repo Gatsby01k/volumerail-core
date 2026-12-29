@@ -12,7 +12,7 @@ import type pg from 'pg';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
 import type { Observation, StatementExport, StatementLine } from '../../modules/execution/adapter.ts';
 import { EvidenceWorker, type Compared, type Taken } from '../../modules/execution/evidence.ts';
-import { send, type DispatchStore, type Receipt, type Sent, type Step } from '../../modules/execution/sender.ts';
+import { send, type DispatchStore, type LastKey, type Receipt, type Sent, type Step } from '../../modules/execution/sender.ts';
 import { KernelError, type Kernel } from '../../modules/finance/kernel.ts';
 import { answers, certify, fakeSandbox } from '../contract/certification.ts';
 import { FakeProcessor, type Course, type Guarantee } from '../contract/fake-processor.ts';
@@ -34,7 +34,11 @@ class Notes implements DispatchStore {
     if (kept) assert.deepEqual(r, kept, 'a receipt never changes');
     this.receipts.set(r.instruction_id, r);
   }
-  async lastKey(i: string): Promise<{ key: string; used: boolean } | null> { return this.keys.get(i)?.at(-1) ?? null; }
+  async lastKey(i: string): Promise<LastKey | null> {
+    const keys = this.keys.get(i) ?? [];
+    const last = keys.at(-1);
+    return last ? { ...last, left: keys.some((k) => k.used) } : null;
+  }
   async writeKey(i: string, key: string, last: string | null): Promise<boolean> {
     const keys = this.keys.get(i) ?? [];
     if ((keys.at(-1)?.key ?? null) !== last) return false;
@@ -800,6 +804,30 @@ describe('a database that is restored from before a payment', () => {
     await hear(r);
     assert.deepEqual([sent, never].map((p) => c.processor.debits(p.provider_execution_id).length), [1, 1]);
     assert.deepEqual([(await orderStates(r.db, sent.order_id)).order, (await orderStates(r.db, never.order_id)).order], ['EXECUTED', 'EXECUTED']);
+    await agrees(r);
+  });
+
+  // D95: the sender looked at the last key only.
+  test('also if the kernel had refused another send before the loss: that key was never used, and the one before it was', async () => {
+    const primary = await copyDatabase('vr_primary');
+    const c = await link({ database: primary, breaks: ['SAME_REQUEST_ONCE'], answers: { SAME_REQUEST_ONCE: 'NO' } });
+    c.processor.deposit(10_000n);
+    await hear(c);
+    const p = await pay(c, '1000');
+    const backup = await copyDatabase('vr_backup', primary);
+    c.processor.courses.push({ answer: 'lost' });
+    assert.equal((await dispatched(c, p)).state, 'UNKNOWN');
+    assert.equal((await dispatched(c, p)).refused?.code, 'VR412', 'this processor would execute it again');
+    assert.deepEqual(c.notes.keys.get(p.instruction_id)!.map((k) => k.used), [true, false]);
+    await dropDatabase(primary);
+
+    const w = await worldIn(c.w, backup);
+    const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    const again = await dispatched(r, p);
+    assert.equal(c.processor.debits(p.provider_execution_id).length, 1, 'the payment left a second time');
+    assert.deepEqual([again.sent, again.refused?.code], [false, 'VR412']);
+    await hear(r);
+    assert.equal((await orderStates(r.db, p.order_id)).order, 'EXECUTED');
     await agrees(r);
   });
 });

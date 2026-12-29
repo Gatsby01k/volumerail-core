@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1044 killed, 63 held, 1107 in total.**
+**Result: every variant behaved as expected — 1045 killed, 63 held, 1108 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1122,6 +1122,7 @@ These variants show that these particular defects are detected. They do not show
 | U1105 | A payment of any merchant is found by its name | Nobody learns anything about another merchant | HELD | **HELD** |
 | U1106 | A payment of any merchant is found by its name, and row-level security does not hide it | Nobody learns anything about another merchant | KILLED | **KILLED** |
 | U1107 | Which settlements a credit of the bank has paid is found by reading them all | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
+| U1108 | The sender looks at the last of its keys only | A key that is marked as used means that the request may have left, whatever the database knows | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -22759,4 +22760,20 @@ AssertionError [ERR_ASSERTION]: whoever looks for one name reads what every othe
 +   'find_payments discharge'
 + ]
 - []
+```
+
+## U1108 — The sender looks at the last of its keys only
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `modules/execution/sender.ts: if (held.state === 'PREPARED' && last?.used) { // UNSAFE: a refused key was written behind it`
+
+Probe `tests/postgres/processor.test.ts` › also if the kernel had refused another send before the loss: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the payment left a second time
+
+2 !== 1
 ```

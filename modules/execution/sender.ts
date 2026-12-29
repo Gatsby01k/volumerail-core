@@ -14,7 +14,8 @@
 // A sender that starts again finds the last key. If it was not used, nothing has left and the same key gets the
 // same answer. If it was used, the request may have arrived: the payment is in doubt (UNKNOWN), and only the
 // kernel says whether the same request may go out once more, under another key. If the database knows of no send
-// although a key was used, it was restored from before that send: the dispatch is committed and nothing goes out.
+// although a key was used, whether the last one or one before it, it was restored from before that send: the dispatch is
+// committed and nothing goes out.
 //
 // Two senders of one payment may share the notes, and with them a key and the kernel's answer. The one that marks
 // the key sends; the other one does not.
@@ -38,6 +39,10 @@ export interface Receipt {
   integration?: string;
 }
 
+/** The last key that was written down for a payment. `used`: a request may have left under it. `left`: one may have left under it or under
+ *  one before it. */
+export interface LastKey { key: string; used: boolean; left: boolean }
+
 /**
  * The sender's own notes, on storage that does not share the database's fate. Each call returns once it is kept, and is one
  * step for whoever else writes there.
@@ -45,8 +50,7 @@ export interface Receipt {
 export interface DispatchStore {
   /** Keeps a receipt. The same one again changes nothing. */
   keep(receipt: Receipt): Promise<void>;
-  /** The last key written down for a payment, and whether a request may have left under it. */
-  lastKey(instructionId: string): Promise<{ key: string; used: boolean } | null>;
+  lastKey(instructionId: string): Promise<LastKey | null>;
   /** Writes a new key behind the last one that the sender has seen. False, and nothing is written, if there is another by now. */
   writeKey(instructionId: string, key: string, last: string | null): Promise<boolean>;
   /** Marks a key as used. False if it was marked already: the request of another sender may have left. */
@@ -108,12 +112,12 @@ export async function send(k: Kernel, adapter: Adapter, store: DispatchStore, in
     // The kernel holds a payment to the integration it was written for; so does the sender, before it asks for it.
     if (held.integration !== adapter.integration) throw new Error('this payment goes out through another integration');
     let last = await store.lastKey(instructionId);
-    if (held.state === 'PREPARED' && last?.used) {
+    if (held.state === 'PREPARED' && last?.left) {
       // The database was restored from before the send, which it knows nothing of. The payment may have been executed.
       await certain(k, 'commit_dispatch', [instructionId], attempts);
       held = await read(k, instructionId);
     }
-    if (held.state === 'DISPATCH_COMMITTED' && last?.used) {
+    if (held.state === 'DISPATCH_COMMITTED' && last?.left) {
       // An earlier run died after the request may have left. What became of it is not known.
       await certain(k, 'record_dispatch_outcome', [instructionId, 'UNKNOWN'], attempts);
       held = await read(k, instructionId);
@@ -123,7 +127,7 @@ export async function send(k: Kernel, adapter: Adapter, store: DispatchStore, in
     if (!last || last.used) {
       const key = `send-${randomUUID()}`;
       if (!await store.writeKey(instructionId, key, last?.key ?? null)) return await state(false);
-      last = { key, used: false };
+      last = { key, used: false, left: last !== null };
       await after('key written');
     }
     const answer = await certain<{ payload: Instruction }>(k, held.state === 'PREPARED' ? 'commit_dispatch' : 'authorize_send',

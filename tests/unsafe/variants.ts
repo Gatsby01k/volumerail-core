@@ -734,6 +734,7 @@ const ROWS_IN_ORDER = { file: T.heldBooks, test: 'the rows of a payment are take
 const FIRST_SEND = { file: T.heldBooks, test: 'with a send key it commits the dispatch and answers as authorize_send does' };
 const STOP_FOR_ALL = { file: T.heldBooks, test: 'what is refused commits nothing, and a stop holds for whoever asks again' };
 const FORGOTTEN_SEND = { file: T.processor, test: 'what the notes know as sent is held as in flight and not sent again' };
+const EARLIER_KEY = { file: T.processor, test: 'also if the kernel had refused another send before the loss' };
 const WEEKS = { file: T.completeStatements, test: 'seeded weeks' };
 const LAST_EXPORT = { file: T.completeStatements, test: 'a statement goes on from the last export of the one before it' };
 const AT_ONCE = { file: T.completeStatements, test: 'two that are written at the same time wait for each other' };
@@ -8859,7 +8860,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: BLIND_RESEND,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `if (held.state === 'DISPATCH_COMMITTED' && last?.used) {`,
+      find: `if (held.state === 'DISPATCH_COMMITTED' && last?.left) {`,
       replace: 'if (false) { // UNSAFE: it will not have left',
     }, {
       kind: 'source', file: SENDER,
@@ -9873,7 +9874,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: UNKNOWN_EXPOSURE,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `    if (held.state === 'PREPARED' && last?.used) {
+      find: `    if (held.state === 'PREPARED' && last?.left) {
 `,
       replace: `    if (false) { // UNSAFE: the database knows best
 `,
@@ -14946,6 +14947,21 @@ const LISTED: UnsafeVariant[] = [
     foundation: NOT_IN_TIME,
     edits: [{ kind: 'index', index: 'vr.discharge_receipt' }],
     probes: [NAME_OF_THE_BANK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1108',
+    title: 'The sender looks at the last of its keys only',
+    property: 'A key that is marked as used means that the request may have left, whatever the database knows',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `    if (held.state === 'PREPARED' && last?.left) {
+`,
+      replace: `    if (held.state === 'PREPARED' && last?.used) { // UNSAFE: a refused key was written behind it
+`,
+    }],
+    probes: [EARLIER_KEY],
     expect: 'killed',
   },
 ];

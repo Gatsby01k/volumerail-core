@@ -2,19 +2,21 @@
 // read. How it does against a processor with books of its own is in tests/postgres/processor.test.ts.
 
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { describe, test } from 'node:test';
 import { FakeProcessorV1, toMajor, toMinor } from '../../adapters/fake-processor/v1.ts';
-import type { HttpAnswer, HttpRequest, Instruction, Observation } from '../../modules/execution/adapter.ts';
+import type { HttpAnswer, HttpRequest, Instruction, Observation, PlayerRequest } from '../../modules/execution/adapter.ts';
 import { signatureHeader, type SigningKey } from '../../modules/notifications/signature.ts';
 
 const KEY: SigningKey = ['k-1', randomBytes(32)];
+const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
+const PLAYER = '233244000001';
 
 /** An adapter whose requests are answered by `answer`, and the requests it made. */
 function adapter(answer: (r: HttpRequest) => HttpAnswer = () => assert.fail('nothing is sent')) {
   const requests: HttpRequest[] = [];
   const a = new FakeProcessorV1({ request: async (r) => { requests.push(r); return answer(r); } },
-    { account: 'wallet-1', asset: 'FIAT:GHS', keys: new Map([KEY]) });
+    { account: 'wallet-1', asset: 'FIAT:GHS', keys: new Map([KEY]), players: new Map([[sha(PLAYER), PLAYER]]) });
   return { a, requests };
 }
 const says = (status: number, body: unknown): HttpAnswer => ({ status, body: typeof body === 'string' ? body : JSON.stringify(body) });
@@ -23,6 +25,11 @@ const payment = (o: Partial<Instruction> = {}): Instruction => ({
   instruction_id: randomUUID(), provider_execution_id: `vr-${randomUUID()}`, perimeter_id: randomUUID(),
   integration: 'fake-processor/v1/test-pack', direction: 'PAYOUT', amount: '123456', fee_cap: '50', asset_id: 'FIAT:GHS',
   beneficiary_digest: 'b'.repeat(64), method: 'MOMO', authorization_epoch: 1, original_movement_ref: null, ...o,
+});
+const request = (o: Partial<PlayerRequest> = {}): PlayerRequest => ({
+  intent_id: randomUUID(), provider_execution_id: randomUUID(), perimeter_id: randomUUID(), integration: 'fake-processor/v1/test-pack',
+  direction: 'COLLECTION', amount: '123456', asset_id: 'FIAT:GHS', method: 'MOMO', payer_ref: sha(PLAYER), open_until: '2026-12-29T12:00:00.000Z',
+  authorization_epoch: 1, ...o,
 });
 
 describe('the adapter of the fake processor', () => {
@@ -82,7 +89,33 @@ describe('the adapter of the fake processor', () => {
     const { integration: _, ...before } = payment();
     await assert.rejects(a.submit(before), /written for another integration/);
     await assert.rejects(a.submit(payment({ asset_id: 'FIAT:KES' })), /in another currency/);
+    await assert.rejects(a.askPlayer(request({ integration: 'fake-processor/v2/test-pack' })), /written for another integration/);
+    await assert.rejects(a.askPlayer(request({ asset_id: 'FIAT:KES' })), /in another currency/);
+    await assert.rejects(a.askPlayer(request({ payer_ref: sha('somebody else') })), /nobody has told this adapter who the player is/);
     assert.deepEqual(requests, []);
+  });
+
+  test('a request to a player names the player and until when, and only the processor\'s word about this request acknowledges it', async () => {
+    const r = request();
+    const mine = r.provider_execution_id;
+    const sent = async (answer: HttpAnswer) => {
+      const { a, requests } = adapter(() => answer);
+      return { arrival: await a.askPlayer(r), requests };
+    };
+    const { requests } = await sent(says(202, { requestId: mine, status: 'ACCEPTED' }));
+    assert.deepEqual(requests.map((x) => [x.method, x.path, JSON.parse(x.body!)]), [['POST', '/v1/requests', {
+      requestId: mine, amount: '1234.56', currency: 'GHS', payer: PLAYER, method: 'MOMO', until: r.open_until }]]);
+    for (const [status, body, arrival] of [
+      [202, { requestId: mine, status: 'ACCEPTED' }, 'ACKNOWLEDGED'],
+      [200, { requestId: mine, status: 'DUPLICATE_IGNORED' }, 'ACKNOWLEDGED'],
+      [202, { requestId: randomUUID(), status: 'ACCEPTED' }, 'UNKNOWN'],
+      [202, { payoutId: mine, status: 'ACCEPTED' }, 'UNKNOWN'],
+      [202, { requestId: mine, status: 'DECLINED' }, 'UNKNOWN'],
+      [409, { requestId: mine, status: 'ID_REUSED' }, 'UNKNOWN'],
+      [500, { requestId: mine, status: 'ACCEPTED' }, 'UNKNOWN'],
+    ] as const) {
+      assert.equal((await sent(says(status, body))).arrival, arrival, `${status} ${JSON.stringify(body)}`);
+    }
   });
 
   test('COMPLETED and FAILED are the only ends of a payment; every other word, and an answer about another one, says nothing', async () => {
@@ -108,6 +141,43 @@ describe('the adapter of the fake processor', () => {
     await assert.rejects(asked(says(200, { ...about, status: 'COMPLETED', amount: '10' })), /two decimals/);
     await assert.rejects(asked(says(200, { ...about, status: 'COMPLETED', currency: 'KES' })), /in another currency/);
   });
+
+  test('PAID, DECLINED and EXPIRED are the only ends of a request to a player: the first is a credit that names it, the others say that none comes',
+    async () => {
+      const mine = randomUUID();
+      const about = { requestId: mine, account: 'wallet-1', currency: 'GHS', amount: '10.00', payer: PLAYER };
+      const facts = (o: Observation) => [o.assertion, o.amount, o.movement_ref, o.provider_execution_id, o.payer_ref];
+      const asked = async (answer: HttpAnswer) => {
+        const r = await adapter(() => answer).a.queryRequest(mine);
+        return [r.found, ...r.observations.map(facts)];
+      };
+      for (const status of ['WAITING', 'paid', 'DECLINED ', 'CANCELLED', '', null, undefined]) {
+        assert.deepEqual(await asked(says(200, { ...about, status })), [true], String(status));
+      }
+      assert.deepEqual(await asked(says(200, { ...about, status: 'PAID', movementId: 'm-1' })), [true, ['COLLECTION_CREDIT', '1000', 'm-1', mine, sha(PLAYER)]]);
+      for (const status of ['DECLINED', 'EXPIRED']) {
+        assert.deepEqual(await asked(says(200, { ...about, status })), [true, ['NO_EXECUTION', null, null, mine, null]], status);
+      }
+      for (const answer of [says(404, { error: 'NOT_FOUND' }), says(404, { ...about, status: 'DECLINED' }), says(500, ''),
+                            says(200, { ...about, requestId: randomUUID(), status: 'DECLINED' }), says(200, '[]')]) {
+        assert.deepEqual(await asked(answer), [false], JSON.stringify(answer));
+      }
+      await assert.rejects(asked(says(200, { ...about, status: 'PAID' })), /left out a field/);
+      await assert.rejects(asked(says(200, { ...about, status: 'DECLINED', currency: 'KES' })), /in another currency/);
+
+      // A callback about the credit names the request, too. A payment that nobody asked for through the kernel may name something else, and the
+      // money counts all the same: a name that the kernel did not give is left out.
+      const { a } = adapter();
+      const heard = (event: object) => {
+        const body = JSON.stringify({ ...about, eventId: 'ev-1', movementId: 'm-1', ...event });
+        return a.received({ 'x-signature': signatureHeader(body, Math.floor(Date.now() / 1000), [KEY]) }, body).map(facts);
+      };
+      assert.deepEqual(heard({ type: 'collection' }), [['COLLECTION_CREDIT', '1000', 'm-1', mine, sha(PLAYER)]]);
+      for (const requestId of [undefined, 'order-77', `vr-${mine}`]) {
+        assert.deepEqual(heard({ type: 'collection', requestId }), [['COLLECTION_CREDIT', '1000', 'm-1', null, sha(PLAYER)]], String(requestId));
+        assert.deepEqual(heard({ type: 'request', status: 'DECLINED', requestId }), [], String(requestId));
+      }
+    });
 
   test('RELEASED is the only word that says that the money of a payer can be used, and it brings the fee along', async () => {
     const about = { movementId: 'm-1', account: 'wallet-1', currency: 'GHS', amount: '10.00', fee: '0.30', feeMovementId: 'm-2' };

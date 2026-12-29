@@ -33,7 +33,9 @@ export const conn = { host: state.host, port: state.port, database: state.databa
 
 // The administrator's sessions make the checks. A server that compiles costly queries does not do it for them: they would take longer
 // and say nothing more. What the commands do about it is their own affair (0067).
-const administrator = { ...conn, user: state.superuser, password: state.superPassword, options: '-c jit=off' };
+// Somebody who gets no session within two minutes will get none: whoever holds them all waits for one more (D96). That is an error, or the
+// run would never end.
+const administrator = { ...conn, user: state.superuser, password: state.superPassword, options: '-c jit=off', connectionTimeoutMillis: 120_000 };
 export const admin = new pg.Pool({ ...administrator, max: 6 });
 admin.on('error', () => undefined);
 
@@ -1144,14 +1146,15 @@ export async function journals(book: string, kind?: string): Promise<{ journal_i
   return r.rows;
 }
 
-export async function row<T extends Record<string, unknown>>(sql: string, params: unknown[] = [], db: pg.Pool = admin):
+export async function row<T extends Record<string, unknown>>(sql: string, params: unknown[] = [], db: pg.Pool | pg.PoolClient = admin):
   Promise<T> {
   const r = await db.query<T>(sql, params);
   assert.equal(r.rowCount, 1, `expected one row for: ${sql}`);
   return r.rows[0]!;
 }
 
-export async function scalar<T = string>(sql: string, params: unknown[] = [], db: pg.Pool = admin): Promise<T> {
+/** Whoever holds a session asks that one and no other: six checks that hold one each and want another wait for each other for ever (D96). */
+export async function scalar<T = string>(sql: string, params: unknown[] = [], db: pg.Pool | pg.PoolClient = admin): Promise<T> {
   const r = await db.query(sql, params);
   return Object.values(r.rows[0] ?? {})[0] as T;
 }
@@ -1283,6 +1286,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertLists(book, db);
   await assertIntents(book, db);
   await assertFigures(book, db);
+  await assertRequestWork(book, db);
 }
 
 /** One account of a merchant at a processor, as merchant_position shows it (0059). */
@@ -1417,16 +1421,31 @@ export interface GatewayWork {
   payments: { instruction_id: string; provider_execution_id: string; next_action: GatewayStep; until: string | null }[];
 }
 /** What a command of the gateway says to a payment, in a part of the transaction that is undone: null if it takes it. */
-const TRIED = `
-  CREATE FUNCTION pg_temp.tried(p_step text, p_instruction uuid) RETURNS text LANGUAGE plpgsql AS $f$
+const tried = (commands: Record<string, string>) => `
+  CREATE FUNCTION pg_temp.tried(p_step text, p_id uuid) RETURNS text LANGUAGE plpgsql AS $f$
   BEGIN
-    CASE p_step WHEN 'SEND' THEN PERFORM vr_api.commit_dispatch(p_instruction, 'tried-' || gen_random_uuid());
-                WHEN 'SEND_AGAIN' THEN PERFORM vr_api.authorize_send(p_instruction, 'tried-' || gen_random_uuid());
-                WHEN 'REPORT' THEN PERFORM vr_api.record_dispatch_outcome(p_instruction, 'UNKNOWN');
-                WHEN 'RELEASE_HOLD' THEN PERFORM vr_api.expire_hold(p_instruction); END CASE;
+    CASE p_step ${Object.entries(commands).map(([step, command]) => `WHEN '${step}' THEN PERFORM vr_api.${command};`).join('\n')} END CASE;
     RAISE EXCEPTION USING ERRCODE = 'UNDO1';
   EXCEPTION WHEN SQLSTATE 'UNDO1' THEN RETURN NULL; WHEN OTHERS THEN RETURN SQLSTATE || ' ' || SQLERRM;
   END $f$`;
+const NEW_KEY = `'tried-' || gen_random_uuid()`;
+const TRIED = tried({ SEND: `commit_dispatch(p_id, ${NEW_KEY})`, SEND_AGAIN: `authorize_send(p_id, ${NEW_KEY})`,
+                      REPORT: `record_dispatch_outcome(p_id, 'UNKNOWN')`, RELEASE_HOLD: 'expire_hold(p_id)' });
+/** The account at the processor, and a key of the merchant's gateway. */
+const GATEWAY = `
+  SELECT b.perimeter_id AS perimeter, (SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
+                                        WHERE l.tenant_id = b.tenant_id AND l.purpose = 'gateway') AS gateway
+    FROM vr.book b WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`;
+/** Tries each step of each of these, as the gateway. */
+async function triedAs<T extends string>(c: pg.PoolClient, open: { id: string; steps: T[] }[]): Promise<Map<string, string | null>> {
+  const said = new Map<string, string | null>();
+  for (const { id, steps } of open) {
+    for (const step of steps) {
+      said.set(`${step} ${id}`, (await c.query<{ said: string | null }>('SELECT pg_temp.tried($1, $2) AS said', [step, id])).rows[0]!.said);
+    }
+  }
+  return said;
+}
 
 /** What a gateway is told to do (0068), against its own commands: each of the payments that it is told of is taken by the command of its
  *  step, and each other one that has not ended is refused. The queue of operations leaves the same ones to the gateway, but for those that
@@ -1436,10 +1455,7 @@ export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 4
   const c = await db.connect();
   try {
     await c.query('BEGIN');
-    const { rows: [r] } = await c.query<{ perimeter: string; gateway: string | null }>(`
-      SELECT b.perimeter_id AS perimeter, (SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
-                                            WHERE l.tenant_id = b.tenant_id AND l.purpose = 'gateway') AS gateway
-        FROM vr.book b WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
+    const { rows: [r] } = await c.query<{ perimeter: string; gateway: string | null }>(GATEWAY, [book]);
     if (!r?.gateway) return;
     await c.query(TRIED);
     const { rows: open } = await c.query<{ id: string; steps: GatewayStep[] }>(`
@@ -1457,12 +1473,7 @@ export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 4
        WHERE b.book_id = $1 AND q->>'owner' = 'gateway'`, [book]);
     await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(r.gateway)}`);
     const told = (await c.query<{ a: GatewayWork }>(`SELECT vr_api.dispatch_work($1, '{}', 0, 1000) AS a`, [r.perimeter])).rows[0]!.a;
-    const tried = new Map<string, string | null>();
-    for (const { id, steps } of open) {
-      for (const step of steps) {
-        tried.set(`${step} ${id}`, (await c.query<{ said: string | null }>('SELECT pg_temp.tried($1, $2) AS said', [step, id])).rows[0]!.said);
-      }
-    }
+    const said = await triedAs(c, open);
     await c.query('SET LOCAL SESSION AUTHORIZATION DEFAULT');
     // The clock went on: a command knows the time at which its transaction began, and what ends in between is one thing now and another then.
     const { rows: ending } = await c.query<{ id: string }>(`
@@ -1472,8 +1483,8 @@ export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 4
                                  OR a.authorized_at + make_interval(secs => v.resend_seconds) BETWEEN now() AND clock_timestamp())`, [book]);
     const still = (x: string) => !ending.some(({ id }) => x.endsWith(id));
     const named = told.payments.map((p) => `${p.next_action} ${p.instruction_id}`).filter(still);
-    const taken = [...tried].filter(([x, said]) => said === null && still(x)).map(([x]) => x);
-    for (const x of named) assert.ok(!tried.get(x), `a gateway is told to ${x}, and the command says: ${tried.get(x)}`);
+    const taken = [...said].filter(([x, why]) => why === null && still(x)).map(([x]) => x);
+    for (const x of named) assert.ok(!said.get(x), `a gateway is told to ${x}, and the command says: ${said.get(x)}`);
     const all = open.length < n && told.more.length === 0;
     if (all) sameThings(named, taken, 'a gateway is not told of everything that its commands take');
     const inQueue = queue.map((q) => `${q.step === 'AWAIT_DISPATCH' ? 'SEND' : q.step} ${q.id}`).filter(still)
@@ -1486,11 +1497,58 @@ export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 4
   }
 }
 
+/** What a gateway is told to do about the requests to players of one account, as collection_work shows it (0072). */
+export type RequestStep = 'SEND' | 'SEND_AGAIN' | 'REPORT' | 'EXPIRE';
+export interface RequestWork {
+  as_of: string; book_id: string; closed_by: string[]; more: RequestStep[];
+  requests: { intent_id: string; provider_execution_id: string; next_action: RequestStep; until: string | null }[];
+}
+const TRIED_REQUEST = tried({ SEND: `dispatch_collection(p_id, ${NEW_KEY})`, SEND_AGAIN: `dispatch_collection(p_id, ${NEW_KEY})`,
+                              REPORT: `record_collection_outcome(p_id, 'UNKNOWN')`, EXPIRE: 'expire_collection(p_id)' });
+/** The same of the requests to players (0072): each one that a gateway is told of is taken by the command of its step, and each other one that
+ *  has not ended is refused. No queue shows them. */
+export async function assertRequestWork(book: string, db: pg.Pool = admin, n = 40): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.collection_work') IS NOT NULL`, [], db)) return; // a database before 0072
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN');
+    const { rows: [r] } = await c.query<{ perimeter: string; gateway: string | null }>(GATEWAY, [book]);
+    if (!r?.gateway) return;
+    await c.query(TRIED_REQUEST);
+    const { rows: open } = await c.query<{ id: string; steps: RequestStep[] }>(`
+      SELECT id, steps FROM (
+        SELECT i.intent_id AS id, row_number() OVER (PARTITION BY i.state ORDER BY i.created_at, i.intent_id) AS place,
+               CASE i.state WHEN 'ACCEPTED' THEN ARRAY['SEND', 'EXPIRE'] WHEN 'UNKNOWN' THEN ARRAY['SEND_AGAIN'] ELSE ARRAY['REPORT'] END AS steps
+          FROM vr.collection_intent i
+         WHERE i.perimeter_id = $1 AND i.state IN ('ACCEPTED', 'DISPATCH_COMMITTED', 'UNKNOWN')) x WHERE place <= $2`, [r.perimeter, n]);
+    await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(r.gateway)}`);
+    const told = (await c.query<{ a: RequestWork }>(`SELECT vr_api.collection_work($1, '{}', 0, 1000) AS a`, [r.perimeter])).rows[0]!.a;
+    const said = await triedAs(c, open);
+    await c.query('SET LOCAL SESSION AUTHORIZATION DEFAULT');
+    // The clock went on: what ends in between is one thing now and another then.
+    const { rows: ending } = await c.query<{ id: string }>(`
+      SELECT i.intent_id AS id FROM vr.collection_intent i, vr.integration_in_force(i.perimeter_id) v
+       WHERE i.perimeter_id = $1 AND (i.open_until BETWEEN now() AND clock_timestamp()
+                                      OR i.sent_at + make_interval(secs => v.resend_seconds) BETWEEN now() AND clock_timestamp())`, [r.perimeter]);
+    const still = (x: string) => !ending.some(({ id }) => x.endsWith(id));
+    const named = told.requests.map((x) => `${x.next_action} ${x.intent_id}`).filter(still);
+    for (const x of named) assert.ok(!said.get(x), `a gateway is told to ${x}, and the command says: ${said.get(x)}`);
+    if (open.length < n && told.more.length === 0) {
+      sameThings(named, [...said].filter(([x, why]) => why === null && still(x)).map(([x]) => x),
+                 'a gateway is not told of every request that its commands take');
+    }
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
+}
+
 /** What the worker that asks a processor is told (contracts/open-questions.json). */
 export interface OpenQuestions { as_of: string; book_id: string; questions: Question[]; more: Question['about'][] }
 export type { Question };
 
-/** What a processor has to be asked about (0069): what waits in these queues of operations, and nothing else. */
+/** What a processor has to be asked about (0069): what waits in these queues of operations, and since 0072 the requests to players that were
+ *  handed out, or of which the books cannot know it after a restore, and that have no end. */
 const QUEUES = { UNKNOWN_RESULT: 'RESULT', FEE: 'FEE', COLLECTION: 'RELEASE' };
 export async function assertOpenQuestions(book: string, db: pg.Pool = admin): Promise<void> {
   if (!await scalar<boolean>(`SELECT to_regproc('vr_api.open_questions') IS NOT NULL`, [], db)) return; // a database before 0069
@@ -1507,11 +1565,16 @@ export async function assertOpenQuestions(book: string, db: pg.Pool = admin): Pr
                     WHERE $2::jsonb ? (q->>'queue')) AS queue
         FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book, JSON.stringify(QUEUES)]);
     if (!r?.recon) return;
+    const { rows: requests } = await scalar<boolean>(`SELECT to_regproc('vr_api.collection_work') IS NOT NULL`, [], c)
+      ? await c.query<{ x: string }>(`SELECT 'REQUEST ' || i.intent_id AS x FROM vr.collection_intent i, vr.authority_epoch e
+          WHERE i.perimeter_id = $1 AND i.ended_at IS NULL AND (i.sent_at IS NOT NULL OR i.authorization_epoch <> e.current_epoch)`, [r.perimeter])
+      : { rows: [] }; // a database before 0072
     await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(r.recon)}`);
     const { rows: [told] } = await c.query<{ a: OpenQuestions }>('SELECT vr_api.open_questions($1, p_limit => 1000) AS a', [r.perimeter]);
     const { questions, more } = told!.a;
     if (more.length > 0) return;
-    sameThings(questions.map((q) => `${q.about} ${q.subject_id}`), r.queue, 'the queue waits for other answers of the processor');
+    sameThings(questions.map((q) => `${q.about} ${q.subject_id}`), [...r.queue, ...requests.map(({ x }) => x)],
+               'the queue waits for other answers of the processor');
   } finally {
     await c.query('ROLLBACK');
     c.release();
@@ -1759,7 +1822,7 @@ export async function assertLists(book: string, db: pg.Pool = admin): Promise<vo
       assert.ok(!has_financial_exception || x.has_financial_exception, 'a list knows of a dispute that payment_status does not');
     }
     // The newest of each list are found by every name that they have, together with whatever else of the merchant has it (0070).
-    if (!await scalar<boolean>(`SELECT to_regproc('vr_api.find_payments') IS NOT NULL`, [], db)) return;
+    if (!await scalar<boolean>(`SELECT to_regproc('vr_api.find_payments') IS NOT NULL`, [], c)) return;
     const named = (await c.query<{ name: string; id: string; found_by: string[] }>(NAMES, [book])).rows;
     const newest = new Set((Object.keys(LISTS) as Listed[]).flatMap((kind) => r![kind].slice(0, 2)));
     for (const name of new Set(named.filter((x) => newest.has(x.id)).map((x) => x.name))) {

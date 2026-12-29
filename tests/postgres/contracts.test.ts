@@ -231,34 +231,46 @@ describe('contracts', () => {
                      commands(Object.values(queues).flatMap((q) => Object.entries(q.steps)).filter(([, s]) => s.owner === 'merchant')));
   });
 
-  test('what open_questions may answer equals contracts/open-questions.json, and each kind waits in a queue of operations', async () => {
-    const c = readJson<Record<'answer' | 'question', object> & { about: Record<string, { queue: string }> }>('contracts/open-questions.json');
+  test('what open_questions may answer equals contracts/open-questions.json, and each kind but the requests to players waits in a queue of '
+     + 'operations', async () => {
+    const c = readJson<Record<'answer' | 'question', object> & { about: Record<string, { queue: string | null }> }>('contracts/open-questions.json');
     const { list } = await row<{ list: string }>(`SELECT pg_get_functiondef(
-      'vr.open_questions_of_book(vr.book,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,integer)'::regprocedure) AS list`);
+      'vr.open_questions_of_book(vr.book,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,integer)'::regprocedure) AS list`);
     const names = [...list.slice(list.indexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
     assert.deepEqual(['as_of', 'book_id', ...names].sort(), [...Object.keys(c.answer), ...Object.keys(c.question)].sort());
     assert.deepEqual([...list.matchAll(/\(SELECT \d(?: AS kind)?, '([A-Z]+)'/g)].map((m) => m[1]!), Object.keys(c.about));
     const { queues } = readJson<{ queues: Record<string, object> }>('contracts/work-queue.json');
-    assert.deepEqual(Object.values(c.about).map((x) => x.queue).filter((q) => !(q in queues)), []);
+    assert.deepEqual(Object.entries(c.about).filter(([, { queue }]) => queue === null || !(queue in queues)).map(([about, { queue }]) => [about, queue]),
+                     [['REQUEST', null]]);
   });
 
-  test('what dispatch_work may answer equals contracts/dispatch-work.json, its steps take every command of the gateway, and among them are '
-     + 'those that the queue leaves to the gateway', async () => {
+  test('what dispatch_work and collection_work may answer equals contracts/dispatch-work.json and contracts/collection-work.json, their steps '
+     + 'take every command of the gateway, and among them are those that the queue leaves to the gateway', async () => {
     type Steps = Record<string, { owner?: string; commands: string[] }>;
-    const c = readJson<Record<'answer' | 'payment', object> & { next_action: Steps }>('contracts/dispatch-work.json');
-    const { list, granted } = await row<{ list: string; granted: string[] }>(`
-      SELECT pg_get_functiondef('vr.dispatch_work_of_book(vr.tenant,vr.book,timestamptz,timestamptz,uuid[],timestamptz,uuid,integer)'::regprocedure) AS list,
+    type Contract = Record<string, object> & { next_action: Steps };
+    const lists = { 'dispatch_work': ['payment', readJson<Contract>('contracts/dispatch-work.json')],
+                    'collection_work': ['request', readJson<Contract>('contracts/collection-work.json')] } as const;
+    const { granted, ...text } = await row<{ granted: string[] } & Record<string, string>>(`
+      SELECT ${Object.keys(lists).map((name) => `pg_get_functiondef(
+               'vr.${name}_of_book(vr.tenant,vr.book,timestamptz,timestamptz,uuid[],timestamptz,uuid,integer)'::regprocedure) AS ${name}`).join(', ')},
              ARRAY(SELECT p.proname::text FROM pg_proc p
                     WHERE p.pronamespace = 'vr_api'::regnamespace AND has_function_privilege('vr_rt_gateway', p.oid, 'EXECUTE') ORDER BY 1) AS granted`);
-    const names = [...list.slice(list.indexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
-    assert.deepEqual(['as_of', ...names].sort(), [...Object.keys(c.answer), ...Object.keys(c.payment)].sort());
-    assert.deepEqual([...new Set([...list.matchAll(/\(SELECT '([A-Z_]+)'/g)].map((m) => m[1]!))].sort(), Object.keys(c.next_action).sort());
-    // Those for requests to players (0071) take no payment.
-    assert.deepEqual([...Object.values(c.next_action).flatMap((s) => s.commands), 'dispatch_work'].sort(),
-                     granted.filter((g) => !g.includes('collection')));
+    for (const [name, [item, c]] of Object.entries(lists)) {
+      const list = text[name]!;
+      const names = [...list.slice(list.indexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
+      assert.deepEqual(['as_of', ...names].sort(), [...Object.keys(c.answer!), ...Object.keys(c[item]!)].sort(), name);
+      assert.deepEqual([...new Set([...list.matchAll(/\(SELECT '([A-Z_]+)'/g)].map((m) => m[1]!))].sort(), Object.keys(c.next_action).sort(), name);
+    }
+    const [payments, requests] = [lists.dispatch_work[1].next_action, lists.collection_work[1].next_action];
+    assert.deepEqual([...new Set([payments, requests].flatMap((x) => Object.values(x)).flatMap((s) => s.commands)), ...Object.keys(lists)].sort(), granted);
     const { queues } = readJson<{ queues: Record<string, { steps: Steps }> }>('contracts/work-queue.json');
     const left = Object.values(queues).flatMap((q) => Object.values(q.steps)).filter((s) => s.owner === 'gateway').flatMap((s) => s.commands);
-    assert.deepEqual(left.sort(), [...c.next_action.SEND!.commands, ...c.next_action.RELEASE_HOLD!.commands].sort());
+    assert.deepEqual(left.sort(), [...payments.SEND!.commands, ...payments.RELEASE_HOLD!.commands].sort());
+    // Whoever asks a player sends no money: of the reasons that close an account, the ones for money that goes out are left out.
+    const reasons = [...(await row<{ d: string }>(
+      `SELECT pg_get_functiondef('vr.closed_to_players(vr.tenant,vr.book,timestamptz)'::regprocedure) AS d`)).d.matchAll(/THEN '([A-Z_]+)' END/g)];
+    const { closed_by } = readJson<{ closed_by: object }>('contracts/merchant-position.json');
+    assert.deepEqual(reasons.map((m) => m[1]!), Object.keys(closed_by).filter((r) => r !== 'STATEMENTS'));
   });
 
   test('what an adapter has to know and to say equals contracts/integration.json', async () => {

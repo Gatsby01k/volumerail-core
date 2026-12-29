@@ -12,6 +12,9 @@
 //
 // A payment is a movement when it is executed. A processor that `setsAside` takes the money when the request arrives,
 // and gives it back if the payment fails: what it then says of an execution names the line that took the money.
+//
+// It also asks players for payments. A player who agrees pays, and that is a credit like any other: the callback about it
+// names the request that it answers, and the statement does not.
 
 import { randomBytes } from 'node:crypto';
 import { signatureHeader, type SigningKey } from '../../modules/notifications/signature.ts';
@@ -20,19 +23,25 @@ import type { Http, HttpAnswer, HttpRequest } from '../../modules/execution/adap
 export type Guarantee = 'SAME_REQUEST_ONCE' | 'REJECTION_IS_FINAL' | 'EXECUTION_IS_FINAL' | 'REFERENCE_IS_UNIQUE' | 'FEE_IS_BOUNDED'
   | 'STATEMENT_IS_COMPLETE' | 'CANCELLATION_IS_FINAL' | 'LOOKUP_IS_CONSISTENT';
 
-/** What happens to one request and to the payment it asks for. Without another word, all goes well and it costs nothing. */
+/** What happens to one request and to the payment it asks for, or to one that asks a player and to what the player pays. Without another
+ *  word, all goes well and it costs nothing. */
 export interface Course {
   /** A late request arrives when time passes; its sender hears nothing. */
   request?: 'arrives' | 'lost' | 'late';
   answer?: 'arrives' | 'lost';
   /** An answer from something on the way: the request never reached the processor. */
   stopped?: number;
-  /** What becomes of a payment that is new to the processor. A pending one is executed when time passes. */
+  /** What becomes of a payment that is new to the processor. A pending one is executed when time passes. A player who is asked pays, refuses,
+   *  or pays when time passes, unless the time of the request is over by then. */
   payment?: 'executed' | 'rejected' | 'pending';
   /** What it takes for the payment, in minor units, executed or not. */
   fee?: bigint;
-  /** What it debits, if not the amount that was asked for. */
+  /** What it debits, or what the player pays, if not the amount that was asked for. */
   debits?: bigint;
+  /** Who pays, if not the player who was asked. */
+  payer?: string;
+  /** The money of the player cannot be used until time passes. */
+  held?: boolean;
   /** How often the callback about its end is delivered. */
   callbacks?: number;
 }
@@ -69,6 +78,24 @@ interface Payout {
   hidden?: boolean;
 }
 
+/** A player who was asked for a payment. */
+interface Asked {
+  id: string;
+  request: string;
+  amount: bigint;
+  payer: string;
+  /** Until when the player may agree. */
+  until: string;
+  course: Course;
+  status: 'WAITING' | 'PAID' | 'DECLINED' | 'EXPIRED';
+  /** The payment. */
+  credit?: Movement;
+  /** A player who has refused and pays all the same when time passes. */
+  later?: boolean;
+  /** Not found by a query until time passes. */
+  hidden?: boolean;
+}
+
 export interface Delivery { headers: Record<string, string>; body: string }
 
 const PAGE = 3;
@@ -86,18 +113,19 @@ export class FakeProcessor implements Http {
   readonly setsAside: boolean;
   readonly movements: Movement[] = [];
   readonly payouts = new Map<string, Payout>();
-  /** Every payment request that reached it, by payment. */
+  readonly requests = new Map<string, Asked>();
+  /** Every payment request that reached it, by payment, and every request to a player. */
   readonly arrivals: string[] = [];
-  /** The courses of the next payment requests, one each; `usual` is the course of all others. */
+  /** The courses of the next requests of either kind, one each; `usual` is the course of all others. */
   readonly courses: Course[] = [];
-  usual: (payoutId: string) => Course = () => ({});
-  /** Payments and credits about which a query gets no answer. */
+  usual: (id: string) => Course = () => ({});
+  /** Payments, credits and requests to players about which a query gets no answer. */
   readonly silent = new Set<string>();
   /** Signs every callback; two keys while they are changed. */
   keys: SigningKey[] = [['k-1', randomBytes(32)]];
 
   private readonly events: { body: string; times: number }[] = [];
-  private late: { body: string; course: Course }[] = [];
+  private late: (() => void)[] = [];
   private numbered = 0;
   private readonly exports = new Map<string, string[]>();
   private readonly hidden = new Set<Movement>();
@@ -105,6 +133,8 @@ export class FakeProcessor implements Http {
   private readonly spent = new Set<Movement>();
   /** Credits whose money cannot be used until time passes, and how it says that it can. */
   private readonly pending = new Map<string, () => void>();
+  /** Which request each payment of a player answers. */
+  private readonly answered = new Map<Movement, string>();
 
   constructor(account: string, o: { breaks?: Guarantee[]; setsAside?: boolean } = {}) {
     this.account = account;
@@ -137,6 +167,11 @@ export class FakeProcessor implements Http {
     return this.movements.filter((m) => m.type === 'PAYOUT_RETURN' && m.payoutId === payoutId);
   }
 
+  /** What a player paid for one request. */
+  credits(requestId: string): Movement[] {
+    return [...this.answered].filter(([, x]) => x === requestId).map(([m]) => m);
+  }
+
   private move(type: MovementType, amount: bigint, about: Partial<Movement> = {}): Movement {
     // One that does not keep its references apart numbers them anew after every third.
     const ref = this.breaks.has('REFERENCE_IS_UNIQUE') ? `m-${String(this.numbered++ % 3).padStart(12, '0')}` : id('m');
@@ -155,10 +190,12 @@ export class FakeProcessor implements Http {
   }
 
   /** A payer pays and the processor takes its fee. The money can be used at once, or when time passes. */
-  collect(amount: bigint, fee = 0n, callbacks = 1, o: { pending?: boolean } = {}): Movement {
-    const m = this.move('COLLECTION', amount, { payer: id('payer') });
+  collect(amount: bigint, fee = 0n, callbacks = 1, o: { pending?: boolean; payer?: string; requestId?: string } = {}): Movement {
+    const m = this.move('COLLECTION', amount, { payer: o.payer ?? id('payer') });
+    if (o.requestId !== undefined) this.answered.set(m, o.requestId);
     const f = fee > 0n ? this.move('COLLECTION_FEE', -fee, { relatedId: m.id }) : null;
-    this.tell({ type: 'collection', movementId: m.id, amount: major(amount), payer: m.payer }, callbacks);
+    this.tell({ type: 'collection', movementId: m.id, amount: major(amount), payer: m.payer,
+                ...(o.requestId === undefined ? {} : { requestId: o.requestId }) }, callbacks);
     const release = (): void => this.tell({ type: 'collection.released', ...this.credit(m) }, callbacks);
     if (o.pending) this.pending.set(m.id, release);
     else release();
@@ -198,9 +235,13 @@ export class FakeProcessor implements Http {
     }
     for (const release of this.pending.values()) release();
     this.pending.clear();
+    for (const x of this.requests.values()) {
+      x.hidden = false;
+      if (x.status === 'WAITING' || x.later) this.decide(x, 'executed');
+    }
     const late = this.late;
     this.late = [];
-    for (const { body, course } of late) this.arrive(body, course);
+    for (const arrives of late) arrives();
   }
 
   private setAside(p: Payout): void {
@@ -268,6 +309,36 @@ export class FakeProcessor implements Http {
     return this.says(202, { payoutId: p.id, status: 'ACCEPTED' });
   }
 
+  /** A player is asked. One that does not know a request again asks once more. */
+  private ask(body: string, course: Course): HttpAnswer {
+    const r = JSON.parse(body) as { requestId: string; amount: string; payer: string; until: string };
+    this.arrivals.push(r.requestId);
+    const known = this.requests.get(r.requestId);
+    if (known && !this.breaks.has('SAME_REQUEST_ONCE')) {
+      return known.request === body ? this.says(200, { requestId: r.requestId, status: 'DUPLICATE_IGNORED' })
+        : this.says(409, { requestId: r.requestId, status: 'ID_REUSED' });
+    }
+    const x: Asked = { id: r.requestId, request: body, amount: minor(r.amount), payer: r.payer, until: r.until, course, status: 'WAITING',
+                       hidden: this.breaks.has('LOOKUP_IS_CONSISTENT') };
+    this.requests.set(x.id, x);
+    if (course.payment !== 'pending') this.decide(x, course.payment ?? 'executed');
+    return this.says(202, { requestId: x.id, status: 'ACCEPTED' });
+  }
+
+  /** The player pays or refuses, or the time of the request was over before that. */
+  private decide(x: Asked, how: 'executed' | 'rejected'): void {
+    delete x.later;
+    if (how === 'executed' && Date.now() < Date.parse(x.until)) {
+      x.status = 'PAID';
+      x.credit = this.collect(x.course.debits ?? x.amount, x.course.fee ?? 0n, x.course.callbacks ?? 1,
+                              { payer: x.course.payer ?? x.payer, requestId: x.id, pending: x.course.held });
+      return;
+    }
+    x.status = how === 'executed' ? 'EXPIRED' : 'DECLINED';
+    if (this.breaks.has('REJECTION_IS_FINAL') && how === 'rejected') x.later = true;
+    this.tell(this.asked(x), x.course.callbacks ?? 1);
+  }
+
   // --- what it tells ----------------------------------------------------------------------------
 
   private about(p: Payout): Record<string, unknown> {
@@ -276,6 +347,11 @@ export class FakeProcessor implements Http {
       ...(p.movementId === undefined ? {} : { movementId: p.movementId }), ...(p.fee === undefined ? {} : { fee: major(p.fee) }),
       ...(p.feeMovementId === undefined ? {} : { feeMovementId: p.feeMovementId }),
     };
+  }
+
+  private asked(x: Asked): Record<string, unknown> {
+    return { type: 'request', requestId: x.id, status: x.status, amount: major(x.credit?.amount ?? x.amount), payer: x.credit?.payer ?? x.payer,
+             ...(x.credit ? { movementId: x.credit.id } : {}) };
   }
 
   /** A credit, with what was taken for it. */
@@ -304,14 +380,23 @@ export class FakeProcessor implements Http {
   /** The network and the processor's interface in one. It rejects when no answer comes back. */
   async request(r: HttpRequest): Promise<HttpAnswer> {
     const url = new URL(r.path, 'http://fake-processor.invalid');
-    if (r.method === 'POST' && url.pathname === '/v1/payouts') {
-      const course = this.courses.shift() ?? this.usual((JSON.parse(r.body!) as { payoutId: string }).payoutId);
+    if (r.method === 'POST' && ['/v1/payouts', '/v1/requests'].includes(url.pathname)) {
+      const { payoutId, requestId } = JSON.parse(r.body!) as { payoutId?: string; requestId?: string };
+      const course = this.courses.shift() ?? this.usual((payoutId ?? requestId)!);
+      const arrives = (): HttpAnswer => (payoutId === undefined ? this.ask(r.body!, course) : this.arrive(r.body!, course));
       if (course.stopped !== undefined) return this.says(course.stopped, { error: 'NOT_PROCESSED' });
-      if (course.request === 'late') this.late.push({ body: r.body!, course });
+      if (course.request === 'late') this.late.push(arrives);
       if (course.request === 'late' || course.request === 'lost') throw new Error('no answer');
-      const a = this.arrive(r.body!, course);
+      const a = arrives();
       if (course.answer === 'lost') throw new Error('no answer');
       return a;
+    }
+    const about = /^\/v1\/requests\/([^/]+)$/.exec(url.pathname);
+    if (about && r.method === 'GET') {
+      const x = this.requests.get(decodeURIComponent(about[1]!));
+      if (this.silent.has(decodeURIComponent(about[1]!))) throw new Error('no answer');
+      if (!x || x.hidden) return this.says(404, { error: 'NOT_FOUND' });
+      return this.says(200, { account: this.account, currency: this.currency, ...this.asked(x) });
     }
     const of = /^\/v1\/payouts\/([^/]+)(\/cancel)?$/.exec(url.pathname);
     if (of) {

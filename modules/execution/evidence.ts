@@ -7,7 +7,8 @@
 // that is not known to be final or, after a restore, a debit of a payment that the backup did not have.
 //
 // A message can also be lost. A statement shows every movement, so the worker asks the processor for the rest: that a payment
-// failed or cost nothing, and that the money of a payer can be used. What is still open the kernel tells it (open_questions, 0069).
+// failed or cost nothing, that the money of a payer can be used, and whether a player who was asked has paid. What is still open the
+// kernel tells it (open_questions, 0069 and 0072).
 //
 // Whether evidence is refused is the kernel's answer. An error of a command says that it failed, or that nobody knows what
 // became of it, and nothing about the evidence, which stays open.
@@ -30,7 +31,7 @@ export interface Taken {
 
 export interface Asked {
   taken: Taken[];
-  /** A payment by its provider_execution_id, a credit by its reference. */
+  /** A payment or a request to a player by its provider_execution_id, a credit by its reference. */
   unanswered: { provider_execution_id?: string; movement_ref?: string; why: string }[];
 }
 
@@ -43,10 +44,10 @@ export interface Compared {
   waiting: number;
 }
 
-/** What the books do not know yet (contracts/open-questions.json): what became of a payment, what it cost, or whether the money of a payer
- *  can be used now. */
+/** What the books do not know yet (contracts/open-questions.json): what became of a payment, what it cost, whether the money of a payer
+ *  can be used now, or whether a player who was asked has paid. */
 export type Question = { subject_id: string; since: string } & (
-  | { about: 'RESULT' | 'FEE'; provider_execution_id: string; movement_ref: null }
+  | { about: 'RESULT' | 'FEE' | 'REQUEST'; provider_execution_id: string; movement_ref: null }
   | { about: 'RELEASE'; provider_execution_id: null; movement_ref: string });
 
 /** What the kernel says when it has recorded evidence: OPEN if the books do not hold it yet, nothing if nobody has proved it. */
@@ -74,7 +75,7 @@ export class EvidenceWorker {
   private readonly accountRef: string;
   private readonly questions: number;
   /** The last question of each kind that the kernel named, while more wait behind it. A worker that starts anew begins with the oldest. */
-  private last: Record<Question['about'], string | null> = { RESULT: null, FEE: null, RELEASE: null };
+  private last: Record<Question['about'], string | null> = { RESULT: null, FEE: null, RELEASE: null, REQUEST: null };
 
   /** `questions`: how many questions of each kind one round is about. Some of them stay open for days, so there may be many. */
   constructor(evidence: Kernel, recon: Kernel, account: { perimeter_id: string; account_ref: string }, o: { questions?: number } = {}) {
@@ -132,17 +133,19 @@ export class EvidenceWorker {
   /**
    * Asks the processor about payments that were sent and have not ended, and about those whose fee is not known: a payment that cost
    * nothing has no line in a statement that says so. Then about credits whose money cannot be used yet, because no statement shows
-   * when it can. A round is about a few of each kind: the next ones after the last round, and after the newest the oldest again. One
+   * when it can, and about players who were asked, because none shows that one has refused, or need say which request a credit
+   * answers. A round is about a few of each kind: the next ones after the last round, and after the newest the oldest again. One
    * that the processor does not answer about, or answers in words that the adapter or the kernel cannot read, proves nothing and does
    * not hold up the others. `due` leaves out what it is too early to ask about again.
    */
   async ask(adapter: Adapter, o: { due?: (q: Question) => boolean } = {}): Promise<Asked> {
     // A database that was restored may not know the payment behind which this round goes on. So the round after one that failed begins
     // with the oldest.
-    const { RESULT, FEE, RELEASE } = this.last;
-    this.last = { RESULT: null, FEE: null, RELEASE: null };
+    const { RESULT, FEE, RELEASE, REQUEST } = this.last;
+    this.last = { RESULT: null, FEE: null, RELEASE: null, REQUEST: null };
     const { questions, more } = await this.recon.call<{ questions: Question[]; more: Question['about'][] }>('open_questions', {
-      p_perimeter_id: this.perimeterId, p_result_after: RESULT, p_fee_after: FEE, p_release_after: RELEASE, p_limit: this.questions });
+      p_perimeter_id: this.perimeterId, p_result_after: RESULT, p_fee_after: FEE, p_release_after: RELEASE, p_request_after: REQUEST,
+      p_limit: this.questions });
     for (const about of more) this.last[about] = questions.findLast((q) => q.about === about)!.subject_id;
     const asked: Asked = { taken: [], unanswered: [] };
     for (const q of questions.filter((x) => o.due?.(x) ?? true)) {
@@ -152,7 +155,8 @@ export class EvidenceWorker {
       };
       let answer: Answer;
       try {
-        answer = await (q.about === 'RELEASE' ? adapter.queryCollection(q.movement_ref) : adapter.query(q.provider_execution_id));
+        answer = await (q.about === 'RELEASE' ? adapter.queryCollection(q.movement_ref)
+          : q.about === 'REQUEST' ? adapter.queryRequest(q.provider_execution_id) : adapter.query(q.provider_execution_id));
       } catch (err) {
         unanswered(err);
         continue;

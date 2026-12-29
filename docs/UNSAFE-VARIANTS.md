@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1069 killed, 64 held, 1133 in total.**
+**Result: every variant behaved as expected — 1110 killed, 65 held, 1175 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1148,6 +1148,48 @@ These variants show that these particular defects are detected. They do not show
 | U1131 | Whoever knows its id learns of a request of any merchant, or sends it | Nobody learns anything about another merchant | HELD | **HELD** |
 | U1132 | Whoever knows its id learns of a request of any merchant, or sends it, and row-level security does not hide it | Nobody learns anything about another merchant | KILLED | **KILLED** |
 | U1133 | What came for a request is found by reading every payment of a player | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
+| U1134 | A gateway is told to ask a player for an account that is closed | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1135 | A gateway is told to ask a player again for an account that is closed | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1136 | A gateway is told to ask a player when the time of the request is over | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1137 | A gateway is told to ask a player again when the time of the request is over | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1138 | After a restore a gateway is told to ask for what the lost database may have asked for | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1139 | After a restore a gateway is told to ask again for what was in doubt before | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1140 | A gateway is told to end a request that the lost database may have sent | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1141 | A gateway is told to end a request whose time is not over | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1142 | A gateway is told to ask a player through another integration than the request was written for | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1143 | A gateway is told to ask a player again through another integration than the first time | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1144 | A request to a player that a gateway has in its hands counts as left behind | What a gateway is told to do is what its command would do, and nothing else | KILLED | **KILLED** |
+| U1145 | A gateway is told to ask a player again for a day, whatever the processor guarantees | A request goes out again only if the processor is known to take the same one once, and while it does | KILLED | **KILLED** |
+| U1146 | A gateway is told to ask a player again when the processor no longer knows the first request | A request goes out again only if the processor is known to take the same one once, and while it does | KILLED | **KILLED** |
+| U1147 | A gateway is told to repeat a send that only its own notes know | A request goes out again only if the processor is known to take the same one once, and while it does | KILLED | **KILLED** |
+| U1148 | A request that a gateway has in its hands is named to it again | A gateway with many requests in its hands is told of the others | KILLED | **KILLED** |
+| U1149 | The request that ends last comes first | What ends first is named first, and whoever is told of a part learns that there is more | KILLED | **KILLED** |
+| U1150 | The answer does not say that more requests wait | What ends first is named first, and whoever is told of a part learns that there is more | KILLED | **KILLED** |
+| U1151 | A gateway that goes on behind a request in doubt is told of the ones before it again | A gateway goes through all requests in doubt, and the old ones do not hide the others | KILLED | **KILLED** |
+| U1152 | A gateway is told to ask players for a paused merchant | While no player may be asked the gateway is told why, and of nothing that its command would refuse | KILLED | **KILLED** |
+| U1153 | A gateway is told to ask players to pay into a frozen account | While no player may be asked the gateway is told why, and of nothing that its command would refuse | KILLED | **KILLED** |
+| U1154 | A gateway is told to ask players for a merchant whose agreement has ended | While no player may be asked the gateway is told why, and of nothing that its command would refuse | KILLED | **KILLED** |
+| U1155 | A gateway is told to ask players to pay to a processor whose agreement has ended | While no player may be asked the gateway is told why, and of nothing that its command would refuse | KILLED | **KILLED** |
+| U1156 | A gateway is told to ask players through a processor whose references are not known to be unique | While no player may be asked the gateway is told why, and of nothing that its command would refuse | KILLED | **KILLED** |
+| U1157 | What only stops money from going out also stops requests for money | Nothing that only concerns payouts keeps a player from paying | KILLED | **KILLED** |
+| U1158 | A gateway may ask about the requests of any merchant | Nobody learns anything about another merchant | HELD | **HELD** |
+| U1159 | A gateway may ask about the requests of any merchant, and row-level security does not hide them | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U1160 | A gateway goes on behind a request of another account | What a gateway goes on behind belongs to the account that it asks about | KILLED | **KILLED** |
+| U1161 | Requests that nobody has sent are found by reading all of them | What a command reads does not grow with what waits | KILLED | **KILLED** |
+| U1162 | Requests of before a restore are found by reading all that nobody has sent | What a command reads does not grow with what waits | KILLED | **KILLED** |
+| U1163 | Requests that were sent and have no end are found by reading every request | What a command reads does not grow with what waits | KILLED | **KILLED** |
+| U1164 | Nobody asks whether a player whom the processor has asked has paid | What the books do not know yet is asked about, and nothing else | KILLED | **KILLED** |
+| U1165 | After a restore nobody asks about the requests that the books take for unsent | What the books do not know yet is asked about, and nothing else | KILLED | **KILLED** |
+| U1166 | A worker that goes on behind a request is told of the older ones again | Every question is asked in its turn, however long others stay open | KILLED | **KILLED** |
+| U1167 | A worker goes on behind a request of another account | What a worker goes on behind belongs to the account that it asks about | KILLED | **KILLED** |
+| U1168 | A gateway cannot say that a request may have left which the books take for unsent | What the notes of a gateway know outlives the database | KILLED | **KILLED** |
+| U1169 | Time ends a request although the notes know that it may have left | What the notes of a gateway know outlives the database | KILLED | **KILLED** |
+| U1170 | The worker asks about a request to a player as if it were a payment | What the books do not know yet is asked about, and nothing else | KILLED | **KILLED** |
+| U1171 | Every round about requests begins with the oldest | Every question is asked in its turn, however long others stay open | KILLED | **KILLED** |
+| U1172 | A payment that names something else than a request of the kernel stops the worker | What a player paid is recorded, whatever it names | KILLED | **KILLED** |
+| U1173 | Every word about a request that was not paid counts as a refusal | Only the processor can say that no money comes, and only in the words that mean it | KILLED | **KILLED** |
+| U1174 | The processor is not told until when a player may agree | A player has the time that the merchant has set, and no more | KILLED | **KILLED** |
+| U1175 | Somebody whom the adapter does not know is asked all the same | A request goes to the player whom the merchant meant, or to nobody | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -12806,7 +12848,7 @@ Mirrors the foundation's control: Execution protocol, T4: "`ACCEPTED`/HTTP 200 c
 
 Edits:
 
-- `adapters/fake-processor/v1.ts: return a.status > 0 || said // UNSAFE: something answered`
+- `adapters/fake-processor/v1.ts: return a.status > 0 || said /* UNSAFE: something answered */`
 
 Probe `tests/postgres/processor.test.ts` › an answer that is lost, a request that is late and an error on the way: **failed**
 
@@ -13019,7 +13061,7 @@ Mirrors the foundation's control: Network boundary: "Database fencing prevents a
 
 Edits:
 
-- `modules/execution/sender.ts: await store.useKey(instructionId, last.key); // UNSAFE: the kernel gave it to us`
+- `modules/execution/sender.ts: await store.useKey(id, last.key); // UNSAFE: the kernel gave it to us`
 
 Probe `tests/postgres/processor.test.ts` › send it once, wherever they meet (the processor executes whatever arrives): **failed**
 
@@ -22185,7 +22227,7 @@ Mirrors the foundation's control: Safe retry and authority table, callback lost:
 
 Edits:
 
-- `vr.open_questions_of_book: ('ACKNOWLEDGED') /* UNSAFE */) AS s`
+- `vr.open_questions_of_book: ('ACKNOWLEDGED') /* UNSAFE */) AS s (state)`
 
 Probe `tests/postgres/open-questions.test.ts` › a payment from the moment it was sent until it has an end: **failed**
 
@@ -22211,7 +22253,7 @@ Mirrors the foundation's control: Safe retry and authority table, callback lost:
 
 Edits:
 
-- `vr.open_questions_of_book: ('UNKNOWN') /* UNSAFE */) AS s`
+- `vr.open_questions_of_book: ('UNKNOWN') /* UNSAFE */) AS s (state)`
 
 Probe `tests/postgres/open-questions.test.ts` › a payment from the moment it was sent until it has an end: **failed**
 
@@ -22383,7 +22425,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
       'FEE f2',
 +     'RELEASE c0',
 +     'RELEASE c1',
-+     'RELEASE',
+-     'RELEASE c2',
 ```
 
 ## U1087 — The answer does not say that more questions are open
@@ -22407,10 +22449,10 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
       'RESULT r1',
       'FEE f0',
 ...
-      'RELEASE c1',
+      'REQUEST q1',
 -     'FEE',
 -     'RELEASE',
--     'RESULT'
+-     'REQUEST',
 ```
 
 ## U1088 — The worker begins with the oldest questions each time
@@ -22442,7 +22484,7 @@ Mirrors the foundation's control: Safe retry and authority table, callback lost:
 Edits:
 
 - `modules/execution/evidence.ts: edited`
-- `modules/execution/evidence.ts: this.last = { RESULT: null, FEE: null, RELEASE: null }; // UNSAFE: only when the kernel has answered`
+- `modules/execution/evidence.ts: this.last = { RESULT: null, FEE: null, RELEASE: null, REQUEST: null }; // UNSAFE: only when the kernel has answered`
 
 Probe `tests/unit/evidence-worker.test.ts` › after a round that failed it begins with the oldest again: **failed**
 
@@ -22496,7 +22538,7 @@ Edits:
 Probe `tests/postgres/open-questions.test.ts` › a worker asks about one account of its own merchant: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR403 /go on behind a payment or a credit of this account/, but the command succeeded: {"more":[],"as_of":"<time>","book_id":"<uuid>","questions":[]}
+AssertionError [ERR_ASSERTION]: expected VR403 /go on behind a payment, a credit or a request of this account/, but the command succeeded: {"more":[],"as_of":"<time>","book_id":"<uuid>","questions":[]}
 ```
 
 ## U1094 — Payments whose fee is not known are found without an order
@@ -22795,7 +22837,7 @@ Mirrors the foundation's control: RB05: "If receipt completeness or provider his
 
 Edits:
 
-- `modules/execution/sender.ts: if (held.state === 'PREPARED' && last?.used) { // UNSAFE: a refused key was written behind it`
+- `modules/execution/sender.ts: if (held.state === way.unsent && last?.used) { // UNSAFE: a refused key was written behind it`
 
 Probe `tests/postgres/processor.test.ts` › also if the kernel had refused another send before the loss: **failed**
 
@@ -23191,4 +23233,978 @@ AssertionError [ERR_ASSERTION]: whoever asks about one request reads what every 
 +   ]
 -   []
   ]
+```
+
+## U1134 — A gateway is told to ask a player for an account that is closed
+
+Mirrors the foundation's control: Runbook of a pause and suspension (RB01): "Revoke undispatched authority".
+
+Edits:
+
+- `vr.collection_work_of_book: WHERE /* UNSAFE */ i.tenant_id = b.tenant_id AND i.perimeter_id = b.perimeter_id AND i.state = 'ACCEPTED'`
+
+Probe `tests/postgres/collection-work.test.ts` › while no player may be asked the answer says why: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      [
+        'PAUSED'
+      ],
+...
+        'REPORT taken',
++       'SEND asked'
+      ]
+    ],
+```
+
+## U1135 — A gateway is told to ask a player again for an account that is closed
+
+Mirrors the foundation's control: Runbook of a pause and suspension (RB01): "Revoke undispatched authority".
+
+Edits:
+
+- `vr.collection_work_of_book: WHERE /* UNSAFE */ i.tenant_id = b.tenant_id AND i.perimeter_id = b.perimeter_id AND i.state = 'UNKNOWN'`
+
+Probe `tests/postgres/collection-work.test.ts` › while no player may be asked the answer says why: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      [
+        'PAUSED'
+      ],
+...
+        'REPORT taken',
++       'SEND_AGAIN doubt'
+      ]
+    ],
+```
+
+## U1136 — A gateway is told to ask a player when the time of the request is over
+
+Edits:
+
+- `vr.collection_work_of_book: /* UNSAFE */ AND i.integration = v.integration`
+
+Probe `tests/postgres/collection-work.test.ts` › what ends first comes first, each step has a limit of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXPIRE later',
+    'EXPIRE late',
++   'SEND later',
++   'SEND late',
+    'SEND first',
+    'SEND second',
+    'SEND third',
+    'SEND_AGAIN doubt',
+    'SEND_AGAIN another'
+```
+
+## U1137 — A gateway is told to ask a player again when the time of the request is over
+
+Edits:
+
+- `vr.collection_work_of_book: AND (i.sent_at, i.intent_id) > (p_from, p_id) /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › a request in doubt goes out again only while the processor takes the same request once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody is asked after the time of the request
++ actual - expected
+
+  [
+    'SEND unsent',
+    'SEND_AGAIN x',
++   'SEND_AGAIN late'
+  ]
+```
+
+## U1138 — After a restore a gateway is told to ask for what the lost database may have asked for
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.collection_work_of_book: /* UNSAFE */ AND i.open_until > p_at`
+
+Probe `tests/postgres/collection-work.test.ts` › nobody is asked for what was made before, and time does not end it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [],
+    [
+      'REPORT taken',
++     'SEND asked',
+      'SEND fresh'
+    ]
+  ]
+```
+
+## U1139 — After a restore a gateway is told to ask again for what was in doubt before
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.collection_work_of_book: /* UNSAFE */ AND i.integration = v.integration`
+
+Probe `tests/postgres/collection-work.test.ts` › nobody is asked for what was made before, and time does not end it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [],
+    [
+      'REPORT taken',
+      'SEND fresh',
++     'SEND_AGAIN doubt'
+    ]
+  ]
+```
+
+## U1140 — A gateway is told to end a request that the lost database may have sent
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.collection_work_of_book: /* UNSAFE */ AND i.open_until <= p_at`
+
+Probe `tests/postgres/collection-work.test.ts` › nobody is asked for what was made before, and time does not end it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'PAUSED'
+    ],
+    [
++     'EXPIRE late',
+      'REPORT taken'
+    ]
+  ]
+```
+
+## U1141 — A gateway is told to end a request whose time is not over
+
+Edits:
+
+- `vr.collection_work_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › a request is named with the command that takes it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    book_id: '<uuid>',
+    closed_by: [],
+    more: [],
+    requests: [
+      {
+        intent_id: '<uuid>',
++       next_action: 'EXPIRE',
++       provider_execution_id: '<uuid>',
++       until: null
++     },
+```
+
+## U1142 — A gateway is told to ask a player through another integration than the request was written for
+
+Mirrors the foundation's control: Integration boundary: "Existing orders retain their tuple.".
+
+Edits:
+
+- `vr.collection_work_of_book: AND i.open_until > p_at /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › a request in doubt goes out again only while the processor takes the same request once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the account is open, and these two were written for another processor
++ actual - expected
+
+  [
+    [],
++   [
++     {
++       intent_id: '<uuid>',
++       next_action: 'SEND',
++       provider_execution_id: '<uuid>',
++       until: '<time>'
++     }
++   ]
+-   []
+```
+
+## U1143 — A gateway is told to ask a player again through another integration than the first time
+
+Mirrors the foundation's control: Integration boundary: "Existing orders retain their tuple.".
+
+Edits:
+
+- `vr.collection_work_of_book: AND i.authorization_epoch = v_epoch /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › a request in doubt goes out again only while the processor takes the same request once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the account is open, and these two were written for another processor
++ actual - expected
+
+  [
+    [],
++   [
++     {
++       intent_id: '<uuid>',
++       next_action: 'SEND_AGAIN',
++       provider_execution_id: '<uuid>',
++       until: '<time>'
++     }
++   ]
+-   []
+```
+
+## U1144 — A request to a player that a gateway has in its hands counts as left behind
+
+Mirrors the foundation's control: Network boundary: "non-idempotent POSTs have no blind automatic replay".
+
+Edits:
+
+- `vr.collection_work_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › a request is named with the command that takes it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the gateway that took it has it in its hands
++ actual - expected
+
++ [
++   {
++     intent_id: '<uuid>',
++     next_action: 'REPORT',
++     provider_execution_id: '<uuid>',
++     until: null
++   }
++ ]
+- []
+```
+
+## U1145 — A gateway is told to ask a player again for a day, whatever the processor guarantees
+
+Mirrors the foundation's control: Network boundary: "non-idempotent POSTs have no blind automatic replay".
+
+Edits:
+
+- `vr.collection_work_of_book: p_at - interval '1 day' /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › a request in doubt goes out again only while the processor takes the same request once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: what was never sent leaves for the first time
++ actual - expected
+
+  [
+    'SEND unsent',
++   'SEND_AGAIN x'
+  ]
+```
+
+## U1146 — A gateway is told to ask a player again when the processor no longer knows the first request
+
+Mirrors the foundation's control: Network boundary: "non-idempotent POSTs have no blind automatic replay".
+
+Edits:
+
+- `vr.collection_work_of_book: AND v_again_from IS NOT NULL /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › a request in doubt goes out again only while the processor takes the same request once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'SEND unsent',
++   'SEND_AGAIN x'
+  ]
+```
+
+## U1147 — A gateway is told to repeat a send that only its own notes know
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.collection_work_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › a send that only the notes of the gateway know is not permitted again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ [
++   {
++     intent_id: '<uuid>',
++     next_action: 'SEND_AGAIN',
++     provider_execution_id: '<uuid>',
++     until: '<time>'
++   }
++ ]
+- []
+```
+
+## U1148 — A request that a gateway has in its hands is named to it again
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.collection_work_of_book: AND i.integration = v.integration /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › what ends first comes first, each step has a limit of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     'SEND first',
+-     'SEND second',
+      'SEND_AGAIN another'
+    ],
+    [
+      'SEND'
+    ]
+```
+
+## U1149 — The request that ends last comes first
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.collection_work_of_book: PARTITION BY x.next_action ORDER BY x.due DESC /* UNSAFE */, x.intent_id`
+
+Probe `tests/postgres/collection-work.test.ts` › what ends first comes first, each step has a limit of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'EXPIRE late',
+    'EXPIRE later',
++   'SEND third',
++   'SEND second',
+-   'EXPIRE late',
+    'SEND first',
++   'SEND_AGAIN another',
+-   'SEND second',
+-   'SEND third',
+    'SEND_AGAIN doubt',
+```
+
+## U1150 — The answer does not say that more requests wait
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.collection_work_of_book: FILTER (WHERE false /* UNSAFE */)`
+
+Probe `tests/postgres/collection-work.test.ts` › what ends first comes first, each step has a limit of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'EXPIRE later',
+      'EXPIRE late',
+      'SEND first',
+...
+    ],
++   []
+-   [
+-     'SEND'
+```
+
+## U1151 — A gateway that goes on behind a request in doubt is told of the ones before it again
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.collection_work_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › what ends first comes first, each step has a limit of its own: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'EXPIRE later',
++     'SEND_AGAIN doubt'
+-     'SEND_AGAIN another'
+    ],
++   [
++     'SEND_AGAIN'
++   ]
+-   []
+  ]
+```
+
+## U1152 — A gateway is told to ask players for a paused merchant
+
+Mirrors the foundation's control: Runbook of a pause and suspension (RB01): "Revoke undispatched authority".
+
+Edits:
+
+- `vr.closed_to_players: NULL::text /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › while no player may be asked the answer says why: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     [],
+      [
+-       'PAUSED'
+-     ],
+-     [
+        'EXPIRE late',
+        'REPORT taken',
++       'SEND asked',
++       'SEND_AGAIN doubt'
+```
+
+## U1153 — A gateway is told to ask players to pay into a frozen account
+
+Mirrors the foundation's control: Runbook of a pause and suspension (RB01): "Revoke undispatched authority".
+
+Edits:
+
+- `vr.closed_to_players: NULL::text /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › while no player may be asked the answer says why: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      [
+        'PAUSED'
+      ],
+...
+    [
++     [],
+      [
+-       'STOPPED'
+```
+
+## U1154 — A gateway is told to ask players for a merchant whose agreement has ended
+
+Mirrors the foundation's control: Runbook of a pause and suspension (RB01): "Revoke undispatched authority".
+
+Edits:
+
+- `vr.closed_to_players: NULL::text /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › while no player may be asked the answer says why: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      [
+        'PAUSED'
+      ],
+...
+    [
++     [],
+      [
+-       'MERCHANT_ROLE'
+```
+
+## U1155 — A gateway is told to ask players to pay to a processor whose agreement has ended
+
+Mirrors the foundation's control: Runbook of a pause and suspension (RB01): "Revoke undispatched authority".
+
+Edits:
+
+- `vr.closed_to_players: NULL::text /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › while no player may be asked the answer says why: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      [
+        'PAUSED'
+      ],
+...
+    [
++     [],
+      [
+-       'FUND_HOLDER_ROLE'
+```
+
+## U1156 — A gateway is told to ask players through a processor whose references are not known to be unique
+
+Mirrors the foundation's control: Runbook of a pause and suspension (RB01): "Revoke undispatched authority".
+
+Edits:
+
+- `vr.closed_to_players: NULL::text /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › while no player may be asked the answer says why: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      [
+        'PAUSED'
+      ],
+...
+    [
++     [],
+      [
+-       'INTEGRATION'
+```
+
+## U1157 — What only stops money from going out also stops requests for money
+
+Mirrors the foundation's control: Pay-in: "Merchant creates intent; player authorizes at MNO; processor credits merchant's position".
+
+Edits:
+
+- `vr.collection_work_of_book: v_closed text[] := vr.closed_by(t, b, p_at); -- UNSAFE`
+
+Probe `tests/postgres/collection-work.test.ts` › what stops only money from going out does not stop a request for money: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   [],
+    [
++     'INTEGRATION',
++     'STATEMENTS'
+-     'SEND x'
+    ],
++   []
+  ]
+```
+
+## U1158 — A gateway may ask about the requests of any merchant
+
+Edits:
+
+- `vr_api.collection_work: /* UNSAFE */ AND x.book_class = 'SERVICING'`
+
+Held: row-level security on vr.book, forced on the kernel's owner, still shows a login only its own tenant's books.
+
+Probe `tests/postgres/collection-work.test.ts` › a gateway asks about one account of its own merchant: **passed**
+
+## U1159 — A gateway may ask about the requests of any merchant, and row-level security does not hide them
+
+Edits:
+
+- `vr_api.collection_work: /* UNSAFE */ AND x.book_class = 'SERVICING'`
+- `policy tenant_scope on vr.book: USING (true)`
+
+Probe `tests/postgres/collection-work.test.ts` › a gateway asks about one account of its own merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /funding perimeter is not in the caller's scope/, but the command succeeded: {"more":[],"as_of":"<time>","book_id":"<uuid>","requests":[],"closed_by":null}
+```
+
+## U1160 — A gateway goes on behind a request of another account
+
+Edits:
+
+- `vr_api.collection_work: /* UNSAFE */ AND i.sent_at IS NOT NULL`
+
+Probe `tests/postgres/collection-work.test.ts` › a gateway asks about one account of its own merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /goes on behind a request of this account that was sent/, but the command succeeded: {"more":[],"as_of":"<time>","book_id":"<uuid>","requests":[{"until":"<time>","intent_id":"<uuid>","next_action":"SEND","provider_execution_id":"<uuid>"}],"closed_by":[]}
+```
+
+## U1161 — Requests that nobody has sent are found by reading all of them
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.collection_intent_waiting`
+
+Probe `tests/postgres/bounded-reads.test.ts` › of the requests to players too a gateway and a worker are told of the first ones: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever is told of the first requests reads them all
++ actual - expected
+
++ [
++   'collection_work collection_intent'
++ ]
+- []
+```
+
+## U1162 — Requests of before a restore are found by reading all that nobody has sent
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.collection_intent_unsent`
+
+Probe `tests/postgres/bounded-reads.test.ts` › of the requests to players too a gateway and a worker are told of the first ones: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever is told of the first requests reads them all
++ actual - expected
+
++ [
++   'open_questions collection_intent'
++ ]
+- []
+```
+
+## U1163 — Requests that were sent and have no end are found by reading every request
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.collection_intent_open`
+
+Probe `tests/postgres/bounded-reads.test.ts` › of the requests to players too a gateway and a worker are told of the first ones: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever is told of the first requests reads them all
++ actual - expected
+
++ [
++   'collection_work collection_intent',
++   'collection_work collection_send',
++   'open_questions collection_intent'
++ ]
+- []
+```
+
+## U1164 — Nobody asks whether a player whom the processor has asked has paid
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: FROM (VALUES ('DISPATCH_COMMITTED'), ('UNKNOWN')) AS s (state) -- UNSAFE: it has the request`
+
+Probe `tests/postgres/open-questions.test.ts` › a player who was asked, from the moment the request was handed out: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: ACKNOWLEDGED
++ actual - expected
+
++ []
+- [
+-   {
+-     about: 'REQUEST',
+-     movement_ref: null,
+-     provider_execution_id: '<uuid>',
+-     since: '<time>',
+-     subject_id: '<uuid>'
+-   }
+- ]
+```
+
+## U1165 — After a restore nobody asks about the requests that the books take for unsent
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.open_questions_of_book: AND false /* UNSAFE */`
+
+Probe `tests/postgres/collection-work.test.ts` › nobody is asked for what was made before, and time does not end it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'REQUEST asked',
+    'REQUEST doubt',
+-   'REQUEST late',
+    'REQUEST taken'
+  ]
+```
+
+## U1166 — A worker that goes on behind a request is told of the older ones again
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.open_questions_of_book: /* UNSAFE */`
+
+Probe `tests/postgres/open-questions.test.ts` › the oldest first, at most so many of each kind: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'RESULT r0',
+      'RESULT r1',
+      'FEE f0',
+...
+      'RELEASE c2',
++     'REQUEST q0',
++     'REQUEST q1',
++     'REQUEST',
+```
+
+## U1167 — A worker goes on behind a request of another account
+
+Edits:
+
+- `vr_api.open_questions: WHERE x.intent_id = p_request_after AND x.tenant_id = c.tenant_id /* UNSAFE */;`
+
+Probe `tests/postgres/open-questions.test.ts` › a worker asks about one account of its own merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /go on behind a payment, a credit or a request of this account/, but the command succeeded: {"more":[],"as_of":"<time>","book_id":"<uuid>","questions":[{"about":"RELEASE","since":"<time>","subject_id":"<uuid>","movement_ref":"collection-<id>","provider_execution_id":null}]}
+```
+
+## U1168 — A gateway cannot say that a request may have left which the books take for unsent
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr_api.record_collection_outcome: IF x.state IN ('CANCELLED', 'NOT_ASKED', 'ACCEPTED' /* UNSAFE */) THEN`
+
+Probe `tests/postgres/asking-players.test.ts` › the processor says what became of it although nobody began a recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'ACCEPTED',
+-   'UNKNOWN',
+    false,
+    'VR412'
+  ]
+```
+
+## U1169 — Time ends a request although the notes know that it may have left
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `modules/execution/sender.ts: const left = false; // UNSAFE: the database knows best`
+
+Probe `tests/postgres/asking-players.test.ts` › time ends a request that nobody has sent: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_ASKED',
+    'NOT_ASKED',
++   'NOT_ASKED'
+-   'UNKNOWN'
+  ]
+```
+
+## U1170 — The worker asks about a request to a player as if it were a payment
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `modules/execution/evidence.ts: /* UNSAFE */`
+
+Probe `tests/unit/evidence-worker.test.ts` › each question goes to the processor under the name that it knows: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'query RESULT name',
+    'query FEE name',
+    'queryCollection RELEASE name',
++   'query REQUEST name'
+-   'queryRequest REQUEST name'
+  ]
+```
+
+## U1171 — Every round about requests begins with the oldest
+
+Mirrors the foundation's control: Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `modules/execution/evidence.ts: p_request_after: null, // UNSAFE: the others wait behind them`
+
+Probe `tests/unit/evidence-worker.test.ts` › each question goes to the processor under the name that it knows: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      p_fee_after: null,
+      p_limit: 1,
+      p_perimeter_id: 'p',
+...
+      p_release_after: 'RELEASE subject',
++     p_request_after: null,
+-     p_request_after: 'REQUEST subject',
+      p_result_after: 'RESULT subject'
+```
+
+## U1172 — A payment that names something else than a request of the kernel stops the worker
+
+Mirrors the foundation's control: Pay-in: "Merchant creates intent; player authorizes at MNO; processor credits merchant's position".
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: typeof v === 'string' ? v : null; // UNSAFE: the kernel will know it`
+
+Probe `tests/contract/adapter.test.ts` › PAID, DECLINED and EXPIRED are the only ends of a request to a player: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: order-77
++ actual - expected
+
+  [
+    [
+      'COLLECTION_CREDIT',
+      '1000',
+      'm-1',
++     'order-77',
+-     null,
+      '<hex>'
+    ]
+  ]
+```
+
+## U1173 — Every word about a request that was not paid counts as a refusal
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: } else if (provider_execution_id !== null) { // UNSAFE: it was not paid`
+
+Probe `tests/contract/adapter.test.ts` › PAID, DECLINED and EXPIRED are the only ends of a request to a player: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: WAITING
++ actual - expected
+
+  [
+    true,
++   [
++     'NO_EXECUTION',
++     null,
++     null,
++     '<uuid>',
++     null
++   ]
+  ]
+```
+
+## U1174 — The processor is not told until when a player may agree
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: method: r.method }); // UNSAFE: until whenever it likes`
+
+Probe `tests/contract/adapter.test.ts` › a request to a player names the player and until when: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'POST',
+      '/v1/requests',
+      {
+...
+        requestId: '<uuid>',
+-       until: '<time>'
+      }
+    ]
+```
+
+## U1175 — Somebody whom the adapter does not know is asked all the same
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: // UNSAFE: the processor will know`
+
+Probe `tests/contract/adapter.test.ts` › a payment that was written for another integration or in another currency does not leave: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: The input did not match the regular expression /nobody has told this adapter who the player is/. Input:
+
+'AssertionError [ERR_ASSERTION]: nothing is sent'
 ```

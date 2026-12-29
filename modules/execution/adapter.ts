@@ -25,9 +25,27 @@ export interface Instruction {
   reissue_of_order_id?: string;
 }
 
+/** The payload that dispatch_collection hands out: a player is asked for a payment (0071). */
+export interface PlayerRequest {
+  intent_id: string;
+  provider_execution_id: string;
+  perimeter_id: string;
+  integration: string;
+  direction: 'COLLECTION';
+  amount: string;
+  asset_id: string;
+  method: string;
+  /** Stands for the player. Only the adapter knows who that is. */
+  payer_ref: string;
+  /** Until when the player may be asked. What the processor offers for it is at most as long. */
+  open_until: string;
+  authorization_epoch: number;
+}
+
 /**
  * Whether the processor took a request: ACKNOWLEDGED only by its own word. An error, a refusal or silence is
- * UNKNOWN. None of them proves that the payment was not executed: that is evidence, and comes separately.
+ * UNKNOWN. None of them proves that the payment was not executed, or that the player was not asked: that is evidence,
+ * and comes separately.
  */
 export type Arrival = 'ACKNOWLEDGED' | 'UNKNOWN';
 
@@ -48,6 +66,7 @@ export interface Observation {
   asset_id: string;
   amount: string | null;
   movement_ref: string | null;
+  /** The payment, or the request to a player that a credit answers. Left out if it is no name that the kernel gave. */
   provider_execution_id: string | null;
   related_movement_ref: string | null;
   payer_ref: string | null;
@@ -96,6 +115,8 @@ export interface Adapter {
   readonly integration: string;
   /** Sends the request once. A repetition is another send, and needs another answer of authorize_send. */
   submit(instruction: Instruction): Promise<Arrival>;
+  /** Asks a player for a payment, once. A repetition is another send here too, and needs another answer of dispatch_collection. */
+  askPlayer(request: PlayerRequest): Promise<Arrival>;
   /** What a callback says. Nothing, if it says nothing that the kernel has a word for. */
   received(headers: Readonly<Record<string, string>>, body: string): Observation[];
   /** What the processor answers about a payment. No evidence while the payment has not ended, and none if it is not found. */
@@ -103,6 +124,9 @@ export interface Adapter {
   /** What the processor answers about a credit of a payer, by its reference: that the money can be used, and what was taken for
    *  it. No evidence while the money cannot be used, and none if the credit is not found. */
   queryCollection(movementRef: string): Promise<Answer>;
+  /** What the processor answers about a request to a player: the credit of the payment, or that none will come. No evidence while the
+   *  player may still pay, and none if it is not found. */
+  queryRequest(providerExecutionId: string): Promise<Answer>;
   /** The export of a period, whole or not at all. */
   statement(from: string, to: string): Promise<StatementExport>;
 }

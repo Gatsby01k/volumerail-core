@@ -1,0 +1,35 @@
+{
+  "$comment": "What vr_api.collection_work (migration 0072) answers a gateway about the requests to players (contracts/collection-intent.json) of one account of its merchant at a processor, all of one moment (as_of). It is for them what contracts/dispatch-work.json is for payments, by the same rules. requests are those for which one of the gateway's commands has something to do now, each with its step. The answer decides nothing: the command asks everything again under its locks, and may refuse a request about which something was heard in between. Each step has an order and a limit of its own. A gateway leaves out the requests that it has in its hands, at most 1000, and goes through those in doubt in turn: behind the last one that it was told of, and from the beginning when no more wait. Times are UTC. Source: Master Foundation v1.2.0, \"Execution gateway alone accesses outbound provider credentials\" and \"Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time\".",
+  "version": "p0-2026-12-29.5",
+  "answer": {
+    "as_of": "the time of the answer, by the clock of the database",
+    "book_id": "the book of this account",
+    "closed_by": "every reason why no player may be asked to pay into this account now, in the words of contracts/merchant-position.json; then no request is named for SEND or SEND_AGAIN. What stops only money from going out is not among them, as a late statement is",
+    "requests": "the requests that wait for the gateway, by their step and in its order",
+    "more": "the steps for which more requests wait than are named"
+  },
+  "request": {
+    "intent_id": "what the command takes",
+    "provider_execution_id": "the name under which the processor knows the request, to ask about it",
+    "next_action": "one of next_action",
+    "until": "when the step ends by itself: when the time of the request is over, or before that when the processor stops taking the same request once; null if it does not end"
+  },
+  "next_action": {
+    "SEND": {
+      "commands": ["dispatch_collection"],
+      "what": "the player may be asked for the first time. The request whose time ends first comes first"
+    },
+    "SEND_AGAIN": {
+      "commands": ["dispatch_collection"],
+      "what": "nobody knows whether the request arrived, and the processor takes the same request once: it may go out once more under another key, if the processor does not know it. The one that was sent first comes first"
+    },
+    "REPORT": {
+      "commands": ["record_collection_outcome"],
+      "what": "the request was handed out, and after the time that the gateway named nobody has said what became of it. If nobody knows, it is in doubt (UNKNOWN). The one that was sent first comes first"
+    },
+    "EXPIRE": {
+      "commands": ["expire_collection"],
+      "what": "its time was over before the player was asked: it ends, and nobody will ask. If the gateway's notes know of a send, the books were restored from before it, and the gateway says that instead (record_collection_outcome, UNKNOWN). The one whose time ended first comes first"
+    }
+  }
+}

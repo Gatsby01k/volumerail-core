@@ -12,7 +12,8 @@
 // Two more are about statements. In one an account has fifteen hundred periods behind it, and a thousand others have statements of
 // the same days, when a statement is compared and when a payment is made. In the other the processor gives the lines of five
 // hundred accounts the same names. In one PostgreSQL last looked at the payments when none was open. And in one eleven hundred payments
-// wait for each step of a gateway, which is told of sixteen of them, behind three hundred that it has to wait for.
+// wait for each step of a gateway, which is told of sixteen of them, behind three hundred that it has to wait for. So do the requests to
+// players in another.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -25,9 +26,9 @@ import {
   collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout,
   exportStatement, fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS,
   person, prefund, proposeBatch, proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination,
-  proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, recognize,
+  proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, provisioner, recognize,
   recordGroup, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, type Accepted, type Compared, type GatewayWork,
-  type MerchantWorld, type OpenQuestions, type Page, type Proposed, type StatementLine,
+  type MerchantWorld, type OpenQuestions, type Page, type Proposed, type RequestWork, type StatementLine,
 } from './harness.ts';
 
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
@@ -267,6 +268,8 @@ async function work(m: Merchant, payments: number): Promise<void> {
   const waiting = await m.w.gateway.call<GatewayWork>('dispatch_work', [m.w.perimeter]);
   assert.ok(waiting.payments.some((p) => p.next_action === 'RELEASE_HOLD' && p.instruction_id === late.instruction_id));
   await m.w.gateway.call('expire_hold', [late.instruction_id]);
+  const players = await m.w.gateway.call<RequestWork>('collection_work', [m.w.perimeter]);
+  assert.ok(players.requests.some((x) => x.next_action === 'EXPIRE' && x.intent_id === nobody.intent_id));
   await m.w.gateway.call('expire_collection', [nobody.intent_id]);
 }
 
@@ -693,6 +696,53 @@ describe('what a command reads', () => {
     const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
     t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [], 'a worker that is told of a hundred reads them all');
+  });
+
+  test('of the requests to players too a gateway and a worker are told of the first ones, and not by looking at all that are open', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    const { w } = m;
+    const since = await moment(db);
+    // The time of the first one is over. It is not made any older: a request of before the last recovery is asked about as well (0072).
+    const [, , left, doubt, paid] = [await askPlayer(w, { seconds: 1 }), await askPlayer(w), await askPlayer(w), await askPlayer(w), await askPlayer(w)];
+    await sleep(1_100);
+    for (const x of [left, doubt, paid]) await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+    await w.gateway.call('record_collection_outcome', [doubt.intent_id, 'UNKNOWN']);
+    await notExecuted(w, paid.provider_execution_id);
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    await db.query('VACUUM ANALYZE');
+    const work = (o: Record<string, unknown> = {}): Promise<RequestWork> =>
+      w.gateway.call('collection_work', { p_perimeter_id: w.perimeter, p_left_after_seconds: 0, ...o });
+    const ask = (o: Record<string, unknown> = {}): Promise<OpenQuestions> => w.recon.call('open_questions', { p_perimeter_id: w.perimeter, ...o });
+    const behind = (await work({ p_limit: 1000 })).requests.findLast((x) => x.next_action === 'SEND_AGAIN')!.intent_id;
+    /** Asks for the first questions again and again, and for those behind one in the middle. */
+    const askOften = async () => {
+      const { subject_id } = (await ask({ p_limit: 1000 })).questions.at(-1)!;
+      m.reads.counting = true;
+      for (let i = 0; i < 6; i++) for (const o of [{}, { p_request_after: subject_id }]) {
+        const { questions, more } = await ask(o);
+        assert.deepEqual([questions.length, more], [100, ['REQUEST']]);
+      }
+      m.reads.counting = false;
+    };
+
+    m.reads.counting = true;
+    for (let i = 0; i < 6; i++) {
+      const first = await work();
+      assert.deepEqual([first.requests.length, first.more], [64, ['EXPIRE', 'REPORT', 'SEND', 'SEND_AGAIN']]);
+      const last = await work({ p_again_after: behind });
+      assert.deepEqual([last.requests.filter((x) => x.next_action === 'SEND_AGAIN').length, last.more],
+                       [16, ['EXPIRE', 'REPORT', 'SEND', 'SEND_AGAIN']]);
+    }
+    m.reads.counting = false;
+    await askOften();
+    // After a recovery the lost books may have sent what these take for unsent, so the processor is asked about all of that as well.
+    await (await provisioner(name)).call('prov_advance_epoch');
+    await askOften();
+    const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [], 'whoever is told of the first requests reads them all');
   });
 
   test('a name of the bank is looked up, and not compared with the credits that have paid other settlements', async (t) => {

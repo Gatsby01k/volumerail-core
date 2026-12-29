@@ -23305,7 +23305,8 @@ AssertionError [ERR_ASSERTION]: whoever asks about one request, or about the new
     3,
 +   [
 +     'merchant_payments collection',
-+     'collection_intent_status collection'
++     'collection_intent_status collection',
++     'recognize_collection collection'
 +   ]
 -   []
   ]

@@ -18238,7 +18238,7 @@ Mirrors the foundation's control: Operational controls: "internal command API p9
 
 Edits:
 
-- `db/migrations/0077_restore_noticed.sql: EXISTS (SELECT 1 FROM vr.send_authorization z WHERE z.instruction_id = w.instruction_id) /* UNSAFE */`
+- `db/migrations/0079_never_arrived.sql: EXISTS (SELECT 1 FROM vr.send_authorization z WHERE z.instruction_id = w.instruction_id) /* UNSAFE */`
 
 Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
 
@@ -24264,7 +24264,7 @@ Edits:
 Probe `tests/postgres/open-questions.test.ts` › a worker asks about one account of its own merchant: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR403 /go on behind a payment, a credit or a request of this account/, but the command succeeded: {"more":[],"as_of":"<time>","book_id":"<uuid>","questions":[{"about":"RELEASE","since":"<time>","subject_id":"<uuid>","movement_ref":"collection-<id>","provider_execution_id":null}]}
+AssertionError [ERR_ASSERTION]: expected VR403 /go on behind a payment, a credit or a request of this account/, but the command succeeded: {"more":[],"as_of":"<time>","book_id":"<uuid>","questions":[{"about":"RELEASE","since":"<time>","subject_id":"<uuid>","movement_ref":"collection-<id>","not_found_through":null,"provider_execution_id":null}]}
 ```
 
 ## U1168 — A gateway cannot say that a request may have left which the books take for unsent

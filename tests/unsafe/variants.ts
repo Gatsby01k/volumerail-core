@@ -158,6 +158,7 @@ const T = {
   dispatchWork: 'tests/postgres/dispatch-work.test.ts', openQuestions: 'tests/postgres/open-questions.test.ts',
   settlementReturns: 'tests/postgres/settlement-returns.test.ts',
   lists: 'tests/postgres/merchant-lists.test.ts', named: 'tests/postgres/find-payments.test.ts',
+  intents: 'tests/postgres/collection-intents.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -953,6 +954,31 @@ const MAY_HAVE_COST = { file: T.openQuestions, test: 'a payment that is proven n
 const UNTIL_IT_CAN_BE_USED = { file: T.openQuestions, test: 'a credit until its money can be used' };
 const THE_OLDEST_FIRST = { file: T.openQuestions, test: 'the oldest first, at most so many of each kind' };
 const OF_ITS_OWN_MERCHANT = { file: T.openQuestions, test: 'a worker asks about one account of its own merchant' };
+// A merchant asks a player for a payment (0071).
+const ACCEPT_COLLECTION = 'vr_api.accept_collection(text,text,uuid,text,text,text,integer)';
+const CANCEL_COLLECTION = 'vr_api.cancel_collection(uuid)';
+const DISPATCH_COLLECTION = 'vr_api.dispatch_collection(uuid,text)';
+const RECOGNIZE_COLLECTION = 'vr_api.recognize_collection(uuid)';
+const EXPIRE_COLLECTION = 'vr_api.expire_collection(uuid)';
+const COLLECTION_OPEN = 'vr.require_collection_open(vr.tenant,vr.book)';
+const LOCK_INTENT = 'vr.lock_intent(uuid,uuid)';
+const ANSWERS_INTENT = 'vr.answers_intent(vr.observation,uuid)';
+const NO_PAYMENT = 'vr.no_payment_of_intent(vr.observation)';
+const INTENT_ANSWER = 'vr.intent_answer(uuid,uuid,timestamptz)';
+const PAY_IN = 'Pay-in: "Merchant creates intent; player authorizes at MNO; processor credits merchant\'s position"';
+
+const EXPIRED_SCREEN = 'Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense"';
+const ASKED_ONCE = { file: T.intents, test: 'it goes out once: a lost answer is given again under the same key' };
+const ASKED_IN_DOUBT = { file: T.intents, test: 'a first send in doubt is not handed out again under its own key' };
+const ASKED_AT_ONCE = { file: T.intents, test: 'the same request twice at the same time is one request' };
+const NOBODY_ASKED = { file: T.intents, test: 'nobody is asked after its time, by a paused merchant' };
+const NAMES_NO_REQUEST = { file: T.intents, test: 'money that names no request, or one that nobody knows, is recorded' };
+const WHAT_DIFFERS = { file: T.intents, test: 'what differs from the request is said' };
+const NOT_FINAL = { file: T.intents, test: 'a refusal that is not known to be final leaves it open whether money comes' };
+const FINAL_REFUSAL = { file: T.intents, test: 'a final refusal contradicts the money also when it is older' };
+const WHO_ASKS_PLAYERS = { file: T.intents, test: 'a key asks with the collection scope and looks with the read scope' };
+const ONE_OF_MANY_PLAYERS = { file: T.boundedReads, test: 'what came for one request is looked up' };
+const ASKED_BEFORE_RESTORE = { file: T.intents, test: 'it may have been sent in the time that the books lost' };
 // A payment is found by the name that somebody holds (0070).
 const FOUND_BY_NAME = 'vr.found_by_name(uuid,text,uuid,timestamptz)';
 const FIND_PAYMENTS = 'vr_api.find_payments(text)';
@@ -1048,7 +1074,7 @@ const releaseInFlight = (key: string, order: string, reservation: string) => `
      WHERE reservation_id = ${reservation};
     UPDATE vr.payment_order SET state = 'NOT_EXECUTED', updated_at = now() WHERE order_id = ${order};`;
 
-const LISTED: UnsafeVariant[] = [
+const LISTED_TO_0070: UnsafeVariant[] = [
   {
     id: 'U01',
     title: 'A second real debit after execution is answered as a replay',
@@ -14965,6 +14991,333 @@ const LISTED: UnsafeVariant[] = [
     expect: 'killed',
   },
 ];
+
+// What is newer. The type checker gives up on one list of so many.
+const LISTED_SINCE_0071: UnsafeVariant[] = [
+  {
+    id: 'U1109',
+    title: 'A request to a player is sent again through a processor that may ask the player twice',
+    property: 'A player is asked once for one payment',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `IF v_int.guarantees->>'SAME_REQUEST_ONCE' IS DISTINCT FROM 'YES' THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1110',
+    title: 'A request to a player is sent again when the processor no longer knows the first one',
+    property: 'A player is asked once for one payment',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `IF clock_timestamp() >= v_since + make_interval(secs => v_int.resend_seconds) THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1111',
+    title: 'A request in doubt is handed out again under the key of its first send',
+    property: 'A key gets its answer again only while nothing was reported under it',
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `AND (v_first OR x.state <> 'UNKNOWN') THEN`,
+      replace: `AND x.state <> 'UNKNOWN' /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_IN_DOUBT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1112',
+    title: 'A lost answer is given again after the time of the request',
+    property: 'What stops a request holds for whoever asks next, also under the same key',
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `IF clock_timestamp() >= x.open_until THEN`,
+      replace: `IF NOT v_replayed /* UNSAFE */ AND clock_timestamp() >= x.open_until THEN`,
+    }],
+    probes: [NOBODY_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1113',
+    title: 'A paused merchant and a frozen account still ask players',
+    property: 'What stops a request holds for whoever asks next, also under the same key',
+    edits: [{
+      kind: 'function', fn: COLLECTION_OPEN,
+      find: `  PERFORM vr.require_execution_authority(p_tenant, p_book);`,
+      replace: `  -- UNSAFE: no stop is asked for`,
+    }],
+    probes: [NOBODY_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1114',
+    title: 'A request goes out through another integration than it was written for',
+    property: 'What is known of one integration says nothing about another',
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `IF x.integration <> v_int.integration THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [NOBODY_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1115',
+    title: 'The same request at the same time is refused instead of answered',
+    property: 'The same key with the same request gets the same answer',
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION,
+      find: `    v_replay := vr.idem_lookup(c.tenant_id, 'accept_collection', p_idem_key, v_hash);
+    IF v_replay IS NOT NULL THEN
+      RETURN v_replay;
+    END IF;
+    RAISE`,
+      replace: `    RAISE /* UNSAFE */`,
+    }],
+    probes: [ASKED_AT_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1116',
+    title: 'A request from before a restore is sent',
+    property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `IF x.authorization_epoch <> v_epoch THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_BEFORE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1117',
+    title: 'A request from before a restore is taken back',
+    property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
+    edits: [{
+      kind: 'function', fn: CANCEL_COLLECTION,
+      find: `IF x.state <> 'ACCEPTED' OR x.authorization_epoch <> v_epoch THEN`,
+      replace: `IF x.state <> 'ACCEPTED' /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_BEFORE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1118',
+    title: 'A request from before a restore ends with its time',
+    property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
+    edits: [{
+      kind: 'function', fn: EXPIRE_COLLECTION,
+      find: `IF x.state <> 'ACCEPTED' OR x.authorization_epoch <> v_epoch THEN`,
+      replace: `IF x.state <> 'ACCEPTED' /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_BEFORE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1119',
+    title: 'A merchant is told that a request from before a restore was not sent',
+    property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
+    edits: [{
+      kind: 'function', fn: INTENT_ANSWER,
+      find: `    WHEN x.state = 'ACCEPTED' AND x.authorization_epoch <> (SELECT e.current_epoch FROM vr.authority_epoch e) THEN 'UNKNOWN'
+`,
+      replace: ``,
+    }],
+    probes: [ASKED_BEFORE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1120',
+    title: 'A merchant is told of its requests before it has resumed after a restore',
+    property: 'After a restore nobody is told anything about the books before the merchant has resumed',
+    edits: [{
+      kind: 'function', fn: INTENT_ANSWER,
+      find: `  PERFORM vr.require_resumed(p_tenant, 'what became of this request');`,
+      replace: `  -- UNSAFE: whether the merchant has resumed is not asked`,
+    }],
+    probes: [ASKED_BEFORE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1121',
+    title: 'Money that names a request which these books do not know is not recorded',
+    property: 'What a player paid is recorded, whatever the request',
+    foundation: PAY_IN,
+    edits: [{
+      kind: 'function', fn: ANSWERS_INTENT,
+      find: `  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;`,
+      replace: `  IF NOT FOUND THEN
+    RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = 'UNSAFE: an unknown request';
+  END IF;`,
+    }],
+    probes: [NAMES_NO_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1122',
+    title: 'A payment is said to answer a second request',
+    property: 'A payment answers the request that it names, and no other',
+    foundation: PAY_IN,
+    edits: [{
+      kind: 'function', fn: ANSWERS_INTENT,
+      find: `IF v_answers <> x.intent_id THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [NAMES_NO_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1123',
+    title: 'Only the first message about a payment can say which request it answers',
+    property: 'A payment answers the request that it names, and no other',
+    foundation: PAY_IN,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_COLLECTION,
+      find: `v_intent := vr.answers_intent(o, v_col.collection_id);`,
+      replace: `v_intent := v_col.intent_id; -- UNSAFE: a later message says nothing`,
+    }],
+    probes: [NAMES_NO_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1124',
+    title: 'A merchant is not told that somebody else has paid',
+    property: 'What came is held against what was asked for',
+    edits: [{
+      kind: 'function', fn: INTENT_ANSWER,
+      find: `CASE WHEN bool_or(c.payer_ref <> x.payer_ref) THEN 'PAYER' END`,
+      replace: `NULL /* UNSAFE */`,
+    }],
+    probes: [WHAT_DIFFERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1125',
+    title: 'The time of a request ends it although the player was asked',
+    property: 'Only the processor can say that no money comes',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: INTENT_ANSWER,
+      find: `WHEN x.state = 'ACCEPTED' AND p_at >= x.open_until THEN 'NOT_ASKED'`,
+      replace: `WHEN x.state <> 'PAID' /* UNSAFE */ AND p_at >= x.open_until THEN 'NOT_ASKED'`,
+    }],
+    probes: [NOBODY_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1126',
+    title: 'A request ends before its time',
+    property: 'A player has the whole time of a request',
+    edits: [{
+      kind: 'function', fn: EXPIRE_COLLECTION,
+      find: `IF clock_timestamp() < x.open_until THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [NOBODY_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1127',
+    title: 'A refusal that is not known to be final lets the merchant ask again',
+    property: 'Only the processor can say that no money comes',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: INTENT_ANSWER,
+      find: `CASE v_status WHEN 'NOT_PAID' THEN NOT vr.refusal_is_final(x) ELSE`,
+      replace: `CASE v_status WHEN 'NOT_PAID' THEN false /* UNSAFE */ ELSE`,
+    }],
+    probes: [NOT_FINAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U1128',
+    title: 'A refusal that the money has overtaken stands against it for good',
+    property: 'An older message that is not final gives way to the money',
+    edits: [{
+      kind: 'function', fn: NO_PAYMENT,
+      find: `IF NOT vr.refusal_is_final(x) AND o.received_at < (`,
+      replace: `IF false /* UNSAFE */ AND o.received_at < (`,
+    }],
+    probes: [NOT_FINAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U1129',
+    title: 'Every refusal of a request that was paid is put aside',
+    property: 'Evidence that contradicts the books waits for a person',
+    edits: [{
+      kind: 'function', fn: NO_PAYMENT,
+      find: `IF NOT vr.refusal_is_final(x) AND o.received_at < (`,
+      replace: `IF true /* UNSAFE */ OR o.received_at < (`,
+    }],
+    probes: [NOT_FINAL, FINAL_REFUSAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U1130',
+    title: 'A key that may only pay out asks players',
+    property: 'A key does only what its scopes name',
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION,
+      find: `vr.require_api_scope('collection')`,
+      replace: `vr.require_api_scope('payout') /* UNSAFE */`,
+    }],
+    probes: [WHO_ASKS_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1131',
+    title: 'Whoever knows its id learns of a request of any merchant, or sends it',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: LOCK_INTENT,
+      find: `WHERE i.intent_id = p_intent AND i.tenant_id = p_tenant FOR UPDATE`,
+      replace: `WHERE i.intent_id = p_intent /* UNSAFE */ FOR UPDATE`,
+    }, {
+      kind: 'function', fn: INTENT_ANSWER,
+      find: `WHERE i.intent_id = p_intent AND i.tenant_id = p_tenant;`,
+      replace: `WHERE i.intent_id = p_intent /* UNSAFE */;`,
+    }],
+    probes: [WHO_ASKS_PLAYERS],
+    expect: 'held',
+    heldBy: 'row-level security on the requests, forced on the kernel\'s owner, still shows a login only those of its own tenant',
+  },
+  {
+    id: 'U1132',
+    title: 'Whoever knows its id learns of a request of any merchant, or sends it, and row-level security does not hide it',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: LOCK_INTENT,
+      find: `WHERE i.intent_id = p_intent AND i.tenant_id = p_tenant FOR UPDATE`,
+      replace: `WHERE i.intent_id = p_intent /* UNSAFE */ FOR UPDATE`,
+    }, {
+      kind: 'function', fn: INTENT_ANSWER,
+      find: `WHERE i.intent_id = p_intent AND i.tenant_id = p_tenant;`,
+      replace: `WHERE i.intent_id = p_intent /* UNSAFE */;`,
+    }, { kind: 'policy', table: 'vr.collection_intent', policy: 'tenant_scope', using: 'true' }],
+    probes: [WHO_ASKS_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1133',
+    title: 'What came for a request is found by reading every payment of a player',
+    property: 'What a command reads does not grow with what its merchant has done before',
+    edits: [{ kind: 'index', index: 'vr.collection_of_intent' }],
+    probes: [ONE_OF_MANY_PLAYERS],
+    expect: 'killed',
+  },
+];
+
+const LISTED: UnsafeVariant[] = [...LISTED_TO_0070, ...LISTED_SINCE_0071];
 
 // Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).
 // For each of them: the approval ignores the epoch, or reads it without holding it, or its digest leaves it out.

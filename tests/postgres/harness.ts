@@ -1281,6 +1281,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertOpenQuestions(book, db);
   await assertFees(book, db);
   await assertLists(book, db);
+  await assertIntents(book, db);
   await assertFigures(book, db);
 }
 
@@ -1611,6 +1612,57 @@ const SETTLEMENTS_WENT = `
              FROM vr.obligation o WHERE o.settlement_batch_id = b.batch_id) AS lines
     FROM vr.settlement_batch b WHERE b.book_id = $1 ORDER BY b.approved_at DESC, b.batch_id DESC LIMIT 5`;
 
+/** What a merchant asks a player for (0071); `payer` stands for the player. */
+export interface Asked { intent_id: string; state: string; provider_execution_id: string; open_until: string; replayed: boolean; payer: string }
+export async function askPlayer(w: MerchantWorld, o: {
+  amount?: string; ref?: string; key?: string; method?: string; payer?: string; seconds?: number; book?: string; k?: Kernel;
+} = {}): Promise<Asked> {
+  const payer = o.payer ?? sha(`payer-${uid()}`);
+  const x = await (o.k ?? w.api).call<Omit<Asked, 'payer'>>('accept_collection', [o.key ?? `idem-${uid()}`, o.ref ?? `request-${uid()}`,
+    o.book ?? w.book, o.amount ?? '100', o.method ?? 'MTN_MOMO_GH', payer, o.seconds ?? 900]);
+  return { ...x, payer };
+}
+/** What is told of it (contracts/collection-intent.json). */
+export interface IntentTold {
+  intent_id: string; merchant_ref: string; as_of: string; book_id: string; asset_id: string; amount: string; method: string; payer_ref: string;
+  recorded_at: string; open_until: string; asked_at: string | null; status: string; received: string;
+  payments: { collection_id: string; state: string; amount: string; refundable: string; intent_id: string }[];
+  differs: string[]; may_still_arrive: boolean; next_action: string; next_action_by: string | null;
+}
+/** What a merchant's own key is told of its last requests, against the evidence that names them. No journal knows a request. */
+export async function assertIntents(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.collection_intent_status') IS NOT NULL`, [], db)) return; // a database before 0071
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const { rows } = await c.query<{ key: string | null; id: string; sent: boolean; refused: boolean; journals: number; paid: [string, string][] }>(`
+      SELECT (SELECT ${READER} FROM vr.tenant t WHERE t.tenant_id = b.tenant_id) AS key, i.intent_id AS id,
+             EXISTS (SELECT 1 FROM vr.collection_send s WHERE s.intent_id = i.intent_id) AS sent,
+             'NO_EXECUTION' = ANY (e.assertions) AS refused, (SELECT count(*)::int FROM vr.journal j WHERE j.reference_id = i.intent_id) AS journals,
+             (SELECT coalesce(jsonb_agg(jsonb_build_array(p.collection_id, p.amount::text) ORDER BY p.created_at, p.collection_id), '[]')
+                FROM vr.collection p WHERE p.perimeter_id = i.perimeter_id AND p.movement_ref = ANY (e.credits)) AS paid
+        FROM vr.book b JOIN vr.collection_intent i USING (perimeter_id), LATERAL (
+             SELECT coalesce(array_agg(o.assertion), '{}') AS assertions, array_agg(o.movement_ref) AS credits
+               FROM vr.observation o JOIN vr.inbox x USING (observation_id)
+              WHERE o.perimeter_id = i.perimeter_id AND o.provider_execution_id = i.provider_execution_id AND x.state = 'DONE') e
+       WHERE b.book_id = $1 ORDER BY i.created_at DESC, i.intent_id LIMIT 5`, [book]);
+    for (const x of rows) {
+      assert.equal(x.journals, 0, 'a request to a player is in the ledger');
+      if (!x.key) continue;
+      const a = await toldTo<IntentTold>(c, x.key, `collection_intent_status('${x.id}')`);
+      assert.deepEqual(a.payments.map((p) => [p.collection_id, p.amount]), x.paid, 'a request is not told of the payments that name it');
+      assert.equal(a.received, String(x.paid.reduce((n, [, amount]) => n + BigInt(amount), 0n)), 'what came for a request');
+      const possible = x.paid.length > 0 ? ['PAID'] : x.refused ? ['NOT_PAID', 'CANCELLED', 'NOT_ASKED'] : x.sent ? ['ASKED', 'UNKNOWN']
+        : ['ACCEPTED', 'CANCELLED', 'NOT_ASKED', 'UNKNOWN'];
+      assert.ok(possible.includes(a.status), `a request is said to be ${a.status}, and the evidence says ${possible.join(' or ')}`);
+      assert.ok(a.next_action !== 'ASK_AGAIN' || !a.may_still_arrive, 'a player is to be asked again while money may still come');
+    }
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
+}
+
 /** What find_payments (0070) says of a payment that has a name: its account, which of its names it is, and the line of its list. */
 export interface Found { kind: Listed; found_by: string[]; book_id: string; asset_id: string; payment: Record<string, unknown> }
 /** Every name of everything that the merchant of a book has. A movement belongs to the payment that the processor named with it. */
@@ -1820,9 +1872,13 @@ export async function assertFigures(book: string, db: pg.Pool = admin): Promise<
 
 /** What became of all that is known about a book's account (0056), against the books. Each verified observation is kept once, and no
  *  other. If it is done, the books have what it says, or had it before two people corrected them; or the payment ended after it was
- *  said. If it is open or closed, nothing but such a correction has changed the books with it. */
+ *  said, or the request to a player that it is about has ended (0071). If it is open or closed, nothing but such a correction has changed
+ *  the books with it. */
 export async function assertEvidence(book: string, db: pg.Pool = admin): Promise<void> {
   if (!await scalar<boolean>(`SELECT to_regclass('vr.inbox') IS NOT NULL`, [], db)) return; // a database before 0056
+  const ended = await scalar<boolean>(`SELECT to_regclass('vr.collection_intent') IS NOT NULL`, [], db) ? `
+                       OR EXISTS (SELECT 1 FROM vr.collection_intent q WHERE q.perimeter_id = o.perimeter_id
+                                     AND q.provider_execution_id = o.provider_execution_id AND q.ended_at IS NOT NULL)` : '';
   const wrong = await db.query(
     `SELECT o.assertion, o.authenticity, x.state, x.code, y.*
        FROM vr.book b JOIN vr.observation o ON o.perimeter_id = b.perimeter_id
@@ -1845,7 +1901,7 @@ export async function assertEvidence(book: string, db: pg.Pool = admin): Promise
                             WHERE k.book_id = b.book_id AND k.evidence_observation_id = o.observation_id) AS corrected_the_books,
               CASE o.assertion
                 WHEN 'NO_EXECUTION' THEN i.terminal_at IS NOT NULL
-                       OR EXISTS (SELECT 1 FROM vr.debit_correction k WHERE k.instruction_id = i.instruction_id)
+                       OR EXISTS (SELECT 1 FROM vr.debit_correction k WHERE k.instruction_id = i.instruction_id)${ended}
                 WHEN 'COLLECTION_RELEASE' THEN EXISTS (SELECT 1 FROM vr.collection c WHERE c.perimeter_id = o.perimeter_id
                        AND c.movement_ref = o.related_movement_ref AND c.state = 'AVAILABLE'
                        AND (c.amount = o.amount OR EXISTS (SELECT 1 FROM vr.collection_correction k WHERE k.collection_id = c.collection_id
@@ -2250,7 +2306,10 @@ const UNDER_THE_LOCK = `
       PERFORM vr.require_same_debit(m, o);
     ELSIF m.classification <> (CASE o.assertion WHEN 'PREFUND_RECEIPT' THEN 'PREFUND' ELSE 'COLLECTION' END)
        OR EXISTS (SELECT 1 FROM vr.collection x WHERE x.perimeter_id = o.perimeter_id AND x.movement_ref = o.movement_ref
-                     AND x.payer_ref <> o.payer_ref) THEN
+                     AND x.payer_ref <> o.payer_ref)
+       -- What names another request than the first report did, or one at last, says something new (0071).
+       OR o.provider_execution_id IS DISTINCT FROM (SELECT f.provider_execution_id FROM vr.observation f
+                                                     WHERE f.observation_id = m.first_observation_id) THEN
       RETURN NULL;
     END IF;
     RETURN m;

@@ -18,9 +18,11 @@ export const COMMANDS = [
   // api
   'register_beneficiary', 'accept_payout', 'accept_refund', 'cancel_order', 'approve_payout', 'reject_payout',
   'payout_headroom', 'payment_status', 'merchant_position', 'merchant_work', 'merchant_fees',
-  'collection_status', 'settlement_status', 'merchant_payments', 'find_payments', 'payment_figures',
+  'collection_status', 'settlement_status', 'merchant_payments', 'find_payments',
+  'accept_collection', 'cancel_collection', 'collection_intent_status', 'payment_figures',
   // gateway
   'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold', 'dispatch_work',
+  'dispatch_collection', 'record_collection_outcome', 'expire_collection',
   // evidence
   'record_observation', 'record_observations', 'record_statement',
   // reconciliation

@@ -127,6 +127,31 @@ describe('contracts', () => {
     assert.deepEqual(Object.fromEntries(documented), Object.fromEntries(possible));
   });
 
+  test('what collection_intent_status may answer equals contracts/collection-intent.json', async () => {
+    const c = readJson<Record<'request' | 'answer' | 'status' | 'differs' | 'next_action' | 'next_action_by', Record<string, string>>>(
+      'contracts/collection-intent.json');
+    const { body } = await row<{ body: string }>(
+      `SELECT pg_get_functiondef('vr.intent_answer(uuid,uuid,timestamptz)'::regprocedure) AS body`);
+    /** The words of the CASE, or of the list, that begins after `from`. */
+    const said = (from: string, to: string) => {
+      const at = body.indexOf(from);
+      assert.ok(at >= 0, `intent_answer no longer says ${from}`);
+      return [...body.slice(at, body.indexOf(to, at)).matchAll(/(?:THEN|ELSE)\s+'([A-Z_]+)'/g)].map((m) => m[1]!);
+    };
+    const { d } = await row<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint
+      WHERE conrelid = 'vr.collection_intent'::regclass AND conname = 'collection_intent_state_check'`);
+    const states = [...d.matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]!).filter((x) => !['DISPATCH_COMMITTED', 'ACKNOWLEDGED'].includes(x));
+    const equal = (words: string[], documented: object) => assert.deepEqual([...new Set(words)].sort(), Object.keys(documented).sort());
+    equal([...said('v_status :=', 'END;'), ...states], c.status);
+    equal(said('array_remove(', 'NULL) AS differs'), c.differs);
+    equal(said('v_next :=', 'END;'), c.next_action);
+    equal(said(`'next_action_by',`, 'END)'), c.next_action_by);
+    equal([...body.slice(body.lastIndexOf('RETURN jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!), c.answer);
+    const { names } = await row<{ names: string[] }>(
+      `SELECT proargnames AS names FROM pg_proc WHERE proname = 'accept_collection' AND pronamespace = 'vr_api'::regnamespace`);
+    assert.deepEqual(names, Object.keys(c.request).filter((k) => !k.startsWith('$')).map((k) => `p_${k}`));
+  });
+
   test('what find_payments may answer equals contracts/merchant-lists.json', async () => {
     const c = readJson<Record<'found' | 'found_by', object>>('contracts/merchant-lists.json');
     const { body } = await row<{ body: string }>(
@@ -228,7 +253,9 @@ describe('contracts', () => {
     const names = [...list.slice(list.indexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
     assert.deepEqual(['as_of', ...names].sort(), [...Object.keys(c.answer), ...Object.keys(c.payment)].sort());
     assert.deepEqual([...new Set([...list.matchAll(/\(SELECT '([A-Z_]+)'/g)].map((m) => m[1]!))].sort(), Object.keys(c.next_action).sort());
-    assert.deepEqual([...Object.values(c.next_action).flatMap((s) => s.commands), 'dispatch_work'].sort(), granted);
+    // Those for requests to players (0071) take no payment.
+    assert.deepEqual([...Object.values(c.next_action).flatMap((s) => s.commands), 'dispatch_work'].sort(),
+                     granted.filter((g) => !g.includes('collection')));
     const { queues } = readJson<{ queues: Record<string, { steps: Steps }> }>('contracts/work-queue.json');
     const left = Object.values(queues).flatMap((q) => Object.values(q.steps)).filter((s) => s.owner === 'gateway').flatMap((s) => s.commands);
     assert.deepEqual(left.sort(), [...c.next_action.SEND!.commands, ...c.next_action.RELEASE_HOLD!.commands].sort());

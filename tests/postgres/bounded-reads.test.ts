@@ -21,7 +21,7 @@ import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kerne
 import { moment, repeat, type Span } from './history.ts';
 import { Reads } from './reads.ts';
 import {
-  admin, adminFor, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary, bound,
+  admin, adminFor, askPlayer, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary, bound,
   collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout,
   exportStatement, fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS,
   person, prefund, proposeBatch, proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination,
@@ -145,6 +145,17 @@ async function pay(m: Merchant): Promise<void> {
   await asked(refund);
   await w.api.call('collection_status', [c.collectionId]);
   for (const name of [refund.provider_execution_id, c.movementRef, refund.order_id]) await w.api.call('find_payments', [name]);
+  // Three players are asked: one pays, one does not, and the merchant changes its mind about the third.
+  const [pays, refuses, spared] = [await askPlayer(w), await askPlayer(w), await askPlayer(w)];
+  await w.api.call('cancel_collection', [spared.intent_id]);
+  for (const x of [pays, refuses]) {
+    await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+    await w.gateway.call('record_collection_outcome', [x.intent_id, 'ACKNOWLEDGED']);
+  }
+  await w.recon.call('recognize_collection', [await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '100', movementRef: `collection-${uid()}`,
+                                                                 payerRef: pays.payer, providerExecutionId: pays.provider_execution_id })]);
+  await notExecuted(w, refuses.provider_execution_id);
+  for (const x of [pays, refuses, spared]) await w.api.call('collection_intent_status', [x.intent_id]);
   // The first page, the next one and the last one of each list.
   for (const kind of ['PAYOUT', 'REFUND', 'COLLECTION']) await pages(w, kind);
 }
@@ -244,7 +255,7 @@ async function show(m: Merchant): Promise<void> {
 /** An hour of a merchant. One payout is not sent in time. */
 async function work(m: Merchant, payments: number): Promise<void> {
   await prefund(m.w, '50');
-  const late = await payout(m.w, { amount: '50', holdSeconds: 1 });
+  const [late, nobody] = [await payout(m.w, { amount: '50', holdSeconds: 1 }), await askPlayer(m.w, { seconds: 1 })];
   const expired = sleep(1_100);
   for (let i = 0; i < payments; i++) await pay(m);
   await review(m);
@@ -256,6 +267,7 @@ async function work(m: Merchant, payments: number): Promise<void> {
   const waiting = await m.w.gateway.call<GatewayWork>('dispatch_work', [m.w.perimeter]);
   assert.ok(waiting.payments.some((p) => p.next_action === 'RELEASE_HOLD' && p.instruction_id === late.instruction_id));
   await m.w.gateway.call('expire_hold', [late.instruction_id]);
+  await m.w.gateway.call('expire_collection', [nobody.intent_id]);
 }
 
 /** The worker takes evidence that the kernel can act on or not, asks again about all that is open, and a person ends what stays. */
@@ -342,8 +354,8 @@ async function readTooMuch(m: Merchant, command: Command, t: { diagnostic: (mess
   return read.filter(([, n]) => n > most).map(([table]) => table).sort();
 }
 
-/** What counts here is how much is read, and not how long that takes: on a computer that has other work it took more than two minutes. */
-const LONG = { timeout: 300_000 };
+/** What counts here is how much is read, and not how long that takes: on a computer that has other work it took more than five minutes. */
+const LONG = { timeout: 900_000 };
 
 describe('what a command reads', () => {
   test('does not grow with what the merchant has done before, nor with what others have: at most a thousand rows of a table, '
@@ -701,6 +713,32 @@ describe('what a command reads', () => {
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [], 'whoever looks for one name reads what every other one has');
   });
 
+  test('what came for one request is looked up, and not among everything that other players have paid', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    const { w } = m;
+    const paid = async (): Promise<string> => {
+      const x = await askPlayer(w);
+      await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+      await w.recon.call('recognize_collection', [await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '100', movementRef: `credit-${uid()}`,
+                                                                     payerRef: x.payer, providerExecutionId: x.provider_execution_id })]);
+      return x.intent_id;
+    };
+    const since = await moment(db);
+    await paid();
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    await db.query('VACUUM ANALYZE');
+
+    m.reads.counting = true;
+    const { received } = await w.api.call<{ received: string }>('collection_intent_status', [await paid()]);
+    m.reads.counting = false;
+    const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual([received, most.filter(([, n]) => n > LIMIT).map(([what]) => what)], ['100', []],
+                     'whoever asks about one request reads what every player has paid');
+  });
+
   test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT, and no server '
      + 'compiles it', async () => {
     const functions = async (where: string) => (await admin.query<{ name: string }>(
@@ -728,12 +766,12 @@ describe('what a command reads', () => {
       'notification_channel', 'order_day', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
       'statement_progress', 'tenant',
     ]);
-    // The indexes hold the deliveries of a channel, and the statements and the evidence of an account, in the order in which they are
-    // looked for.
+    // The indexes hold the deliveries of a channel, and the statements, the evidence and the requests to players of an account, in the order in
+    // which they are looked for.
     const others = (await admin.query<{ name: string }>(
       `SELECT c.relname || '.' || a.attname AS name FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
         WHERE c.relnamespace = 'vr'::regnamespace AND a.attname <> 'tenant_id' AND a.attoptions::text[] @> ARRAY['n_distinct=1'] ORDER BY 1`)).rows;
     assert.deepEqual(others.map((x) => x.name),
-      ['inbox.perimeter_id', 'journal.book_id', 'notification_delivery.channel_id', 'statement.perimeter_id']);
+      ['collection_intent.perimeter_id', 'inbox.perimeter_id', 'journal.book_id', 'notification_delivery.channel_id', 'statement.perimeter_id']);
   });
 });

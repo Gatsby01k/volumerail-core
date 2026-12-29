@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1045 killed, 63 held, 1108 in total.**
+**Result: every variant behaved as expected — 1069 killed, 64 held, 1133 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1123,6 +1123,31 @@ These variants show that these particular defects are detected. They do not show
 | U1106 | A payment of any merchant is found by its name, and row-level security does not hide it | Nobody learns anything about another merchant | KILLED | **KILLED** |
 | U1107 | Which settlements a credit of the bank has paid is found by reading them all | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
 | U1108 | The sender looks at the last of its keys only | A key that is marked as used means that the request may have left, whatever the database knows | KILLED | **KILLED** |
+| U1109 | A request to a player is sent again through a processor that may ask the player twice | A player is asked once for one payment | KILLED | **KILLED** |
+| U1110 | A request to a player is sent again when the processor no longer knows the first one | A player is asked once for one payment | KILLED | **KILLED** |
+| U1111 | A request in doubt is handed out again under the key of its first send | A key gets its answer again only while nothing was reported under it | KILLED | **KILLED** |
+| U1112 | A lost answer is given again after the time of the request | What stops a request holds for whoever asks next, also under the same key | KILLED | **KILLED** |
+| U1113 | A paused merchant and a frozen account still ask players | What stops a request holds for whoever asks next, also under the same key | KILLED | **KILLED** |
+| U1114 | A request goes out through another integration than it was written for | What is known of one integration says nothing about another | KILLED | **KILLED** |
+| U1115 | The same request at the same time is refused instead of answered | The same key with the same request gets the same answer | KILLED | **KILLED** |
+| U1116 | A request from before a restore is sent | After a restore nobody takes a request for unsent because the restored books do not know of the send | KILLED | **KILLED** |
+| U1117 | A request from before a restore is taken back | After a restore nobody takes a request for unsent because the restored books do not know of the send | KILLED | **KILLED** |
+| U1118 | A request from before a restore ends with its time | After a restore nobody takes a request for unsent because the restored books do not know of the send | KILLED | **KILLED** |
+| U1119 | A merchant is told that a request from before a restore was not sent | After a restore nobody takes a request for unsent because the restored books do not know of the send | KILLED | **KILLED** |
+| U1120 | A merchant is told of its requests before it has resumed after a restore | After a restore nobody is told anything about the books before the merchant has resumed | KILLED | **KILLED** |
+| U1121 | Money that names a request which these books do not know is not recorded | What a player paid is recorded, whatever the request | KILLED | **KILLED** |
+| U1122 | A payment is said to answer a second request | A payment answers the request that it names, and no other | KILLED | **KILLED** |
+| U1123 | Only the first message about a payment can say which request it answers | A payment answers the request that it names, and no other | KILLED | **KILLED** |
+| U1124 | A merchant is not told that somebody else has paid | What came is held against what was asked for | KILLED | **KILLED** |
+| U1125 | The time of a request ends it although the player was asked | Only the processor can say that no money comes | KILLED | **KILLED** |
+| U1126 | A request ends before its time | A player has the whole time of a request | KILLED | **KILLED** |
+| U1127 | A refusal that is not known to be final lets the merchant ask again | Only the processor can say that no money comes | KILLED | **KILLED** |
+| U1128 | A refusal that the money has overtaken stands against it for good | An older message that is not final gives way to the money | KILLED | **KILLED** |
+| U1129 | Every refusal of a request that was paid is put aside | Evidence that contradicts the books waits for a person | KILLED | **KILLED** |
+| U1130 | A key that may only pay out asks players | A key does only what its scopes name | KILLED | **KILLED** |
+| U1131 | Whoever knows its id learns of a request of any merchant, or sends it | Nobody learns anything about another merchant | HELD | **HELD** |
+| U1132 | Whoever knows its id learns of a request of any merchant, or sends it, and row-level security does not hide it | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U1133 | What came for a request is found by reading every payment of a player | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -6455,7 +6480,7 @@ Edits:
 Probe `tests/postgres/collection-corrections.test.ts` › one credit line is one fact: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different facts/, but the command succeeded: {"replayed":true,"journal_id":"<uuid>","collection_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded with different facts/, but the command succeeded: {"replayed":true,"intent_id":null,"journal_id":"<uuid>","collection_id":"<uuid>"}
 ```
 
 ## U316 — The correction of a collection is approved after its release
@@ -19195,7 +19220,7 @@ Edits:
 Probe `tests/postgres/merchant-lists.test.ts` › a merchant asks about its own, with a key that may read: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR403 / payment is not in the caller's scope/, but the command succeeded: {"fees":{"taken":"0","from_pending":"0"},"as_of":"<time>","state":"AVAILABLE","amount":"500","book_id":"<uuid>","refunds":{"open":"0","came_back":"0","given_back":"0"},"asset_id":null,"corrected":false,"payer_ref":"<hex>","refundable":"500","recorded_at":"<time>","movement_r
+AssertionError [ERR_ASSERTION]: expected VR403 / payment is not in the caller's scope/, but the command succeeded: {"fees":{"taken":"0","from_pending":"0"},"as_of":"<time>","state":"AVAILABLE","amount":"500","book_id":"<uuid>","refunds":{"open":"0","came_back":"0","given_back":"0"},"asset_id":null,"corrected":false,"intent_id":null,"payer_ref":"<hex>","refundable":"500","recorded_at":"<time>
 ```
 
 ## U944 — A merchant names the account of another one and is shown a list
@@ -22776,4 +22801,392 @@ Probe `tests/postgres/processor.test.ts` › also if the kernel had refused anot
 AssertionError [ERR_ASSERTION]: the payment left a second time
 
 2 !== 1
+```
+
+## U1109 — A request to a player is sent again through a processor that may ask the player twice
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Blind POST resend, time-based failure or hold release".
+
+Edits:
+
+- `vr_api.dispatch_collection: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/collection-intents.test.ts` › it goes out once: a lost answer is given again under the same key: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /not known to take the same request once/, but the command succeeded: {"payload":{"amount":"500","method":"MTN_MOMO_GH","asset_id":"FIAT:GHS","direction":"COLLECTION","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","authorization_epoch":1,"provider_e
+```
+
+## U1110 — A request to a player is sent again when the processor no longer knows the first one
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Blind POST resend, time-based failure or hold release".
+
+Edits:
+
+- `vr_api.dispatch_collection: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/collection-intents.test.ts` › it goes out once: a lost answer is given again under the same key: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /only for 1 seconds after it was first sent/, but the command succeeded: {"payload":{"amount":"500","method":"MTN_MOMO_GH","asset_id":"FIAT:GHS","direction":"COLLECTION","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","authorization_epoch":1,"provider_e
+```
+
+## U1111 — A request in doubt is handed out again under the key of its first send
+
+Edits:
+
+- `vr_api.dispatch_collection: AND x.state <> 'UNKNOWN' /* UNSAFE */ THEN`
+
+Probe `tests/postgres/collection-intents.test.ts` › a first send in doubt is not handed out again under its own key: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /not sent when it is UNKNOWN/, but the command succeeded: {"payload":{"amount":"100","method":"MTN_MOMO_GH","asset_id":"FIAT:GHS","direction":"COLLECTION","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","authorization_epoch":1,"provider_e
+```
+
+## U1112 — A lost answer is given again after the time of the request
+
+Edits:
+
+- `vr_api.dispatch_collection: IF NOT v_replayed /* UNSAFE */ AND clock_timestamp() >= x.open_until THEN`
+
+Probe `tests/postgres/collection-intents.test.ts` › nobody is asked after its time, by a paused merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /time of this request is over/, but the command succeeded: {"payload":{"amount":"100","method":"MTN_MOMO_GH","asset_id":"FIAT:GHS","direction":"COLLECTION","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","authorization_epoch":1,"provider_e
+```
+
+## U1113 — A paused merchant and a frozen account still ask players
+
+Edits:
+
+- `vr.require_collection_open: -- UNSAFE: no stop is asked for`
+
+Probe `tests/postgres/collection-intents.test.ts` › nobody is asked after its time, by a paused merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /frozen/, but the command succeeded: {"payload":{"amount":"100","method":"MTN_MOMO_GH","asset_id":"FIAT:GHS","direction":"COLLECTION","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","authorization_epoch":1,"provider_e
+```
+
+## U1114 — A request goes out through another integration than it was written for
+
+Edits:
+
+- `vr_api.dispatch_collection: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/collection-intents.test.ts` › nobody is asked after its time, by a paused merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /written for the integration fake-processor\/v1\/test-pack/, but the command succeeded: {"payload":{"amount":"100","method":"MTN_MOMO_GH","asset_id":"FIAT:GHS","direction":"COLLECTION","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","authorization_epoch":1,"provider_e
+```
+
+## U1115 — The same request at the same time is refused instead of answered
+
+Edits:
+
+- `vr_api.accept_collection: RAISE /* UNSAFE */`
+
+Probe `tests/postgres/collection-intents.test.ts` › the same request twice at the same time is one request: **failed**
+
+```text
+Error [KernelError]: accept_collection: VR409 merchant reference pay-<id> was already used for another request to a player
+```
+
+## U1116 — A request from before a restore is sent
+
+Edits:
+
+- `vr_api.dispatch_collection: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/collection-intents.test.ts` › it may have been sent in the time that the books lost: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /older authority epoch/, but the command succeeded: {"payload":{"amount":"100","method":"MTN_MOMO_GH","asset_id":"FIAT:GHS","direction":"COLLECTION","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","authorization_epoch":1,"provider_e
+```
+
+## U1117 — A request from before a restore is taken back
+
+Edits:
+
+- `vr_api.cancel_collection: IF x.state <> 'ACCEPTED' /* UNSAFE */ THEN`
+
+Probe `tests/postgres/collection-intents.test.ts` › it may have been sent in the time that the books lost: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /only the processor can say/, but the command succeeded: {"state":"CANCELLED","replayed":false,"intent_id":"<uuid>"}
+```
+
+## U1118 — A request from before a restore ends with its time
+
+Edits:
+
+- `vr_api.expire_collection: IF x.state <> 'ACCEPTED' /* UNSAFE */ THEN`
+
+Probe `tests/postgres/collection-intents.test.ts` › it may have been sent in the time that the books lost: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /time ends only a request that was not sent/, but the command succeeded: {"state":"NOT_ASKED","replayed":false,"intent_id":"<uuid>"}
+```
+
+## U1119 — A merchant is told that a request from before a restore was not sent
+
+Edits:
+
+- `vr.intent_answer: edited`
+
+Probe `tests/postgres/collection-intents.test.ts` › it may have been sent in the time that the books lost: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'ACCEPTED',
+-   'UNKNOWN',
+    '0',
+    true,
++   'AWAIT_DISPATCH',
+-   'INVESTIGATE',
+    'VOLUMERAIL'
+  ]
+```
+
+## U1120 — A merchant is told of its requests before it has resumed after a restore
+
+Edits:
+
+- `vr.intent_answer: -- UNSAFE: whether the merchant has resumed is not asked`
+
+Probe `tests/postgres/collection-intents.test.ts` › it may have been sent in the time that the books lost: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery/, but the command succeeded: {"as_of":"<time>","amount":"100","method":"MTN_MOMO_GH","status":"UNKNOWN","book_id":"<uuid>","differs":[],"asked_at":null,"asset_id":"FIAT:GHS","payments":[],"received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","next_ac
+```
+
+## U1121 — Money that names a request which these books do not know is not recorded
+
+Mirrors the foundation's control: Pay-in: "Merchant creates intent; player authorizes at MNO; processor credits merchant's position".
+
+Edits:
+
+- `vr.answers_intent: RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = 'UNSAFE: an unknown request';`
+
+Probe `tests/postgres/collection-intents.test.ts` › money that names no request, or one that nobody knows, is recorded: **failed**
+
+```text
+Error [KernelError]: recognize_collection: VR412 UNSAFE: an unknown request
+```
+
+## U1122 — A payment is said to answer a second request
+
+Mirrors the foundation's control: Pay-in: "Merchant creates intent; player authorizes at MNO; processor credits merchant's position".
+
+Edits:
+
+- `vr.answers_intent: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/collection-intents.test.ts` › money that names no request, or one that nobody knows, is recorded: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /payment of another request/, but the command succeeded: {"replayed":true,"intent_id":"<uuid>","journal_id":"<uuid>","collection_id":"<uuid>"}
+```
+
+## U1123 — Only the first message about a payment can say which request it answers
+
+Mirrors the foundation's control: Pay-in: "Merchant creates intent; player authorizes at MNO; processor credits merchant's position".
+
+Edits:
+
+- `vr_api.recognize_collection: v_intent := v_col.intent_id; -- UNSAFE: a later message says nothing`
+
+Probe `tests/postgres/collection-intents.test.ts` › money that names no request, or one that nobody knows, is recorded: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    collection_id: '<uuid>',
++   intent_id: null,
+-   intent_id: '<uuid>',
+    journal_id: '<uuid>',
+    replayed: true
+  }
+```
+
+## U1124 — A merchant is not told that somebody else has paid
+
+Edits:
+
+- `vr.intent_answer: NULL /* UNSAFE */`
+
+Probe `tests/postgres/collection-intents.test.ts` › what differs from the request is said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'PAID',
+    '100',
++   [],
++   'NONE',
++   null
+-   [
+-     'PAYER'
+-   ],
+-   'CHECK_PAYMENT',
+-   'MERCHANT'
+```
+
+## U1125 — The time of a request ends it although the player was asked
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr.intent_answer: WHEN x.state <> 'PAID' /* UNSAFE */ AND p_at >= x.open_until THEN 'NOT_ASKED'`
+
+Probe `tests/postgres/collection-intents.test.ts` › nobody is asked after its time, by a paused merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'NOT_ASKED',
+-   'ASKED',
+    '0',
++   false,
++   'ASK_AGAIN',
++   'MERCHANT'
+-   true,
+-   'INVESTIGATE',
+-   'VOLUMERAIL'
+  ]
+```
+
+## U1126 — A request ends before its time
+
+Edits:
+
+- `vr_api.expire_collection: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/collection-intents.test.ts` › nobody is asked after its time, by a paused merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /not over/, but the command succeeded: {"state":"NOT_ASKED","replayed":false,"intent_id":"<uuid>"}
+```
+
+## U1127 — A refusal that is not known to be final lets the merchant ask again
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr.intent_answer: CASE v_status WHEN 'NOT_PAID' THEN false /* UNSAFE */ ELSE`
+
+Probe `tests/postgres/collection-intents.test.ts` › a refusal that is not known to be final leaves it open whether money comes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_PAID',
+    '0',
++   false,
++   'ASK_AGAIN',
++   'MERCHANT'
+-   true,
+-   'INVESTIGATE',
+-   'VOLUMERAIL'
+  ]
+```
+
+## U1128 — A refusal that the money has overtaken stands against it for good
+
+Edits:
+
+- `vr.no_payment_of_intent: IF false /* UNSAFE */ AND o.received_at < (`
+
+Probe `tests/postgres/collection-intents.test.ts` › a refusal that is not known to be final leaves it open whether money comes: **failed**
+
+```text
+Error [KernelError]: recognize_no_execution: VR412 the books hold a payment for this request, and the processor says that there is none
+```
+
+## U1129 — Every refusal of a request that was paid is put aside
+
+Edits:
+
+- `vr.no_payment_of_intent: IF true /* UNSAFE */ OR o.received_at < (`
+
+Probe `tests/postgres/collection-intents.test.ts` › a refusal that is not known to be final leaves it open whether money comes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /the processor says that there is none/, but the command succeeded: {"outcome":"OVERTAKEN","intent_id":"<uuid>"}
+```
+
+Probe `tests/postgres/collection-intents.test.ts` › a final refusal contradicts the money also when it is older: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /the processor says that there is none/, but the command succeeded: {"outcome":"OVERTAKEN","intent_id":"<uuid>"}
+```
+
+## U1130 — A key that may only pay out asks players
+
+Edits:
+
+- `vr_api.accept_collection: vr.require_api_scope('payout') /* UNSAFE */`
+
+Probe `tests/postgres/collection-intents.test.ts` › a key asks with the collection scope and looks with the read scope: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /do not include collection/, got VR403: accept_collection: VR403 this login's scopes do not include payout
+```
+
+## U1131 — Whoever knows its id learns of a request of any merchant, or sends it
+
+Edits:
+
+- `vr.lock_intent: WHERE i.intent_id = p_intent /* UNSAFE */ FOR UPDATE`
+- `vr.intent_answer: WHERE i.intent_id = p_intent /* UNSAFE */;`
+
+Held: row-level security on the requests, forced on the kernel's owner, still shows a login only those of its own tenant.
+
+Probe `tests/postgres/collection-intents.test.ts` › a key asks with the collection scope and looks with the read scope: **passed**
+
+## U1132 — Whoever knows its id learns of a request of any merchant, or sends it, and row-level security does not hide it
+
+Edits:
+
+- `vr.lock_intent: WHERE i.intent_id = p_intent /* UNSAFE */ FOR UPDATE`
+- `vr.intent_answer: WHERE i.intent_id = p_intent /* UNSAFE */;`
+- `policy tenant_scope on vr.collection_intent: USING (true)`
+
+Probe `tests/postgres/collection-intents.test.ts` › a key asks with the collection scope and looks with the read scope: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403 /not in the caller's scope/, got P0002: collection_intent_status: P0002 query returned no rows
+```
+
+## U1133 — What came for a request is found by reading every payment of a player
+
+Edits:
+
+- `DROP INDEX vr.collection_of_intent`
+
+Probe `tests/postgres/bounded-reads.test.ts` › what came for one request is looked up: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever asks about one request reads what every player has paid
++ actual - expected
+
+  [
+    '100',
++   [
++     'collection_intent_status collection'
++   ]
+-   []
+  ]
 ```

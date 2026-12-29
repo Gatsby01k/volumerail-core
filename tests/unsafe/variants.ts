@@ -157,7 +157,7 @@ const T = {
   setAside: 'tests/postgres/set-aside.test.ts',
   dispatchWork: 'tests/postgres/dispatch-work.test.ts', openQuestions: 'tests/postgres/open-questions.test.ts',
   settlementReturns: 'tests/postgres/settlement-returns.test.ts',
-  lists: 'tests/postgres/merchant-lists.test.ts',
+  lists: 'tests/postgres/merchant-lists.test.ts', named: 'tests/postgres/find-payments.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -711,6 +711,7 @@ const NEW_DATABASE: Probe = { file: T.boundedReads, test: 'nor in a new database
 const CLIENT = 'modules/finance/kernel.ts';
 const POSTING = 'Financial specification §3 (posting procedure): "Retry serialization/deadlock failures with bounded jitter using the same '
               + 'command identity; perform no network calls inside the transaction or a database retry closure"';
+const NAME_OF_THE_BANK: Probe = { file: T.boundedReads, test: 'a name of the bank is looked up', large: true };
 const SAME_NAMES: Probe = { file: T.boundedReads, test: 'a line is looked up among those of its merchant', large: true };
 const DB_SEQUENCE = 'Data model: "Auditable time includes `occurred_at`, `observed_at`, `recorded_at`, DB sequence and source '
                   + 'watermark; client wall clocks never order financial truth"';
@@ -951,6 +952,15 @@ const MAY_HAVE_COST = { file: T.openQuestions, test: 'a payment that is proven n
 const UNTIL_IT_CAN_BE_USED = { file: T.openQuestions, test: 'a credit until its money can be used' };
 const THE_OLDEST_FIRST = { file: T.openQuestions, test: 'the oldest first, at most so many of each kind' };
 const OF_ITS_OWN_MERCHANT = { file: T.openQuestions, test: 'a worker asks about one account of its own merchant' };
+// A payment is found by the name that somebody holds (0070).
+const FOUND_BY_NAME = 'vr.found_by_name(uuid,text,uuid,timestamptz)';
+const FIND_PAYMENTS = 'vr_api.find_payments(text)';
+const BY_EACH_NAME = { file: T.named, test: 'a payout by the merchant\'s reference, by the processor\'s name for it' };
+const BY_THE_BANK = { file: T.named, test: 'a settlement by the bank\'s name for a credit' };
+const ONE_NAME = { file: T.named, test: 'one name may belong to several payments' };
+const NOT_A_PART = { file: T.named, test: 'nothing is found by a part of a name' };
+const FINDS_ITS_OWN = { file: T.named, test: 'a merchant finds its own, with a key that may read' };
+const NO_SUCH_PAYMENT = { file: T.named, test: 'nobody says that there is no such payment before the merchant has resumed' };
 const TOLD_OF_A_HUNDRED = { file: T.boundedReads, test: 'a worker is told of the oldest questions' };
 const NO_BLIND_REPLAY = 'Network boundary: "non-idempotent POSTs have no blind automatic replay"';
 const FROM_READY_TO_ARRIVED = { file: T.dispatchWork, test: 'from the moment it may go out until its request has arrived' };
@@ -14785,6 +14795,157 @@ const LISTED: UnsafeVariant[] = [
       replace: `AND (x.created_at, x.collection_id) > (coalesce(p_release_at, '-infinity') /* UNSAFE */, p_release)`,
     }],
     probes: [TOLD_OF_A_HUNDRED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1097',
+    title: 'Of the payments with one name only the newest is found',
+    property: 'Whoever has a name of a payment finds it, and everything else that has this name',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `FROM q JOIN b USING (book_id)`,
+      replace: `FROM (SELECT * FROM q ORDER BY q.at DESC, q.id DESC LIMIT 1) q /* UNSAFE */ JOIN b USING (book_id)`,
+    }],
+    probes: [ONE_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1098',
+    title: 'A name that looks like an id of the kernel is not looked for among the references of the merchant',
+    property: 'Whoever has a name of a payment finds it, and everything else that has this name',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `AND x.merchant_ref = p_name`,
+      replace: `AND x.merchant_ref = p_name AND p_id IS NULL /* UNSAFE */`,
+    }],
+    probes: [ONE_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1099',
+    title: 'What was taken for the payment of a player names a payment of another account',
+    property: 'Whoever has a name of a payment finds it, and everything else that has this name',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE y.perimeter_id = m.perimeter_id AND y.movement_ref = m.credit_ref`,
+      replace: `WHERE y.perimeter_id IN (SELECT b.perimeter_id FROM b) /* UNSAFE */ AND y.movement_ref = m.credit_ref`,
+    }],
+    probes: [ONE_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1100',
+    title: 'What is said to have come back is found only once two people have decided on it',
+    property: 'Whoever has a name of a payment finds it, and everything else that has this name',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `y.movement_ref = p_name AND y.state <> 'REJECTED_EVIDENCE'`,
+      replace: `y.movement_ref = p_name AND y.state = 'POSTED' /* UNSAFE */`,
+    }],
+    probes: [BY_EACH_NAME, BY_THE_BANK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1101',
+    title: 'What finance has rejected is still said to belong to the payment',
+    property: 'Whoever has a name of a payment finds it, and everything else that has this name',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: ` AND y.state <> 'REJECTED_EVIDENCE'`,
+      replace: ` /* UNSAFE */`,
+    }],
+    probes: [NOT_A_PART],
+    expect: 'killed',
+  },
+  {
+    id: 'U1102',
+    title: 'The beginning of a name is enough',
+    property: 'Nobody learns anything by trying parts of a name',
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `AND x.merchant_ref = p_name`,
+      replace: `AND starts_with(x.merchant_ref, p_name) /* UNSAFE */`,
+    }],
+    probes: [NOT_A_PART],
+    expect: 'killed',
+  },
+  {
+    id: 'U1103',
+    title: 'After a restore a merchant is told that there is no such payment',
+    property: 'After a restore nobody is told anything about the books before the merchant has resumed',
+    edits: [{
+      kind: 'function', fn: FIND_PAYMENTS,
+      find: `PERFORM vr.require_resumed(c.tenant_id, 'which payment has this name');`,
+      replace: `-- UNSAFE: what is there can be shown`,
+    }],
+    probes: [NO_SUCH_PAYMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1104',
+    title: 'A key that may only pay finds the payments of the merchant',
+    property: 'A key does only what its scopes name',
+    edits: [{
+      kind: 'function', fn: FIND_PAYMENTS,
+      find: `vr.require_api_scope('read')`,
+      replace: `vr.require_api_scope('payout') /* UNSAFE */`,
+    }],
+    probes: [FINDS_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1105',
+    title: 'A payment of any merchant is found by its name',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE x.tenant_id = p_tenant AND x.book_class = 'SERVICING'`,
+      replace: `WHERE /* UNSAFE */ x.book_class = 'SERVICING'`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `WHERE /* UNSAFE */ x.merchant_ref = p_name`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE y.order_id = f.order_id AND y.tenant_id = p_tenant`,
+      replace: `WHERE y.order_id = f.order_id /* UNSAFE */`,
+    }],
+    probes: [FINDS_ITS_OWN],
+    expect: 'held',
+    heldBy: 'row-level security on the payments and the books, forced on the kernel\'s owner, still shows a login only those of its own tenant',
+  },
+  {
+    id: 'U1106',
+    title: 'A payment of any merchant is found by its name, and row-level security does not hide it',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE x.tenant_id = p_tenant AND x.book_class = 'SERVICING'`,
+      replace: `WHERE /* UNSAFE */ x.book_class = 'SERVICING'`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `WHERE /* UNSAFE */ x.merchant_ref = p_name`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE y.order_id = f.order_id AND y.tenant_id = p_tenant`,
+      replace: `WHERE y.order_id = f.order_id /* UNSAFE */`,
+    }, { kind: 'policy', table: 'vr.payment_order', policy: 'tenant_scope', using: 'true' }, { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' }],
+    probes: [FINDS_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1107',
+    title: 'Which settlements a credit of the bank has paid is found by reading them all',
+    property: 'What a command reads does not grow with what its merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.discharge_receipt' }],
+    probes: [NAME_OF_THE_BANK],
     expect: 'killed',
   },
 ];

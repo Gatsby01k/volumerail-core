@@ -127,6 +127,16 @@ describe('contracts', () => {
     assert.deepEqual(Object.fromEntries(documented), Object.fromEntries(possible));
   });
 
+  test('what find_payments may answer equals contracts/merchant-lists.json', async () => {
+    const c = readJson<Record<'found' | 'found_by', object>>('contracts/merchant-lists.json');
+    const { body } = await row<{ body: string }>(
+      `SELECT pg_get_functiondef('vr.found_by_name(uuid,text,uuid,timestamptz)'::regprocedure) AS body`);
+    const shown = [...body.slice(body.lastIndexOf('jsonb_build_object(')).matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!);
+    assert.deepEqual(shown.sort(), Object.keys(c.found).sort());
+    const words = [...body.matchAll(/, '([A-Z]+)'(?: AS found)?\s+(?:FROM|WHERE)/g)].map((m) => m[1]!);
+    assert.deepEqual([...new Set(words)].sort(), Object.keys(c.found_by).sort());
+  });
+
   test('what work_queue may show equals contracts/work-queue.json', async () => {
     const c = readJson<WorkContract>('contracts/work-queue.json');
     const steps = Object.entries(c.queues).flatMap(([queue, q]) => Object.entries(q.steps).map(([step, s]) => ({ queue, step, ...s })));

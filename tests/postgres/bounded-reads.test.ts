@@ -144,6 +144,7 @@ async function pay(m: Merchant): Promise<void> {
   await executed(w, refund.provider_execution_id, '300');
   await asked(refund);
   await w.api.call('collection_status', [c.collectionId]);
+  for (const name of [refund.provider_execution_id, c.movementRef, refund.order_id]) await w.api.call('find_payments', [name]);
   // The first page, the next one and the last one of each list.
   for (const kind of ['PAYOUT', 'REFUND', 'COLLECTION']) await pages(w, kind);
 }
@@ -191,7 +192,8 @@ async function settle(m: Merchant): Promise<void> {
   const p = await proposeBatch(m.maker, w.book, m.destination, ['200', '100', '50']);
   await approveBatch(m.checker, p);
   const b = await commitBatch(w.ops, p.proposal_id, p.payload_digest);
-  const credit = await observe(w, { source: 'BANK', assertion: 'BANK_CREDIT', amount: '200', movementRef: `bank-${uid()}` });
+  const bank = `bank-${uid()}`;
+  const credit = await observe(w, { source: 'BANK', assertion: 'BANK_CREDIT', amount: '200', movementRef: bank });
   const r = await w.recon.call<{ receipt_id: string }>('register_bank_receipt', [credit]);
   await w.recon.call('allocate_receipt', [r.receipt_id, b.lines[0]!.obligation_id, '200', `al-${uid()}`]);
   // One line is on its way, and the bank did not take the last one.
@@ -199,6 +201,7 @@ async function settle(m: Merchant): Promise<void> {
   await approve(m, 'approve_payment_reversal',
     await m.maker.call<Proposed>('propose_payment_reversal', [reversal_id, 'the bank did not take it', 600]));
   await w.api.call('settlement_status', [b.batch_id]);
+  for (const name of [bank, b.lines[2]!.obligation_id]) await w.api.call('find_payments', [name]);
   await pages(w, 'SETTLEMENT');
 }
 
@@ -675,6 +678,24 @@ describe('what a command reads', () => {
     const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
     t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [], 'a worker that is told of a hundred reads them all');
+  });
+
+  test('a name of the bank is looked up, and not compared with the credits that have paid other settlements', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    await prefund(m.w, '1000');
+    const since = await moment(db);
+    await settle(m);
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    await db.query('VACUUM ANALYZE');
+
+    m.reads.counting = true;
+    await settle(m);
+    m.reads.counting = false;
+    const most = [...m.reads.most].filter(([what]) => what.startsWith('find_payments ')).sort((x, y) => y[1] - x[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [], 'whoever looks for one name reads what every other one has');
   });
 
   test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT, and no server '

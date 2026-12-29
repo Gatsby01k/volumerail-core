@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1034 killed, 62 held, 1096 in total.**
+**Result: every variant behaved as expected — 1044 killed, 63 held, 1107 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1111,6 +1111,17 @@ These variants show that these particular defects are detected. They do not show
 | U1094 | Payments whose fee is not known are found without an order | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
 | U1095 | Credits whose money cannot be used yet are found without an order | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
 | U1096 | The place behind which the answer goes on is worked out in the comparison | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
+| U1097 | Of the payments with one name only the newest is found | Whoever has a name of a payment finds it, and everything else that has this name | KILLED | **KILLED** |
+| U1098 | A name that looks like an id of the kernel is not looked for among the references of the merchant | Whoever has a name of a payment finds it, and everything else that has this name | KILLED | **KILLED** |
+| U1099 | What was taken for the payment of a player names a payment of another account | Whoever has a name of a payment finds it, and everything else that has this name | KILLED | **KILLED** |
+| U1100 | What is said to have come back is found only once two people have decided on it | Whoever has a name of a payment finds it, and everything else that has this name | KILLED | **KILLED** |
+| U1101 | What finance has rejected is still said to belong to the payment | Whoever has a name of a payment finds it, and everything else that has this name | KILLED | **KILLED** |
+| U1102 | The beginning of a name is enough | Nobody learns anything by trying parts of a name | KILLED | **KILLED** |
+| U1103 | After a restore a merchant is told that there is no such payment | After a restore nobody is told anything about the books before the merchant has resumed | KILLED | **KILLED** |
+| U1104 | A key that may only pay finds the payments of the merchant | A key does only what its scopes name | KILLED | **KILLED** |
+| U1105 | A payment of any merchant is found by its name | Nobody learns anything about another merchant | HELD | **HELD** |
+| U1106 | A payment of any merchant is found by its name, and row-level security does not hide it | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U1107 | Which settlements a credit of the bank has paid is found by reading them all | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -11059,10 +11070,13 @@ Probe `tests/postgres/reissues.test.ts` › a debit of the first payment that is
 AssertionError [ERR_ASSERTION]: a gateway is not told of everything that its commands take
 + actual - expected
 
-+ []
-- [
--   'SEND <uuid>'
-- ]
+  {
+    extra: [],
++   missing: [
++     'SEND <uuid>'
++   ]
+-   missing: []
+  }
 ```
 
 ## U542 — An answer that is given again does not ask about the other attempts
@@ -11814,10 +11828,13 @@ Probe `tests/postgres/integrations.test.ts` › it goes out through no other: **
 AssertionError [ERR_ASSERTION]: the queue leaves other payments to the gateway
 + actual - expected
 
-+ []
-- [
--   'SEND <uuid>'
-- ]
+  {
+    extra: [],
++   missing: [
++     'SEND <uuid>'
++   ]
+-   missing: []
+  }
 ```
 
 ## U587 — The same request is sent again though it may be paid twice
@@ -21651,12 +21668,13 @@ Probe `tests/postgres/migrations.test.ts` › 0048 applies over payments in ever
 AssertionError [ERR_ASSERTION]: a gateway is not told of everything that its commands take
 + actual - expected
 
-  [
-    'REPORT <uuid>',
-    'SEND <uuid>',
--   'SEND <uuid>',
-    'SEND_AGAIN <uuid>'
-  ]
+  {
+    extra: [],
++   missing: [
++     'SEND <uuid>'
++   ]
+-   missing: []
+  }
 ```
 
 ## U1057 — What was committed before 0048 and names no integration is forgotten
@@ -21673,12 +21691,13 @@ Probe `tests/postgres/migrations.test.ts` › 0048 applies over payments in ever
 AssertionError [ERR_ASSERTION]: a gateway is not told of everything that its commands take
 + actual - expected
 
-  [
-    'REPORT <uuid>',
--   'SEND <uuid>',
-    'SEND <uuid>',
-    'SEND_AGAIN <uuid>'
-  ]
+  {
+    extra: [],
++   missing: [
++     'SEND <uuid>'
++   ]
+-   missing: []
+  }
 ```
 
 ## U1058 — What is in doubt since before 0048 and names no integration is forgotten
@@ -21695,12 +21714,13 @@ Probe `tests/postgres/migrations.test.ts` › 0048 applies over payments in ever
 AssertionError [ERR_ASSERTION]: a gateway is not told of everything that its commands take
 + actual - expected
 
-  [
-    'REPORT <uuid>',
-    'SEND <uuid>',
-    'SEND <uuid>',
--   'SEND_AGAIN <uuid>'
-  ]
+  {
+    extra: [],
++   missing: [
++     'SEND_AGAIN <uuid>'
++   ]
+-   missing: []
+  }
 ```
 
 ## U1059 — A gateway is told to send what it had committed although the money has moved
@@ -21779,12 +21799,13 @@ Probe `tests/postgres/integrations.test.ts` › a report is enough, verified or 
 AssertionError [ERR_ASSERTION]: a gateway is not told of everything that its commands take
 + actual - expected
 
-  [
-    'REPORT <uuid>',
-    'REPORT <uuid>',
-    'SEND <uuid>',
--   'SEND_AGAIN <uuid>'
-  ]
+  {
+    extra: [],
++   missing: [
++     'SEND_AGAIN <uuid>'
++   ]
+-   missing: []
+  }
 ```
 
 ## U1064 — A request that a gateway has in its hands counts as left behind
@@ -22506,6 +22527,236 @@ AssertionError [ERR_ASSERTION]: a worker that is told of a hundred reads them al
 
 + [
 +   'open_questions collection'
++ ]
+- []
+```
+
+## U1097 — Of the payments with one name only the newest is found
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.found_by_name: FROM (SELECT * FROM q ORDER BY q.at DESC, q.id DESC LIMIT 1) q /* UNSAFE */ JOIN b USING (book_id)`
+
+Probe `tests/postgres/find-payments.test.ts` › one name may belong to several payments: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'PAYOUT second: MOVEMENT REFERENCE',
+-   'PAYOUT first: EXECUTION'
+  ]
+```
+
+## U1098 — A name that looks like an id of the kernel is not looked for among the references of the merchant
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.found_by_name: AND x.merchant_ref = p_name AND p_id IS NULL /* UNSAFE */`
+
+Probe `tests/postgres/find-payments.test.ts` › one name may belong to several payments: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'PAYOUT second: MOVEMENT',
+-   'PAYOUT second: MOVEMENT REFERENCE',
+    'PAYOUT first: EXECUTION'
+  ]
+```
+
+## U1099 — What was taken for the payment of a player names a payment of another account
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.found_by_name: WHERE y.perimeter_id IN (SELECT b.perimeter_id FROM b) /* UNSAFE */ AND y.movement_ref = m.credit_ref`
+
+Probe `tests/postgres/find-payments.test.ts` › one name may belong to several payments: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'COLLECTION there: MOVEMENT',
+    'COLLECTION here: MOVEMENT'
+  ]
+```
+
+## U1100 — What is said to have come back is found only once two people have decided on it
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.found_by_name: y.movement_ref = p_name AND y.state = 'POSTED' /* UNSAFE */`
+
+Probe `tests/postgres/find-payments.test.ts` › a payout by the merchant's reference, by the processor's name for it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: also before two people have decided on what came back
++ actual - expected
+
++ []
+- [
+-   'PAYOUT p: MOVEMENT'
+- ]
+```
+
+Probe `tests/postgres/find-payments.test.ts` › a settlement by the bank's name for a credit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'SETTLEMENT one: MOVEMENT'
+- ]
+```
+
+## U1101 — What finance has rejected is still said to belong to the payment
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.found_by_name: /* UNSAFE */`
+
+Probe `tests/postgres/find-payments.test.ts` › nothing is found by a part of a name: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ [
++   {
++     asset_id: 'FIAT:GHS',
++     book_id: '<uuid>',
++     found_by: [
++       'MOVEMENT'
++     ],
++     kind: 'PAYOUT',
++     payment: {
++       amount: '100',
++       execution_status: 'EXECUTED',
+```
+
+## U1102 — The beginning of a name is enough
+
+Edits:
+
+- `vr.found_by_name: AND starts_with(x.merchant_ref, p_name) /* UNSAFE */`
+
+Probe `tests/postgres/find-payments.test.ts` › nothing is found by a part of a name: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: its beginning
++ actual - expected
+
++ [
++   {
++     asset_id: 'FIAT:GHS',
++     book_id: '<uuid>',
++     found_by: [
++       'REFERENCE'
++     ],
++     kind: 'PAYOUT',
++     payment: {
++       amount: '100',
++       execution_status: 'RESERVED',
+```
+
+## U1103 — After a restore a merchant is told that there is no such payment
+
+Edits:
+
+- `vr_api.find_payments: -- UNSAFE: what is there can be shown`
+
+Probe `tests/postgres/find-payments.test.ts` › nobody says that there is no such payment before the merchant has resumed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /nobody knows which payment has this name until/, but the command succeeded: [{"kind":"COLLECTION","book_id":"<uuid>","payment":{"state":"AVAILABLE","amount":"500","refundable":"500","recorded_at":"<time>","movement_ref":"collection-<id>","collection_id":"<uuid>","has_contradiction":false},"asset_id":"FIAT:GHS","found_by":["MOVEMENT"]}]
+```
+
+## U1104 — A key that may only pay finds the payments of the merchant
+
+Edits:
+
+- `vr_api.find_payments: vr.require_api_scope('payout') /* UNSAFE */`
+
+Probe `tests/postgres/find-payments.test.ts` › a merchant finds its own, with a key that may read: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR403, but the command succeeded: []
+```
+
+## U1105 — A payment of any merchant is found by its name
+
+Edits:
+
+- `vr.found_by_name: WHERE /* UNSAFE */ x.book_class = 'SERVICING'`
+- `vr.found_by_name: WHERE /* UNSAFE */ x.merchant_ref = p_name`
+- `vr.found_by_name: WHERE y.order_id = f.order_id /* UNSAFE */`
+
+Held: row-level security on the payments and the books, forced on the kernel's owner, still shows a login only those of its own tenant.
+
+Probe `tests/postgres/find-payments.test.ts` › a merchant finds its own, with a key that may read: **passed**
+
+## U1106 — A payment of any merchant is found by its name, and row-level security does not hide it
+
+Edits:
+
+- `vr.found_by_name: WHERE /* UNSAFE */ x.book_class = 'SERVICING'`
+- `vr.found_by_name: WHERE /* UNSAFE */ x.merchant_ref = p_name`
+- `vr.found_by_name: WHERE y.order_id = f.order_id /* UNSAFE */`
+- `policy tenant_scope on vr.payment_order: USING (true)`
+- `policy tenant_scope on vr.book: USING (true)`
+
+Probe `tests/postgres/find-payments.test.ts` › a merchant finds its own, with a key that may read: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ [
++   {
++     asset_id: 'FIAT:GHS',
++     book_id: '<uuid>',
++     found_by: [
++       'REFERENCE'
++     ],
++     kind: 'PAYOUT',
++     payment: {
++       amount: '100',
++       execution_status: 'RESERVED',
+```
+
+## U1107 — Which settlements a credit of the bank has paid is found by reading them all
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.discharge_receipt`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a name of the bank is looked up: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever looks for one name reads what every other one has
++ actual - expected
+
++ [
++   'find_payments discharge'
 + ]
 - []
 ```

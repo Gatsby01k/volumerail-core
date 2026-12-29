@@ -1066,6 +1066,18 @@ export const feeConsumed = (orderId: string, db: pg.Pool = admin): Promise<strin
 // Assertions and global reads (superuser, read-only)
 // ---------------------------------------------------------------------------------------------
 
+/** Two lists name the same things, in whatever order. What is missing and what is too much is told by itself: a place in a list that goes by
+ *  random ids would be another one in each run. */
+export function sameThings(told: readonly string[], held: readonly string[], message: string): void {
+  const missing = [...held];
+  const extra = told.filter((x) => {
+    const at = missing.indexOf(x);
+    if (at >= 0) missing.splice(at, 1);
+    return at < 0;
+  });
+  assert.deepEqual({ missing: missing.sort(), extra: extra.sort() }, { missing: [], extra: [] }, message);
+}
+
 export async function rejectsWith(p: Promise<unknown>, code: string, message?: RegExp): Promise<Error & { code?: string }> {
   let result: unknown;
   try {
@@ -1462,11 +1474,11 @@ export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 4
     const taken = [...tried].filter(([x, said]) => said === null && still(x)).map(([x]) => x);
     for (const x of named) assert.ok(!tried.get(x), `a gateway is told to ${x}, and the command says: ${tried.get(x)}`);
     const all = open.length < n && told.more.length === 0;
-    if (all) assert.deepEqual([...named].sort(), taken.sort(), 'a gateway is not told of everything that its commands take');
+    if (all) sameThings(named, taken, 'a gateway is not told of everything that its commands take');
     const inQueue = queue.map((q) => `${q.step === 'AWAIT_DISPATCH' ? 'SEND' : q.step} ${q.id}`).filter(still)
       .filter((x) => told.closed_by.length === 0 || !x.startsWith('SEND '));
     const waiting = new Set(open.filter((x) => x.steps.includes('RELEASE_HOLD')).map((x) => x.id));
-    if (all) assert.deepEqual(named.filter((x) => waiting.has(x.split(' ')[1]!)).sort(), inQueue.sort(), 'the queue leaves other payments to the gateway');
+    if (all) sameThings(named.filter((x) => waiting.has(x.split(' ')[1]!)), inQueue, 'the queue leaves other payments to the gateway');
   } finally {
     await c.query('ROLLBACK');
     c.release();
@@ -1498,7 +1510,7 @@ export async function assertOpenQuestions(book: string, db: pg.Pool = admin): Pr
     const { rows: [told] } = await c.query<{ a: OpenQuestions }>('SELECT vr_api.open_questions($1, p_limit => 1000) AS a', [r.perimeter]);
     const { questions, more } = told!.a;
     if (more.length > 0) return;
-    assert.deepEqual(questions.map((q) => `${q.about} ${q.subject_id}`).sort(), r.queue.sort(), 'the queue waits for other answers of the processor');
+    sameThings(questions.map((q) => `${q.about} ${q.subject_id}`), r.queue, 'the queue waits for other answers of the processor');
   } finally {
     await c.query('ROLLBACK');
     c.release();
@@ -1599,6 +1611,30 @@ const SETTLEMENTS_WENT = `
              FROM vr.obligation o WHERE o.settlement_batch_id = b.batch_id) AS lines
     FROM vr.settlement_batch b WHERE b.book_id = $1 ORDER BY b.approved_at DESC, b.batch_id DESC LIMIT 5`;
 
+/** What find_payments (0070) says of a payment that has a name: its account, which of its names it is, and the line of its list. */
+export interface Found { kind: Listed; found_by: string[]; book_id: string; asset_id: string; payment: Record<string, unknown> }
+/** Every name of everything that the merchant of a book has. A movement belongs to the payment that the processor named with it. */
+const NAMES = `
+  WITH t AS (SELECT tenant_id FROM vr.book WHERE book_id = $1), m AS (
+    SELECT x.perimeter_id, x.movement_ref, o.assertion, o.provider_execution_id, o.related_movement_ref
+      FROM vr.external_movement x JOIN t USING (tenant_id) JOIN vr.observation o ON o.observation_id = x.first_observation_id)
+  SELECT x.name, x.id::text AS id, array_agg(DISTINCT x.word ORDER BY x.word) AS found_by FROM (
+    SELECT o.merchant_ref AS name, o.order_id AS id, 'REFERENCE' AS word FROM vr.payment_order o JOIN t USING (tenant_id)
+    UNION ALL SELECT i.provider_execution_id::text, i.order_id, 'EXECUTION' FROM vr.execution_instruction i JOIN t USING (tenant_id)
+    UNION ALL SELECT m.movement_ref, i.order_id, 'MOVEMENT' FROM m JOIN vr.execution_instruction i USING (perimeter_id, provider_execution_id)
+    UNION ALL SELECT m.movement_ref, c.collection_id, 'MOVEMENT' FROM m JOIN vr.collection c ON c.perimeter_id = m.perimeter_id
+                 AND c.movement_ref = CASE m.assertion WHEN 'COLLECTION_CREDIT' THEN m.movement_ref WHEN 'COLLECTION_FEE' THEN m.related_movement_ref END
+    UNION ALL SELECT r.movement_ref, coalesce(r.order_id, o.settlement_batch_id), 'MOVEMENT' FROM vr.payment_reversal r JOIN t USING (tenant_id)
+                LEFT JOIN vr.obligation o USING (obligation_id) WHERE r.state <> 'REJECTED_EVIDENCE'
+    UNION ALL SELECT b.movement_ref, o.settlement_batch_id, 'BANK' FROM vr.bank_receipt b JOIN t USING (tenant_id)
+                JOIN vr.discharge d USING (receipt_id) JOIN vr.obligation o USING (obligation_id)
+    UNION ALL SELECT i.order_id::text, i.order_id, 'ID' FROM vr.execution_instruction i JOIN t USING (tenant_id)
+    UNION ALL SELECT i.instruction_id::text, i.order_id, 'ID' FROM vr.execution_instruction i JOIN t USING (tenant_id)
+    UNION ALL SELECT c.collection_id::text, c.collection_id, 'ID' FROM vr.collection c JOIN t USING (tenant_id)
+    UNION ALL SELECT s.batch_id::text, s.batch_id, 'ID' FROM vr.settlement_batch s JOIN t USING (tenant_id)
+    UNION ALL SELECT o.obligation_id::text, o.settlement_batch_id, 'ID' FROM vr.obligation o JOIN t USING (tenant_id)) x
+   WHERE x.name IS NOT NULL AND x.id IS NOT NULL GROUP BY x.name, x.id`;
+
 /** What a merchant's own key is told of its payments, one page after another, and of the last payments of players and settlements (0063),
  *  against the rows, the journals, the receipts and the statements. */
 export async function assertLists(book: string, db: pg.Pool = admin): Promise<void> {
@@ -1669,6 +1705,17 @@ export async function assertLists(book: string, db: pg.Pool = admin): Promise<vo
         execution_status: x.execution_status, refund_of_collection_id: x.refund_of_collection_id, reissue_of_order_id: x.reissue_of_order_id },
         'a list says something else of a payment than payment_status');
       assert.ok(!has_financial_exception || x.has_financial_exception, 'a list knows of a dispute that payment_status does not');
+    }
+    // The newest of each list are found by every name that they have, together with whatever else of the merchant has it (0070).
+    if (!await scalar<boolean>(`SELECT to_regproc('vr_api.find_payments') IS NOT NULL`, [], db)) return;
+    const named = (await c.query<{ name: string; id: string; found_by: string[] }>(NAMES, [book])).rows;
+    const newest = new Set((Object.keys(LISTS) as Listed[]).flatMap((kind) => r![kind].slice(0, 2)));
+    for (const name of new Set(named.filter((x) => newest.has(x.id)).map((x) => x.name))) {
+      const { payments }: { payments: Found[] } = await toldTo<{ payments: Found[] }>(c, key, `find_payments(${pg.escapeLiteral(name)})`);
+      const found = payments.map((x) => ({ x, id: x.payment[LISTS[x.kind]] as string }));
+      sameThings(found.map(({ x, id }) => `${x.found_by.join(' ')} ${id}`),
+        named.filter((x) => x.name === name).map((x) => `${x.found_by.join(' ')} ${x.id}`), 'a name does not find what has it');
+      for (const { x, id } of found) if (listed.has(id)) alike(id, x.payment);
     }
   } finally {
     await c.query('ROLLBACK');
@@ -1938,8 +1985,7 @@ export async function assertQueue(book: string, db: pg.Pool = admin): Promise<vo
        FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
   if (!r) return; // a book of VolumeRail itself
   assert.deepEqual(r.q.explained, r.q.not_available, 'what waits does not add up to the money that the merchant cannot use');
-  assert.deepEqual(r.q.items.filter((i) => i.queue !== 'STATEMENT').map((i) => `${i.queue} ${i.subject_id}`).sort(), [...r.open].sort(),
-    'the work queue does not show what is open');
+  sameThings(r.q.items.filter((i) => i.queue !== 'STATEMENT').map((i) => `${i.queue} ${i.subject_id}`), r.open, 'the work queue does not show what is open');
   const { queues } = readJson<WorkContract>('contracts/work-queue.json');
   for (const i of r.q.items) {
     const what = `${i.queue}: ${i.owner} ${i.next_action}`;

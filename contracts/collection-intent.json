@@ -1,6 +1,6 @@
 {
-  "$comment": "What a merchant asks a player for, and what vr_api.collection_intent_status (migrations 0071 to 0074) answers about it. The request is no money: a payment is what came for it, and contracts/merchant-lists.json says what is told of one. Amounts are strings of minor units and times are UTC; what is not known is null. An answer is of one moment, and after a restore there is none before the merchant has resumed (VR423).",
-  "version": "p0-2026-12-29.7",
+  "$comment": "What a merchant asks a player for, and what vr_api.collection_intent_status (migrations 0071 to 0075) answers about it. The request is no money: a payment is what came for it, and contracts/merchant-lists.json says what is told of one. Amounts are strings of minor units and times are UTC; what is not known is null. An answer is of one moment, and after a restore there is none before the merchant has resumed (VR423).",
+  "version": "p0-2026-12-29.8",
   "request": {
     "$comment": "What accept_collection takes. The same key with the same request gets the same answer; with another request it is refused (VR409).",
     "idem_key": "the caller's key for this call, 8 to 200 characters",
@@ -25,7 +25,7 @@
     "asked_at": "when the request was first handed out to be sent, or when the books learned that it may have been, or null",
     "status": "what became of it, one of status",
     "received": "what came for it, as last corrected",
-    "payments": "each payment that names it, the oldest first, as the lists tell it",
+    "payments": "each payment that answers it, because the processor names it or two people have said so (0075), the oldest first, as the lists tell it",
     "differs": "in what the payments are not what was asked for, each one of differs; empty if they are, or if there is none",
     "may_still_arrive": "nothing came yet, and money still may: as long as this is true, asking the player again may cost them twice",
     "next_action": "what has to be done now, one of next_action",
@@ -36,7 +36,7 @@
     "CANCELLED": "the merchant took it back before the player was asked",
     "NOT_ASKED": "its time was over before the player was asked, and nobody will ask now",
     "ASKED": "it was handed out to be sent: the player was asked, or is about to be",
-    "UNKNOWN": "nobody knows whether the player was asked",
+    "UNKNOWN": "nobody knows whether the player was asked, or the payment that was taken for its answer was not",
     "PAID": "money for it is in the books",
     "NOT_PAID": "the processor says that no money comes",
     "CLOSED": "its time is over, nobody could find out what became of it, and nobody waits for an answer any more. If money comes after all it is PAID"

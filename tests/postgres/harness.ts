@@ -21,7 +21,7 @@ import { scramVerifier } from '../../db/scram.ts';
 import type { Question } from '../../modules/execution/evidence.ts';
 import { type Command, Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
-import { COMPLETE_STATEMENTS, EXECUTION_DAYS, FEE_DAYS, INTENT_DAYS, ORDER_DAYS } from './history.ts';
+import { COMPLETE_STATEMENTS, EXECUTION_DAYS, FEE_DAYS, intentDays, ORDER_DAYS } from './history.ts';
 import { cutShort } from './shown.ts';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -871,6 +871,30 @@ export interface CorrectedCollection {
   corrected_release_journal_id: string | null; release_reversal_journal_id: string | null;
 }
 /** The correction of a fresh released collection of 1000 that the processor's statement shows as 900 (0040). */
+/** Two people say which request a payment answers (0075), or that it answers none. */
+export interface MatchProposal {
+  proposal_id: string; payload_digest: string; expires_at: string; collection_id: string; amount: string;
+  from_intent_id: string | null; intent_id: string | null; differs: string[];
+}
+export interface Matched { collection_id: string; from_intent_id: string | null; from_state: string | null; intent_id: string | null; differs: string[] }
+export const proposeMatch = (k: Kernel, collection: string, intent: string | null, o: { differs?: string[]; reason?: string; ttl?: number } = {}) =>
+  k.call<MatchProposal>('propose_collection_match',
+    [collection, intent, o.differs ?? [], o.reason ?? 'the processor found the payment of this player', o.ttl ?? 600]);
+export const approveMatch = (k: Kernel, p: Pick<MatchProposal, 'proposal_id' | 'payload_digest'>) =>
+  k.call<Matched>('approve_collection_match', [p.proposal_id, p.payload_digest]);
+/** A payment of a player who was asked for it, and for which the processor names no request. */
+export async function nameless(w: MerchantWorld, x: Pick<Asked, 'payer'>, amount = '100', movementRef = `credit-${uid()}`): Promise<string> {
+  const { collection_id } = await w.recon.call<{ collection_id: string; intent_id: string | null }>('recognize_collection',
+    [await observe(w, { assertion: 'COLLECTION_CREDIT', amount, movementRef, payerRef: x.payer })]);
+  return collection_id;
+}
+/** Proposes that such a payment answers the request, as finance does that has asked the processor. */
+export async function proposeCollectionMatch(w: MerchantWorld, k: Kernel): Promise<MatchProposal> {
+  const x = await askPlayer(w);
+  await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+  return proposeMatch(k, await nameless(w, x), x.intent_id);
+}
+
 export async function proposeCollectionCorrection(w: MerchantWorld, k: Kernel): Promise<CollectionProposal> {
   const c = await collect(w, '1000');
   return k.call<CollectionProposal>('propose_collection_correction',
@@ -1236,7 +1260,8 @@ async function assertSettlements(book: string, db: pg.Pool): Promise<void> {
  *  - the merchant is told what the books hold, and that the book is closed exactly when nothing goes out (0059);
  *  - a gateway is told of exactly those payments that its commands take, and the queue leaves the same ones to it (0068);
  *  - what the merchant is told of its fees, its payments and its settlements, and of how many payments succeeded, is what the books,
- *    the evidence and the statements come to (0061 to 0064).
+ *    the evidence and the statements come to (0061 to 0064);
+ *  - a payment answers the request that the processor names for it, or else the one that two people named last (0075).
  */
 export async function assertBookIntegrity(book: string, db: pg.Pool = admin, statements = 1_000): Promise<void> {
   const unbalanced = await db.query(
@@ -1292,6 +1317,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertIntents(book, db);
   await assertFigures(book, db);
   await assertRequestWork(book, db);
+  await assertMatches(book, db);
 }
 
 /** One account of a merchant at a processor, as merchant_position shows it (0059). */
@@ -1690,16 +1716,21 @@ export async function askPlayer(w: MerchantWorld, o: {
     o.book ?? w.book, o.amount ?? '100', o.method ?? 'MTN_MOMO_GH', payer, o.seconds ?? 900]);
   return { ...x, payer };
 }
-/** The time of a request has been over for so many seconds. It was made an hour earlier, maybe on the day before, and so its account counts the
- *  days of its requests again (0073). */
+/** Whether people can say in this database which request a payment answers (0075). */
+const canMatch = (db: pg.Pool): Promise<boolean> => scalar<boolean>(`SELECT to_regclass('vr.collection_match') IS NOT NULL`, [], db);
+
+/** After requests were moved to another time in the tables: their account counts the days of its requests again (0073). */
+export async function countDaysAgain(perimeter: string, db: pg.Pool = admin): Promise<void> {
+  await behindTheTriggers('DELETE FROM vr.intent_day WHERE perimeter_id = $1', [perimeter], db);
+  await behindTheTriggers(`INSERT INTO vr.intent_day (tenant_id, perimeter_id, day, counted_as, requests, amount, last_seq, heard_until)
+                           SELECT * FROM (${intentDays(await canMatch(db))}) d WHERE d.perimeter_id = $1`, [perimeter], db);
+}
+/** The time of a request has been over for so many seconds. It was made an hour earlier, maybe on the day before. */
 export async function timeOver(x: Pick<Asked, 'intent_id'>, seconds = 0, db: pg.Pool = admin): Promise<void> {
   await behindTheTriggers(`UPDATE vr.collection_intent SET created_at = created_at - interval '1 hour',
                              open_until = clock_timestamp() - make_interval(secs => $2) WHERE intent_id = $1`, [x.intent_id, seconds], db);
   if (!await scalar<boolean>(`SELECT to_regclass('vr.intent_day') IS NOT NULL`, [], db)) return;
-  const account = await scalar<string>('SELECT perimeter_id FROM vr.collection_intent WHERE intent_id = $1', [x.intent_id], db);
-  await behindTheTriggers('DELETE FROM vr.intent_day WHERE perimeter_id = $1', [account], db);
-  await behindTheTriggers(`INSERT INTO vr.intent_day (tenant_id, perimeter_id, day, counted_as, requests, amount, last_seq, heard_until)
-                           SELECT * FROM (${INTENT_DAYS}) d WHERE d.perimeter_id = $1`, [account], db);
+  await countDaysAgain(await scalar<string>('SELECT perimeter_id FROM vr.collection_intent WHERE intent_id = $1', [x.intent_id], db), db);
 }
 /** What is told of it (contracts/collection-intent.json). */
 export interface IntentTold {
@@ -1708,7 +1739,39 @@ export interface IntentTold {
   payments: { collection_id: string; state: string; amount: string; refundable: string; intent_id: string }[];
   differs: string[]; may_still_arrive: boolean; next_action: string; next_action_by: string | null;
 }
-/** What a merchant's own key is told of its last requests, against the evidence that names them. No journal knows a request. */
+/** Which request every payment of an account answers (0075): the one that the processor names for it, or else the one that two people named last.
+ *  A payment waits for them only if nobody has said it yet, and each one waits whose payer was asked before it came and is not known to have
+ *  paid. */
+export async function assertMatches(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await canMatch(db)) return;
+  const { rows } = await db.query<{ wrong: string }>(`
+    WITH named AS (SELECT DISTINCT o.perimeter_id, o.movement_ref, i.intent_id
+                     FROM vr.book b JOIN vr.observation o USING (perimeter_id) JOIN vr.inbox x USING (observation_id)
+                     JOIN vr.collection_intent i ON i.perimeter_id = o.perimeter_id AND i.provider_execution_id = o.provider_execution_id
+                    WHERE b.book_id = $1 AND o.assertion = 'COLLECTION_CREDIT' AND x.state = 'DONE'),
+         said AS (SELECT DISTINCT ON (k.collection_id) k.collection_id, k.intent_id
+                    FROM vr.collection_match k JOIN vr.collection c USING (collection_id) WHERE c.book_id = $1
+                   ORDER BY k.collection_id, k.db_seq DESC),
+         asked AS (SELECT i.perimeter_id, i.payer_ref, i.open_until, min(e.authorized_at) AS at
+                     FROM vr.book b JOIN vr.collection_intent i USING (perimeter_id) JOIN vr.collection_send e USING (intent_id)
+                    WHERE b.book_id = $1 AND i.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN', 'CLOSED')
+                      AND NOT EXISTS (SELECT 1 FROM vr.collection_match k WHERE k.from_intent_id = i.intent_id)
+                    GROUP BY i.intent_id)
+    SELECT DISTINCT w.wrong
+      FROM vr.collection c JOIN vr.external_movement m USING (perimeter_id, movement_ref) JOIN vr.observation f ON f.observation_id = m.first_observation_id
+      LEFT JOIN named n ON n.perimeter_id = c.perimeter_id AND n.movement_ref = c.movement_ref LEFT JOIN said s ON s.collection_id = c.collection_id,
+           LATERAL (SELECT CASE
+             WHEN c.intent_id IS DISTINCT FROM coalesce(n.intent_id, s.intent_id) THEN 'a payment does not answer the request that was said last'
+             WHEN c.may_answer AND s.collection_id IS NOT NULL THEN 'a payment still waits for two people who have decided on it'
+             WHEN NOT c.may_answer AND c.intent_id IS NULL AND s.collection_id IS NULL AND EXISTS (
+                    SELECT 1 FROM asked a WHERE a.perimeter_id = c.perimeter_id AND a.payer_ref = c.payer_ref AND a.at <= f.received_at
+                                            AND a.open_until > f.received_at - interval '6 days')
+               THEN 'a payment may answer a request, and nobody is asked which' END AS wrong) w
+     WHERE c.book_id = $1 AND w.wrong IS NOT NULL ORDER BY 1`, [book]);
+  assert.deepEqual(rows.map((x) => x.wrong), [], 'which request a payment answers');
+}
+/** What a merchant's own key is told of its last requests, against the evidence that names them and what two people have said (0075). No journal
+ *  knows a request. */
 export async function assertIntents(book: string, db: pg.Pool = admin): Promise<void> {
   if (!await scalar<boolean>(`SELECT to_regproc('vr_api.collection_intent_status') IS NOT NULL`, [], db)) return; // a database before 0071
   const c = await db.connect();
@@ -1721,7 +1784,9 @@ export async function assertIntents(book: string, db: pg.Pool = admin): Promise<
              'NO_EXECUTION' = ANY (e.assertions) AS refused, (SELECT count(*)::int FROM vr.journal j WHERE j.reference_id = i.intent_id) AS journals,
              to_jsonb(i) ->> 'closed_at' IS NOT NULL AS closed, -- since 0074
              (SELECT coalesce(jsonb_agg(jsonb_build_array(p.collection_id, p.amount::text) ORDER BY p.created_at, p.collection_id), '[]')
-                FROM vr.collection p WHERE p.perimeter_id = i.perimeter_id AND p.movement_ref = ANY (e.credits)) AS paid
+                FROM vr.collection p WHERE p.perimeter_id = i.perimeter_id AND (p.movement_ref = ANY (e.credits) ${await canMatch(db) ? `
+                 OR i.intent_id = (SELECT k.intent_id FROM vr.collection_match k WHERE k.collection_id = p.collection_id
+                                    ORDER BY k.db_seq DESC LIMIT 1)` : ''})) AS paid
         FROM vr.book b JOIN vr.collection_intent i USING (perimeter_id), LATERAL (
              SELECT coalesce(array_agg(o.assertion), '{}') AS assertions, array_agg(o.movement_ref) AS credits
                FROM vr.observation o JOIN vr.inbox x USING (observation_id)
@@ -1986,7 +2051,8 @@ export async function assertFigures(book: string, db: pg.Pool = admin): Promise<
       const { rows: [q] } = await c.query<{ apart: string[] | null }>(`
         WITH p AS (SELECT perimeter_id FROM vr.book WHERE book_id = $1),
              t AS (SELECT day, counted_as, requests, amount, last_seq, heard_until FROM vr.intent_day JOIN p USING (perimeter_id)),
-             o AS (SELECT x.day, x.counted_as, x.requests, x.amount, x.last_seq, x.heard_until FROM (${INTENT_DAYS}) x JOIN p USING (perimeter_id))
+             o AS (SELECT x.day, x.counted_as, x.requests, x.amount, x.last_seq, x.heard_until
+                     FROM (${intentDays(await canMatch(db))}) x JOIN p USING (perimeter_id))
         SELECT array_agg(format('%s days ago, %s: %s of %s and not %s of %s%s', (statement_timestamp() AT TIME ZONE 'UTC')::date - day, counted_as,
                                 coalesce(t.requests, 0), coalesce(t.amount, 0), coalesce(o.requests, 0), coalesce(o.amount, 0),
                                 CASE WHEN (t.last_seq, t.heard_until) IS DISTINCT FROM (o.last_seq, o.heard_until) THEN ', and another last credit' END)
@@ -2155,9 +2221,9 @@ export interface WorkContract {
  *  the contract knows, the step and the last evidence of a payment are those that its status gives, and there is one for whatever
  *  has not ended. */
 export async function assertQueue(book: string, db: pg.Pool = admin): Promise<void> {
-  const { queue, inbox, requests } = await row<{ queue: boolean; inbox: boolean; requests: boolean }>(
+  const { queue, inbox, requests, matched } = await row<{ queue: boolean; inbox: boolean; requests: boolean; matched: boolean }>(
     `SELECT to_regtype('vr.work_item') IS NOT NULL AS queue, to_regclass('vr.inbox') IS NOT NULL AS inbox,
-            to_regproc('vr.waiting_requests') IS NOT NULL AS requests`, [], db);
+            to_regproc('vr.waiting_requests') IS NOT NULL AS requests, to_regclass('vr.collection_match') IS NOT NULL AS matched`, [], db);
   if (!queue) return; // a database before 0055
   type Status = { next_action: string; evidence: { last_at: string | null } };
   const { rows: [r] } = await db.query<{ q: BookOfWork; statuses: Record<string, Status> | null; open: string[]; unsent: string[] }>(
@@ -2210,7 +2276,9 @@ export async function assertQueue(book: string, db: pg.Pool = admin): Promise<vo
                            SELECT 1 FROM vr.inbox x WHERE x.observation_id = o.observation_id AND x.state IN ('DONE', 'CLOSED'))` : ''}
                   ${requests ? `UNION ALL
                   SELECT 'REQUEST ' || x.intent_id FROM vr.collection_intent x
-                   WHERE x.perimeter_id = b.perimeter_id AND x.ended_at IS NULL AND x.open_until <= statement_timestamp()` : ''}) AS open,
+                   WHERE x.perimeter_id = b.perimeter_id AND x.ended_at IS NULL AND x.open_until <= statement_timestamp()` : ''}
+                  ${matched ? `UNION ALL
+                  SELECT 'UNMATCHED ' || x.collection_id FROM vr.collection x WHERE x.book_id = b.book_id AND x.may_answer` : ''}) AS open,
             ${requests ? `ARRAY(SELECT x.intent_id::text FROM vr.collection_intent x, vr.authority_epoch e
                    WHERE x.perimeter_id = b.perimeter_id AND x.state = 'ACCEPTED' AND x.authorization_epoch = e.current_epoch)` : `'{}'::text[]`} AS unsent
        FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);

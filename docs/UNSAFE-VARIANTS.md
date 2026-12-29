@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1148 killed, 66 held, 1214 in total.**
+**Result: every variant behaved as expected — 1183 killed, 67 held, 1250 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1229,6 +1229,42 @@ These variants show that these particular defects are detected. They do not show
 | U1212 | The merchant is told that somebody still looks for an answer that nobody can find | When nobody can find out more, the merchant is told that it has to decide | KILLED | **KILLED** |
 | U1213 | What a gateway was permitted to send and did not send in time stays in its hands for ever | Of every request that was handed out somebody says what became of it, or that nobody knows | KILLED | **KILLED** |
 | U1214 | A merchant login reads who closed its request to a player | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
+| U1215 | The match of a payment and a request proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
+| U1216 | The approval of the match of a payment and a request reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
+| U1217 | The digest of the match of a payment and a request leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
+| U1218 | One person matches a payment and a request alone | Nobody approves what they have proposed | HELD | **HELD** |
+| U1219 | One person matches a payment and a request alone, and the table records it | Nobody approves what they have proposed | KILLED | **KILLED** |
+| U1220 | A payment that names no request waits for nobody | What a player paid after being asked for it is not left without an answer | KILLED | **KILLED** |
+| U1221 | Every payment without a request waits for finance | A payment of somebody who was asked for nothing is no work | KILLED | **KILLED** |
+| U1222 | What people see first is the newest request, whatever it was for | The requests that were for the same amount come first | KILLED | **KILLED** |
+| U1223 | A payment is said to be able to answer a request of long ago | What is shown is what the player was asked for lately | KILLED | **KILLED** |
+| U1224 | That a proposal waits for the second person is not shown | The next step of an item is the one that somebody can take | KILLED | **KILLED** |
+| U1225 | A match does not say that another amount came, or from somebody else | The second person approves what differs, and not only that there is a match | KILLED | **KILLED** |
+| U1226 | A match says that something differs, and nothing does | What a proposal says of the payment is true | KILLED | **KILLED** |
+| U1227 | Nobody has to say that somebody else has paid | A match names the account from which the money came if it is not the one that was asked | KILLED | **KILLED** |
+| U1228 | People say something else of a payment than the processor | What the processor has said of a payment people do not change | KILLED | **KILLED** |
+| U1229 | A payment is matched with a request that nobody has sent | Whoever was not asked has not answered | KILLED | **KILLED** |
+| U1230 | After a restore no payment answers a request that the lost database may have sent | What may have been sent may have been answered | KILLED | **KILLED** |
+| U1231 | A payment answers a request that was made after it | A payment that came before the player was asked answers something else | KILLED | **KILLED** |
+| U1232 | A payment answers a request that the processor has refused for good | What the processor refuses for good it does not execute later | KILLED | **KILLED** |
+| U1233 | No payment answers a request that the processor may still execute | Only a final refusal keeps a payment away from its request | KILLED | **KILLED** |
+| U1234 | A payment to one account answers a request for another | A payment and its request are in one account, and so in one currency | KILLED | **KILLED** |
+| U1235 | What is approved is not what differs by now | The second person approves what the payments of the request come to when they approve | KILLED | **KILLED** |
+| U1236 | A payment that was corrected or matched since is matched by an older proposal | Only the payment that was proposed is matched | KILLED | **KILLED** |
+| U1237 | The second person does not wait for the message that names the request | Whoever gives a payment its request holds the account | KILLED | **KILLED** |
+| U1238 | A request stays paid when its payment is taken away | A request is paid exactly if a payment answers it | KILLED | **KILLED** |
+| U1239 | A request stays paid when its payment is taken away, and nothing at COMMIT notices | A request is paid exactly if a payment answers it | KILLED | **KILLED** |
+| U1240 | Without the payment nobody remembers that the processor had refused | A request without its payment is what is known of it | KILLED | **KILLED** |
+| U1241 | Without the payment nobody remembers that people had stopped looking | A request without its payment is what is known of it | KILLED | **KILLED** |
+| U1242 | The merchant is not told that a request is no longer paid | What the merchant was told and is no longer true it is told again | KILLED | **KILLED** |
+| U1243 | What people took away from the requests of a day still counts there | Every day counts what came for its requests, once | KILLED | **KILLED** |
+| U1244 | A message that names nothing is told that the payment answers nothing | Whoever asks about a payment is told what it answers by now | KILLED | **KILLED** |
+| U1245 | Whoever writes the books takes a payment away from its request | A payment changes its request only as two people have matched it | KILLED | **KILLED** |
+| U1246 | Whoever writes the books calls a request paid that no payment answers | A request is paid exactly if a payment answers it | KILLED | **KILLED** |
+| U1247 | The payments of before that may answer a request wait for nobody | What came before is matched as what comes now | KILLED | **KILLED** |
+| U1248 | What waits for two people is looked for among all payments of the account | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
+| U1249 | What a payer was asked for is looked for among all requests of the account | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
+| U1250 | Which of two matches of a payment is the last one, the clock decides | What two people have said last counts | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -23065,12 +23101,12 @@ Mirrors the foundation's control: Pay-in: "Merchant creates intent; player autho
 
 Edits:
 
-- `vr.answers_intent: IF false /* UNSAFE */ THEN`
+- `vr.answers_intent: ELSIF false /* UNSAFE */ THEN`
 
 Probe `tests/postgres/collection-intents.test.ts` › money that names no request, or one that nobody knows, is recorded: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /payment of another request/, but the command succeeded: {"replayed":true,"intent_id":"<uuid>","journal_id":"<uuid>","collection_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /payment of another request/, got VR500: recognize_collection: VR500 a payment changes its request only as two people have matched it
 ```
 
 ## U1123 — Only the first message about a payment can say which request it answers
@@ -24507,7 +24543,7 @@ Mirrors the foundation's control: Product architecture: "Invalid customer reques
 
 Edits:
 
-- `vr.count_received: SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day`
+- `vr.count_received: SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day FROM vr.collection_intent x WHERE x.intent_id = NEW.intent_id`
 
 Probe `tests/postgres/payment-figures.test.ts` › a request belongs to the day on which it was accepted: **failed**
 
@@ -25092,4 +25128,640 @@ AssertionError [ERR_ASSERTION]: identities a merchant login can read
 +   'collection_intent: t_operations_<id>'
 + ]
 - []
+```
+
+## U1215 — The match of a payment and a request proposed under an older authority epoch is approved
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_match: -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/recovery.test.ts` › a stop recorded after the backup is lost with the primary: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2/, but the command succeeded: {"differs":[],"intent_id":"<uuid>","from_state":null,"collection_id":"<uuid>","from_intent_id":null}
+```
+
+## U1216 — The approval of the match of a payment and a request reads the authority epoch without holding it
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_match: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/epochs.test.ts` › an approval and an advance at the same time cannot miss each other: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U1217 — The digest of the match of a payment and a request leaves out its epoch
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.collection_match_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"differs":[],"intent_id":"<uuid>","from_state":null,"collection_id":"<uuid>","from_intent_id":null}
+```
+
+## U1218 — One person matches a payment and a request alone
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr_api.approve_collection_match: IF false /* UNSAFE */ THEN`
+
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment that names no request waits for them if its payer was asked: **passed**
+
+## U1219 — One person matches a payment and a request alone, and the table records it
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr_api.approve_collection_match: IF false /* UNSAFE */ THEN`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment that names no request waits for them if its payer was asked: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /maker and checker must be different people/, but the command succeeded: {"differs":[],"intent_id":"<uuid>","from_state":null,"collection_id":"<uuid>","from_intent_id":null}
+```
+
+## U1220 — A payment that names no request waits for nobody
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr_api.recognize_collection: IF false /* UNSAFE */ AND EXISTS (`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment that names no request waits for them if its payer was asked: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+-     amount: '700',
+      escalate_at: null,
+-     escalated: false,
+      evidence_age_seconds: null,
+      evidence_at: null,
+-     facts: {
+-       movement_ref: 'credit-<id>',
+-       requests: [
+-         {
+```
+
+## U1221 — Every payment without a request waits for finance
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr_api.recognize_collection: IF v_intent IS NULL /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › it says which requests the payment may answer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+3 !== 2
+```
+
+## U1222 — What people see first is the newest request, whatever it was for
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.may_be_answered: ORDER BY i.created_at DESC /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › it says which requests the payment may answer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: first those of the same amount, then the newest
++ actual - expected
+
+  [
+    [
+      '<uuid>',
++     '<uuid>',
+      '<uuid>',
+-     '<uuid>'
+    ]
+  ]
+```
+
+## U1223 — A payment is said to be able to answer a request of long ago
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.may_be_answered: /* UNSAFE */`
+- `vr.may_be_answered: /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › it says which requests the payment may answer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: first those of the same amount, then the newest
++ actual - expected
+
+  [
+    [
+      '<uuid>',
+      '<uuid>',
++     '<uuid>'
+-     '<uuid>'
+    ]
+  ]
+```
+
+## U1224 — That a proposal waits for the second person is not shown
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_requests: false /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment that names no request waits for them if its payer was asked: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     '<uuid> finance PROPOSE'
+-     '<uuid> finance AWAIT_APPROVAL'
+    ],
+    'ASKED'
+  ]
+```
+
+Probe `tests/postgres/matched-payments.test.ts` › that nobody says it is told as everything else that waits too long: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   0,
++   []
+-   1,
+-   [
+-     'UNMATCHED 1/1 700: 1 finance AWAIT_APPROVAL'
+-   ]
+  ]
+```
+
+## U1225 — A match does not say that another amount came, or from somebody else
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr_api.propose_collection_match: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › what differs from what the player was asked for has to be said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /differs in AMOUNT: the proposal has to say so/, but the command succeeded: {"amount":"650","differs":["AMOUNT"],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":null,"payload_digest":"<hex>"}
+```
+
+## U1226 — A match says that something differs, and nothing does
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr_api.propose_collection_match: IF NOT (p.match_differs <@ coalesce(p_differs, '{}')) /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › what differs from what the player was asked for has to be said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /differs in AMOUNT/, but the command succeeded: {"amount":"650","differs":["AMOUNT"],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":null,"payload_digest":"<hex>"}
+```
+
+## U1227 — Nobody has to say that somebody else has paid
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.match_differs: CASE WHEN r.strangers /* UNSAFE */ THEN 'PAYER' END`
+
+Probe `tests/postgres/matched-payments.test.ts` › what differs from what the player was asked for has to be said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /differs in PAYER, SEVERAL/, but the command succeeded: {"amount":"50","differs":["SEVERAL"],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":null,"payload_digest":"<hex>"}
+```
+
+## U1228 — People say something else of a payment than the processor
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.match_differs: IF false /* UNSAFE */ AND EXISTS (SELECT 1 FROM vr.collection_intent i JOIN vr.observation o`
+
+Probe `tests/postgres/matched-payments.test.ts` › what people cannot say: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /the processor itself names the request that this payment answers/, but the command succeeded: {"amount":"100","differs":[],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":"<uuid>","payload_digest":"<hex>"}
+```
+
+## U1229 — A payment is matched with a request that nobody has sent
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.unanswerable: WHEN false /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › what people cannot say: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /nobody has asked this player/, got VR412: propose_collection_match: VR412 the payment came before the player was asked: it answers something else
+```
+
+## U1230 — After a restore no payment answers a request that the lost database may have sent
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr.unanswerable: OR x.state = 'ACCEPTED' /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › may answer a request that the books take for unsent: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   [
+-     '<uuid>'
+-   ]
+- ]
+```
+
+## U1231 — A payment answers a request that was made after it
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.unanswerable: WHEN false /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › what people cannot say: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /the payment came before the player was asked/, got VR422: propose_collection_match: VR422 what the player was asked for differs in PAYER: the proposal has to say so
+```
+
+## U1232 — A payment answers a request that the processor has refused for good
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.unanswerable: WHEN false /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › what people cannot say: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /what it refuses it does not execute later/, but the command succeeded: {"amount":"100","differs":[],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":null,"payload_digest":"<hex>"}
+```
+
+## U1233 — No payment answers a request that the processor may still execute
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr.unanswerable: WHEN x.state = 'NOT_PAID' /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › a refusal that is not known to be final leaves room for the payment after all: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   [
+-     '<uuid>'
+-   ]
+- ]
+```
+
+## U1234 — A payment to one account answers a request for another
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.match_differs: ELSIF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › what people cannot say: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /asked to pay into another account/, but the command succeeded: {"amount":"100","differs":[],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":null,"payload_digest":"<hex>"}
+```
+
+## U1235 — What is approved is not what differs by now
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_match: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › what changes between the two people makes the first one begin again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /another payment for this request changed what differs/, but the command succeeded: {"differs":[],"intent_id":"<uuid>","from_state":null,"collection_id":"<uuid>","from_intent_id":null}
+```
+
+## U1236 — A payment that was corrected or matched since is matched by an older proposal
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_match: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › what changes between the two people makes the first one begin again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /matched, named or corrected after the proposal/, but the command succeeded: {"differs":["AMOUNT","SEVERAL"],"intent_id":"<uuid>","from_state":null,"collection_id":"<uuid>","from_intent_id":null}
+```
+
+## U1237 — The second person does not wait for the message that names the request
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_match: SELECT * INTO v_col FROM vr.collection x WHERE x.collection_id = p.collection_id; -- UNSAFE`
+
+Probe `tests/postgres/matched-payments.test.ts` › the second person and the message that names the request at the same time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /matched, named or corrected after the proposal/, got 42703: approve_collection_match: 42703 record "x" has no field "collection_id"
+```
+
+## U1238 — A request stays paid when its payment is taken away
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.no_longer_paid_by: WHEN true /* UNSAFE */ THEN 'PAID'`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people take back what two people have said: **failed**
+
+```text
+Error [KernelError]: approve_collection_match: VR500 a request to a player is PAID, and its payments say otherwise
+```
+
+## U1239 — A request stays paid when its payment is taken away, and nothing at COMMIT notices
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.no_longer_paid_by: WHEN true /* UNSAFE */ THEN 'PAID'`
+- `vr.assert_paid: IF false /* UNSAFE */ AND (v_state = 'PAID') <> EXISTS (`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people take back what two people have said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'UNKNOWN',
+-   'CLOSED',
+    'PAID',
++   'PAID',
++   'PAID'
+  ]
+```
+
+## U1240 — Without the payment nobody remembers that the processor had refused
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.no_longer_paid_by: AND o.assertion = 'NO_EXECUTION' AND false /* UNSAFE */) THEN 'NOT_PAID'`
+
+Probe `tests/postgres/matched-payments.test.ts` › a refusal that is not known to be final leaves room for the payment after all: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: without the payment the word of the processor counts again
++ actual - expected
+
++ 'UNKNOWN'
+- 'NOT_PAID'
+```
+
+## U1241 — Without the payment nobody remembers that people had stopped looking
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr.no_longer_paid_by: WHEN false /* UNSAFE */ THEN 'CLOSED'`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people take back what two people have said: **failed**
+
+```text
+Error [KernelError]: approve_collection_match: 23514 new row for relation "collection_intent" violates check constraint "collection_intent_closed"
+```
+
+## U1242 — The merchant is not told that a request is no longer paid
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.no_longer_paid_by: -- UNSAFE: nobody is told`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people take back what two people have said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'collection_intent.dispatch_committed',
+    'collection_intent.paid',
+-   'collection_intent.payment_withdrawn'
+  ]
+```
+
+## U1243 — What people took away from the requests of a day still counts there
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.count_received: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment moves from one request to another, also of another day: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     '0 300 300',
+-     '0 300 0',
+      '300 0 300'
+    ],
+    'UNKNOWN',
+    'PAID'
+  ]
+```
+
+## U1244 — A message that names nothing is told that the payment answers nothing
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.answers_intent: RETURN v_named; -- UNSAFE`
+
+Probe `tests/postgres/matched-payments.test.ts` › a message of the processor that comes later agrees: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    collection_id: '<uuid>',
++   intent_id: null,
+-   intent_id: '<uuid>',
+    journal_id: '<uuid>',
+    replayed: true
+  }
+```
+
+## U1245 — Whoever writes the books takes a payment away from its request
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.assert_matched: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment changes its request only as two people have matched it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /only as two people have matched it/, got VR500: a request to a player is PAID, and its payments say otherwise
+```
+
+## U1246 — Whoever writes the books calls a request paid that no payment answers
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.assert_paid: IF false /* UNSAFE */ AND (v_state = 'PAID') <> EXISTS (`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment changes its request only as two people have matched it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /is DISPATCH_COMMITTED, and its payments say otherwise/, but the command succeeded: {"command":"UPDATE","rowCount":1,"rows":[]}
+```
+
+## U1247 — The payments of before that may answer a request wait for nobody
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `db/migrations/0075_matched_by_people.sql: WHERE false /* UNSAFE */ AND`
+
+Probe `tests/postgres/migrations.test.ts` › 0075 applies over payments with and without a request: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   '<uuid>'
+- ]
+```
+
+## U1248 — What waits for two people is looked for among all payments of the account
+
+Edits:
+
+- `DROP INDEX vr.collection_unmatched`
+
+Probe `tests/postgres/bounded-reads.test.ts` › which request a payment answers is looked up by its payer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever matches one payment reads what every player was asked for or has paid
++ actual - expected
+
++ [
++   'work_queue collection'
++ ]
+- []
+```
+
+## U1249 — What a payer was asked for is looked for among all requests of the account
+
+Edits:
+
+- `DROP INDEX vr.collection_intent_payer`
+
+Probe `tests/postgres/bounded-reads.test.ts` › which request a payment answers is looked up by its payer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever matches one payment reads what every player was asked for or has paid
++ actual - expected
+
++ [
++   'work_queue collection_intent',
++   'recognize_collection collection_intent'
++ ]
+- []
+```
+
+## U1250 — Which of two matches of a payment is the last one, the clock decides
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.assert_matched: ORDER BY y.matched_at DESC /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment moves from one request to another: **failed**
+
+```text
+Error [KernelError]: approve_collection_match: VR500 a payment changes its request only as two people have matched it
 ```

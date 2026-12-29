@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, approveBatch, approveResume, approveUnfreeze, assertBookIntegrity, bound, collectedAmount, creditedTotal, executed, feeConsumed, financeFor,
+  admin, approveBatch, approveMatch, approveResume, approveUnfreeze, assertBookIntegrity, bound, collectedAmount, creditedTotal, executed,
+  feeConsumed, financeFor, proposeCollectionMatch,
   invoiceState, journals, limitsOf, limitsWorld, merchantWorld, nonZero, orderState, PAYOUT_LIMITS, person, platformWorld, prefund,
   proposeBatch, proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal,
   proposeResume, proposeReversal, proposeUnfreeze, rejectsWith, returnedAmount, row, scalar, settle, settlementDestination, settlementFinance, sha, sleep, uid, uuid,
@@ -226,6 +227,10 @@ describe('withdrawal by the maker', () => {
       'VR409', /this approval was already consumed/);
     assert.equal(await collectedAmount(lower.collection_id), '1000');
     assert.deepEqual(await journals(m.book, 'R02'), []);
+    const matched = await proposeCollectionMatch(m, mf.makerA);
+    await rejectsWith(withdraw(mf.checkerB, matched), 'VR403', /only its maker withdraws a proposal/);
+    assert.equal((await withdraw(mf.makerA2, matched)).decision, 'WITHDRAWN');
+    await rejectsWith(approveMatch(mf.checkerB, matched), 'VR409', /this approval was already consumed/);
     const taken = await proposeFeeCorrection(m, mf.makerA);
     await rejectsWith(withdraw(mf.checkerB, taken), 'VR403', /only its maker withdraws a proposal/);
     assert.equal((await withdraw(mf.makerA2, taken)).decision, 'WITHDRAWN');
@@ -241,19 +246,19 @@ describe('withdrawal by the maker', () => {
     assert.equal(await orderState(debited.order_id), 'EXECUTED');
     assert.deepEqual(await journals(m.book, 'R06'), []);
 
-    assert.deepEqual(await decisions([lapsed, unfreeze, resumal, reversal, credit, back, lower, taken, debited]), [
+    assert.deepEqual(await decisions([lapsed, unfreeze, resumal, reversal, credit, back, lower, matched, taken, debited]), [
       withdrawal('SETTLEMENT_DESTINATION', f.makerA, f.personA), withdrawal('BOOK_UNFREEZE', w.ops, ops),
       withdrawal('TENANT_RESUME', w.ops, ops), withdrawal('INVOICE_REVERSAL', pw.makerA2, pw.personA),
       withdrawal('CREDIT_NOTE', pw.makerA2, pw.personA), withdrawal('PAYMENT_REVERSAL', mf.makerA2, mf.personA),
-      withdrawal('COLLECTION_CORRECTION', mf.makerA2, mf.personA),
+      withdrawal('COLLECTION_CORRECTION', mf.makerA2, mf.personA), withdrawal('COLLECTION_MATCH', mf.makerA2, mf.personA),
       withdrawal('FEE_CORRECTION', mf.makerA2, mf.personA),
       withdrawal('DEBIT_CORRECTION', mf.makerA2, mf.personA),
     ]);
-    assert.deepEqual(await events([lapsed, unfreeze, resumal, reversal, credit, back, lower, taken, debited]), [
+    assert.deepEqual(await events([lapsed, unfreeze, resumal, reversal, credit, back, lower, matched, taken, debited]), [
       announced(lapsed, 'SETTLEMENT_DESTINATION', w.book), announced(unfreeze, 'BOOK_UNFREEZE', w.book),
       announced(resumal, 'TENANT_RESUME', null), announced(reversal, 'INVOICE_REVERSAL', pw.book),
       announced(credit, 'CREDIT_NOTE', pw.book), announced(back, 'PAYMENT_REVERSAL', m.book),
-      announced(lower, 'COLLECTION_CORRECTION', m.book),
+      announced(lower, 'COLLECTION_CORRECTION', m.book), announced(matched, 'COLLECTION_MATCH', m.book),
       announced(taken, 'FEE_CORRECTION', m.book),
       announced(debited, 'DEBIT_CORRECTION', m.book),
     ]);

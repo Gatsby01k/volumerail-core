@@ -8,10 +8,10 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, apiKey, approveBatch, approveResume, approveUnfreeze, askAll, assertBookIntegrity, bound, collectedAmount, commitBatch,
+  admin, apiKey, approveBatch, approveMatch, approveResume, approveUnfreeze, askAll, assertBookIntegrity, bound, collectedAmount, commitBatch,
   creditedTotal,
   dispatch, executed, feeConsumed, financeFor, invoiceState, journals, limitsOf, limitsWorld, merchantWorld, nonZero, orderState, outboxTypes,
-  payout, PAYOUT_LIMITS, person, platformWorld, prefund, proposeBatch, proposeCollectionCorrection,
+  payout, PAYOUT_LIMITS, person, platformWorld, prefund, proposeBatch, proposeCollectionCorrection, proposeCollectionMatch,
   proposeCorrection, proposeCreditNote,
   proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeResume, proposeReversal, proposeUnfreeze, rejectsWith,
   returnedAmount, reviewOf, row, scalar, settle, settlementDestination, settlementFinance, sha, sleep, uid, uuid, type Accepted, type BatchProposal,
@@ -421,6 +421,10 @@ describe('checker rejection', () => {
       'VR409', /this approval was already consumed/);
     assert.equal(await collectedAmount(lower.collection_id), '1000');
     assert.deepEqual(await journals(m.book, 'R02'), []);
+    const matched = await proposeCollectionMatch(m, mf.makerA);
+    await rejectsWith(rejectProposal(mf.makerA2, matched), 'VR428', /maker and checker must be different people/);
+    assert.equal((await rejectProposal(mf.checkerB, matched)).decision, 'REJECTED');
+    await rejectsWith(approveMatch(mf.checkerB, matched), 'VR409', /this approval was already consumed/);
     const taken = await proposeFeeCorrection(m, mf.makerA);
     await rejectsWith(rejectProposal(mf.makerA2, taken), 'VR428', /maker and checker must be different people/);
     assert.equal((await rejectProposal(mf.checkerB, taken)).decision, 'REJECTED');
@@ -437,17 +441,18 @@ describe('checker rejection', () => {
     assert.deepEqual(await journals(m.book, 'R06'), []);
 
     // Each consumption records the decision, who made it and why, and no result; the outbox announces each rejection.
-    const rejected = [correction, destination, raise, lapsed, unfreeze, resumal, reversal, credit, back, lower, taken, debited];
+    const rejected = [correction, destination, raise, lapsed, unfreeze, resumal, reversal, credit, back, lower, matched, taken, debited];
     assert.deepEqual((await admin.query(
       `SELECT p.action, a.decision, a.rejection_reason, a.checker_person_id::text AS checker,
               num_nonnulls(a.result_journal_id, a.result_destination_id, a.result_control_change_id,
-                           a.result_limit_change_id, a.result_batch_id) AS results
+                           a.result_limit_change_id, a.result_batch_id, a.result_match_id) AS results
          FROM vr.approval_consumption a JOIN vr.approval_proposal p USING (proposal_id)
         WHERE a.proposal_id = ANY ($1::uuid[]) ORDER BY a.consumed_at`, [rejected.map((p) => p.proposal_id)])).rows,
       [['PREFUND_CORRECTION', f.personB], ['SETTLEMENT_DESTINATION', f.personB], ['PAYOUT_LIMITS', f.personB],
        ['SETTLEMENT_DESTINATION', f.personB], ['BOOK_UNFREEZE', f.personB], ['TENANT_RESUME', f.personB],
        ['INVOICE_REVERSAL', pw.personB], ['CREDIT_NOTE', pw.personB], ['PAYMENT_REVERSAL', mf.personB],
-       ['COLLECTION_CORRECTION', mf.personB], ['FEE_CORRECTION', mf.personB], ['DEBIT_CORRECTION', mf.personB]].map(([action, checker]) =>
+       ['COLLECTION_CORRECTION', mf.personB], ['COLLECTION_MATCH', mf.personB], ['FEE_CORRECTION', mf.personB],
+       ['DEBIT_CORRECTION', mf.personB]].map(([action, checker]) =>
         ({ action, decision: 'REJECTED', rejection_reason: NOT_JUSTIFIED, checker, results: 0 })));
     assert.deepEqual((await admin.query(
       `SELECT array_agg(event_type ORDER BY outbox_id) AS events,
@@ -458,7 +463,7 @@ describe('checker rejection', () => {
        [raise, 'PAYOUT_LIMITS', w.book], [lapsed, 'SETTLEMENT_DESTINATION', w.book], [unfreeze, 'BOOK_UNFREEZE', w.book],
        [resumal, 'TENANT_RESUME', null], [reversal, 'INVOICE_REVERSAL', pw.book],
        [credit, 'CREDIT_NOTE', pw.book], [back, 'PAYMENT_REVERSAL', m.book],
-       [lower, 'COLLECTION_CORRECTION', m.book], [taken, 'FEE_CORRECTION', m.book],
+       [lower, 'COLLECTION_CORRECTION', m.book], [matched, 'COLLECTION_MATCH', m.book], [taken, 'FEE_CORRECTION', m.book],
        [debited, 'DEBIT_CORRECTION', m.book]].map(([p, action, book]) => ({
         events: ['approval.proposed', 'approval.rejected'],
         rejected: { proposal_id: (p as Proposed).proposal_id, action, book_id: book },

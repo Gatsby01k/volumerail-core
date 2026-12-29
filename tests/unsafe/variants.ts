@@ -160,6 +160,7 @@ const T = {
   lists: 'tests/postgres/merchant-lists.test.ts', named: 'tests/postgres/find-payments.test.ts',
   intents: 'tests/postgres/collection-intents.test.ts', requestWork: 'tests/postgres/collection-work.test.ts',
   players: 'tests/postgres/asking-players.test.ts', unanswered: 'tests/postgres/closed-requests.test.ts',
+  matched: 'tests/postgres/matched-payments.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -1070,6 +1071,34 @@ const MAY_BE_TAKEN_BACK = { file: T.unanswered, test: 'after a refusal that the 
 const LATE_REQUESTS = { file: T.unanswered, test: 'that nobody ends it or answers it is told as everything else that waits too long' };
 const EACH_ACCOUNT = { file: T.unanswered, test: 'each account of a merchant shows its own requests' };
 const BEFORE_A_RESTORE = { file: T.unanswered, test: 'waits for an answer although the books take it for unsent' };
+// Two people say which request a payment answers (0075).
+const MATCH_DIFFERS = 'vr.match_differs(vr.collection,uuid)';
+const UNANSWERABLE = 'vr.unanswerable(vr.collection_intent,timestamptz)';
+const MAY_BE_ANSWERED = 'vr.may_be_answered(vr.collection,timestamptz,integer)';
+const NO_LONGER_PAID = 'vr.no_longer_paid_by(vr.collection_intent,uuid)';
+const PROPOSE_MATCH = 'vr_api.propose_collection_match(uuid,uuid,text[],text,integer)';
+const APPROVE_MATCH = 'vr_api.approve_collection_match(uuid,text)';
+const ASSERT_MATCHED = 'vr.assert_matched()';
+const ASSERT_PAID = 'vr.assert_paid()';
+const MATCHES_MIGRATION = 'db/migrations/0075_matched_by_people.sql';
+const MANUAL_MATCH = 'Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval"';
+const SAFE_ALLOCATION = 'Workflows, collection: "Reusing intent after late payment requires safe allocation"';
+const WAITS_FOR_TWO = { file: T.matched, test: 'a payment that names no request waits for them if its payer was asked' };
+const OFFERED = { file: T.matched, test: 'it says which requests the payment may answer' };
+const SAID_DIFFERS = { file: T.matched, test: 'what differs from what the player was asked for has to be said' };
+const CANNOT_SAY = { file: T.matched, test: 'what people cannot say' };
+const ROOM_LEFT = { file: T.matched, test: 'a refusal that is not known to be final leaves room for the payment after all' };
+const ANSWERS_NOTHING = { file: T.matched, test: 'they may also say that it answers nothing' };
+const TAKEN_AWAY = { file: T.matched, test: 'two people take back what two people have said' };
+const MOVES = { file: T.matched, test: 'a payment moves from one request to another, also of another day' };
+const LATER_MESSAGE = { file: T.matched, test: 'a message of the processor that comes later agrees' };
+const BEGINS_AGAIN = { file: T.matched, test: 'what changes between the two people makes the first one begin again' };
+const MESSAGE_AND_CHECKER = { file: T.matched, test: 'the second person and the message that names the request at the same time' };
+const LATE_MATCHES = { file: T.matched, test: 'that nobody says it is told as everything else that waits too long' };
+const MATCHED_ONLY = { file: T.matched, test: 'a payment changes its request only as two people have matched it' };
+const UNSENT_IN_BOOKS = { file: T.matched, test: 'may answer a request that the books take for unsent' };
+const LOOKED_UP_BY_PAYER = { file: T.boundedReads, test: 'which request a payment answers is looked up by its payer' };
+const WAITS_SINCE_BEFORE = { file: T.migrations, test: '0075 applies over payments with and without a request' };
 
 // The report about one month of a merchant's payments. It reads files and no database.
 const MONTH = {
@@ -15218,12 +15247,10 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: PAY_IN,
     edits: [{
       kind: 'function', fn: ANSWERS_INTENT,
-      find: `  IF NOT FOUND THEN
-    RETURN NULL;
-  END IF;`,
-      replace: `  IF NOT FOUND THEN
+      find: `  IF v_named IS NULL OR v_named = v_answers THEN`,
+      replace: `  IF v_named IS NULL AND o.provider_execution_id IS NOT NULL THEN
     RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = 'UNSAFE: an unknown request';
-  END IF;`,
+  ELSIF v_named IS NULL OR v_named = v_answers THEN`,
     }],
     probes: [NAMES_NO_REQUEST],
     expect: 'killed',
@@ -15235,8 +15262,8 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: PAY_IN,
     edits: [{
       kind: 'function', fn: ANSWERS_INTENT,
-      find: `IF v_answers <> x.intent_id THEN`,
-      replace: `IF false /* UNSAFE */ THEN`,
+      find: `ELSIF v_answers IS NOT NULL THEN`,
+      replace: `ELSIF false /* UNSAFE */ THEN`,
     }],
     probes: [NAMES_NO_REQUEST],
     expect: 'killed',
@@ -16067,7 +16094,7 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: NOTHING_REMOVED,
     edits: [{
       kind: 'function', fn: COUNT_RECEIVED,
-      find: `CASE WHEN OLD.intent_id IS NULL THEN 1 ELSE 0 END`,
+      find: `CASE WHEN v_before IS NULL THEN 1 ELSE 0 END`,
       replace: `0 /* UNSAFE */`,
     }],
     probes: [EVERY_REQUEST],
@@ -16080,8 +16107,8 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: NOTHING_REMOVED,
     edits: [{
       kind: 'function', fn: COUNT_RECEIVED,
-      find: `SELECT vr.utc_day(x.created_at) INTO STRICT v_day`,
-      replace: `SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day`,
+      find: `SELECT vr.utc_day(x.created_at) INTO STRICT v_day FROM vr.collection_intent x WHERE x.intent_id = NEW.intent_id`,
+      replace: `SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day FROM vr.collection_intent x WHERE x.intent_id = NEW.intent_id`,
     }],
     probes: [REQUEST_DAY],
     expect: 'killed',
@@ -16093,7 +16120,7 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: NOTHING_REMOVED,
     edits: [{
       kind: 'function', fn: COUNT_RECEIVED,
-      find: ` - CASE WHEN OLD.intent_id IS NULL THEN 0 ELSE OLD.amount END`,
+      find: ` - coalesce(v_before, 0)`,
       replace: ` /* UNSAFE */`,
     }],
     probes: [REQUEST_CORRECTED],
@@ -16436,6 +16463,422 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     probes: [NO_IDENTITY_READ],
     expect: 'killed',
   },
+  {
+    id: 'U1218',
+    title: 'One person matches a payment and a request alone',
+    property: 'Nobody approves what they have proposed',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: APPROVE_MATCH,
+      find: `IF c.person_id = p.maker_person_id THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [WAITS_FOR_TWO],
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
+  },
+  {
+    id: 'U1220',
+    title: 'A payment that names no request waits for nobody',
+    property: 'What a player paid after being asked for it is not left without an answer',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_COLLECTION,
+      find: `IF v_intent IS NULL AND EXISTS (`,
+      replace: `IF false /* UNSAFE */ AND EXISTS (`,
+    }],
+    probes: [WAITS_FOR_TWO],
+    expect: 'killed',
+  },
+  {
+    id: 'U1221',
+    title: 'Every payment without a request waits for finance',
+    property: 'A payment of somebody who was asked for nothing is no work',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_COLLECTION,
+      find: `IF v_intent IS NULL AND EXISTS (SELECT 1 FROM vr.may_be_answered(v_col, o.received_at, 1)) THEN`,
+      replace: `IF v_intent IS NULL /* UNSAFE */ THEN`,
+    }],
+    probes: [OFFERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1222',
+    title: 'What people see first is the newest request, whatever it was for',
+    property: 'The requests that were for the same amount come first',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: MAY_BE_ANSWERED,
+      find: `ORDER BY i.amount = (c).amount DESC, i.created_at DESC`,
+      replace: `ORDER BY i.created_at DESC /* UNSAFE */`,
+    }],
+    probes: [OFFERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1223',
+    title: 'A payment is said to be able to answer a request of long ago',
+    property: 'What is shown is what the player was asked for lately',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: MAY_BE_ANSWERED,
+      find: `AND y.created_at > p_heard - interval '8 days'`,
+      replace: `/* UNSAFE */`,
+    }, {
+      kind: 'function', fn: MAY_BE_ANSWERED,
+      find: `i.open_until > p_heard - interval '7 days' AND`,
+      replace: `/* UNSAFE */`,
+    }],
+    probes: [OFFERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1224',
+    title: 'That a proposal waits for the second person is not shown',
+    property: 'The next step of an item is the one that somebody can take',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `p.action = 'COLLECTION_MATCH' AND p.collection_id = c.collection_id`,
+      replace: `false /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_TWO, LATE_MATCHES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1225',
+    title: 'A match does not say that another amount came, or from somebody else',
+    property: 'The second person approves what differs, and not only that there is a match',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: PROPOSE_MATCH,
+      find: `IF NOT (coalesce(p_differs, '{}') <@ p.match_differs AND p.match_differs <@ coalesce(p_differs, '{}')) THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [SAID_DIFFERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1226',
+    title: 'A match says that something differs, and nothing does',
+    property: 'What a proposal says of the payment is true',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: PROPOSE_MATCH,
+      find: `IF NOT (coalesce(p_differs, '{}') <@ p.match_differs AND p.match_differs <@ coalesce(p_differs, '{}')) THEN`,
+      replace: `IF NOT (p.match_differs <@ coalesce(p_differs, '{}')) /* UNSAFE */ THEN`,
+    }],
+    probes: [SAID_DIFFERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1227',
+    title: 'Nobody has to say that somebody else has paid',
+    property: 'A match names the account from which the money came if it is not the one that was asked',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: MATCH_DIFFERS,
+      find: `CASE WHEN r.strangers OR c.payer_ref <> x.payer_ref THEN 'PAYER' END`,
+      replace: `CASE WHEN r.strangers /* UNSAFE */ THEN 'PAYER' END`,
+    }],
+    probes: [SAID_DIFFERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1228',
+    title: 'People say something else of a payment than the processor',
+    property: 'What the processor has said of a payment people do not change',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: MATCH_DIFFERS,
+      find: `IF EXISTS (SELECT 1 FROM vr.collection_intent i JOIN vr.observation o`,
+      replace: `IF false /* UNSAFE */ AND EXISTS (SELECT 1 FROM vr.collection_intent i JOIN vr.observation o`,
+    }],
+    probes: [CANNOT_SAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1229',
+    title: 'A payment is matched with a request that nobody has sent',
+    property: 'Whoever was not asked has not answered',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: UNANSWERABLE,
+      find: `WHEN x.state IN ('CANCELLED', 'NOT_ASKED') OR x.state = 'ACCEPTED' AND x.authorization_epoch = (SELECT e.current_epoch FROM vr.authority_epoch e)`,
+      replace: `WHEN false /* UNSAFE */`,
+    }],
+    probes: [CANNOT_SAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1230',
+    title: 'After a restore no payment answers a request that the lost database may have sent',
+    property: 'What may have been sent may have been answered',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: UNANSWERABLE,
+      find: `OR x.state = 'ACCEPTED' AND x.authorization_epoch = (SELECT e.current_epoch FROM vr.authority_epoch e)`,
+      replace: `OR x.state = 'ACCEPTED' /* UNSAFE */`,
+    }],
+    probes: [UNSENT_IN_BOOKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1231',
+    title: 'A payment answers a request that was made after it',
+    property: 'A payment that came before the player was asked answers something else',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: UNANSWERABLE,
+      find: `WHEN p_heard < coalesce((SELECT min(e.authorized_at) FROM vr.collection_send e WHERE e.intent_id = x.intent_id), x.created_at)`,
+      replace: `WHEN false /* UNSAFE */`,
+    }],
+    probes: [CANNOT_SAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1232',
+    title: 'A payment answers a request that the processor has refused for good',
+    property: 'What the processor refuses for good it does not execute later',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: UNANSWERABLE,
+      find: `WHEN x.state = 'NOT_PAID' AND vr.refusal_is_final(x)`,
+      replace: `WHEN false /* UNSAFE */`,
+    }],
+    probes: [CANNOT_SAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1233',
+    title: 'No payment answers a request that the processor may still execute',
+    property: 'Only a final refusal keeps a payment away from its request',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: UNANSWERABLE,
+      find: `WHEN x.state = 'NOT_PAID' AND vr.refusal_is_final(x)`,
+      replace: `WHEN x.state = 'NOT_PAID' /* UNSAFE */`,
+    }],
+    probes: [ROOM_LEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1234',
+    title: 'A payment to one account answers a request for another',
+    property: 'A payment and its request are in one account, and so in one currency',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: MATCH_DIFFERS,
+      find: `ELSIF x.perimeter_id <> c.perimeter_id THEN`,
+      replace: `ELSIF false /* UNSAFE */ THEN`,
+    }],
+    probes: [CANNOT_SAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1235',
+    title: 'What is approved is not what differs by now',
+    property: 'The second person approves what the payments of the request come to when they approve',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: APPROVE_MATCH,
+      find: `IF vr.match_differs(v_col, p.intent_id) <> p.match_differs THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [BEGINS_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1236',
+    title: 'A payment that was corrected or matched since is matched by an older proposal',
+    property: 'Only the payment that was proposed is matched',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: APPROVE_MATCH,
+      find: `IF v_col.intent_id IS DISTINCT FROM p.from_intent_id OR v_col.amount <> p.amount THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [BEGINS_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1237',
+    title: 'The second person does not wait for the message that names the request',
+    property: 'Whoever gives a payment its request holds the account',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: APPROVE_MATCH,
+      find: `v_col := vr.lock_collection(c.tenant_id, p.collection_id);`,
+      replace: `SELECT * INTO v_col FROM vr.collection x WHERE x.collection_id = p.collection_id; -- UNSAFE`,
+    }],
+    probes: [MESSAGE_AND_CHECKER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1238',
+    title: 'A request stays paid when its payment is taken away',
+    property: 'A request is paid exactly if a payment answers it',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: NO_LONGER_PAID,
+      find: `WHEN EXISTS (SELECT 1 FROM vr.collection y WHERE y.intent_id = x.intent_id) THEN 'PAID'`,
+      replace: `WHEN true /* UNSAFE */ THEN 'PAID'`,
+    }],
+    probes: [TAKEN_AWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1239',
+    title: 'A request stays paid when its payment is taken away, and nothing at COMMIT notices',
+    property: 'A request is paid exactly if a payment answers it',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: NO_LONGER_PAID,
+      find: `WHEN EXISTS (SELECT 1 FROM vr.collection y WHERE y.intent_id = x.intent_id) THEN 'PAID'`,
+      replace: `WHEN true /* UNSAFE */ THEN 'PAID'`,
+    }, {
+      kind: 'function', fn: ASSERT_PAID,
+      find: `IF (v_state = 'PAID') <> EXISTS (`,
+      replace: `IF false /* UNSAFE */ AND (v_state = 'PAID') <> EXISTS (`,
+    }],
+    probes: [TAKEN_AWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1240',
+    title: 'Without the payment nobody remembers that the processor had refused',
+    property: 'A request without its payment is what is known of it',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: NO_LONGER_PAID,
+      find: `AND o.assertion = 'NO_EXECUTION' AND n.state = 'DONE') THEN 'NOT_PAID'`,
+      replace: `AND o.assertion = 'NO_EXECUTION' AND false /* UNSAFE */) THEN 'NOT_PAID'`,
+    }],
+    probes: [ROOM_LEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1241',
+    title: 'Without the payment nobody remembers that people had stopped looking',
+    property: 'A request without its payment is what is known of it',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: NO_LONGER_PAID,
+      find: `WHEN x.closed_at IS NOT NULL THEN 'CLOSED'`,
+      replace: `WHEN false /* UNSAFE */ THEN 'CLOSED'`,
+    }],
+    probes: [TAKEN_AWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1242',
+    title: 'The merchant is not told that a request is no longer paid',
+    property: 'What the merchant was told and is no longer true it is told again',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: NO_LONGER_PAID,
+      find: `PERFORM vr.emit(x.tenant_id, 'collection_intent.payment_withdrawn', 'collection_intent', x.intent_id,
+                  jsonb_build_object('intent_id', x.intent_id, 'state', v_state, 'collection_id', p_collection));`,
+      replace: `-- UNSAFE: nobody is told`,
+    }],
+    probes: [TAKEN_AWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1243',
+    title: 'What people took away from the requests of a day still counts there',
+    property: 'Every day counts what came for its requests, once',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNT_RECEIVED,
+      find: `IF OLD.intent_id IS NOT NULL THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [MOVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1244',
+    title: 'A message that names nothing is told that the payment answers nothing',
+    property: 'Whoever asks about a payment is told what it answers by now',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: ANSWERS_INTENT,
+      find: `  IF v_named IS NULL OR v_named = v_answers THEN
+    RETURN v_answers;`,
+      replace: `  IF v_named IS NULL OR v_named = v_answers THEN
+    RETURN v_named; -- UNSAFE`,
+    }],
+    probes: [LATER_MESSAGE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1245',
+    title: 'Whoever writes the books takes a payment away from its request',
+    property: 'A payment changes its request only as two people have matched it',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: ASSERT_MATCHED,
+      find: `IF NOT FOUND OR v_answers IS DISTINCT FROM v_said THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [MATCHED_ONLY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1246',
+    title: 'Whoever writes the books calls a request paid that no payment answers',
+    property: 'A request is paid exactly if a payment answers it',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: ASSERT_PAID,
+      find: `IF (v_state = 'PAID') <> EXISTS (`,
+      replace: `IF false /* UNSAFE */ AND (v_state = 'PAID') <> EXISTS (`,
+    }],
+    probes: [MATCHED_ONLY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1247',
+    title: 'The payments of before that may answer a request wait for nobody',
+    property: 'What came before is matched as what comes now',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'source', file: MATCHES_MIGRATION,
+      find: `UPDATE vr.collection c SET may_answer = true
+ WHERE c.intent_id IS NULL AND`,
+      replace: `UPDATE vr.collection c SET may_answer = true
+ WHERE false /* UNSAFE */ AND`,
+    }],
+    probes: [WAITS_SINCE_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1248',
+    title: 'What waits for two people is looked for among all payments of the account',
+    property: 'What a command reads does not grow with what its merchant has done before',
+    edits: [{ kind: 'index', index: 'vr.collection_unmatched' }],
+    probes: [LOOKED_UP_BY_PAYER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1249',
+    title: 'What a payer was asked for is looked for among all requests of the account',
+    property: 'What a command reads does not grow with what its merchant has done before',
+    edits: [{ kind: 'index', index: 'vr.collection_intent_payer' }],
+    probes: [LOOKED_UP_BY_PAYER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1250',
+    title: 'Which of two matches of a payment is the last one, the clock decides',
+    property: 'What two people have said last counts',
+    foundation: MANUAL_MATCH,
+    edits: [{ kind: 'function', fn: 'vr.assert_matched()', find: 'ORDER BY y.db_seq DESC', replace: 'ORDER BY y.matched_at DESC /* UNSAFE */' }],
+    probes: [{ file: T.matched, test: 'a payment moves from one request to another' }],
+    expect: 'killed',
+  },
 ];
 
 const LISTED: UnsafeVariant[] = [...LISTED_TO_0070, ...LISTED_SINCE_0071];
@@ -16457,6 +16900,8 @@ const FENCED: ReadonlyArray<readonly [first: number, what: string, approve: stri
   [344, 'the correction of a fee', APPROVE_FEE, FEE_DIGEST],
   // The correction of a debit came with 0042.
   [368, 'the correction of a debit', APPROVE_DEBIT, DEBIT_DIGEST],
+  // The match of a payment and a request came with 0075.
+  [1215, 'the match of a payment and a request', APPROVE_MATCH, 'vr.collection_match_digest(vr.approval_proposal)'],
 ];
 
 function fenced(first: number, what: string, approve: string, digest: string): UnsafeVariant[] {
@@ -16514,7 +16959,7 @@ const LAYERED: ReadonlyArray<readonly [id: string, of: string]> = [
   ['U121', 'U09'], ['U122', 'U22'], ['U123', 'U25'], ['U124', 'U31'], ['U125', 'U35'], ['U126', 'U105'],
   ['U127', 'U113'], ['U128', 'U116'], ['U212', 'U211'], ['U241', 'U240'],
   ['U267', 'U266'], ['U277', 'U276'], ['U302', 'U301'],
-  ['U324', 'U323'], ['U348', 'U347'],
+  ['U324', 'U323'], ['U348', 'U347'], ['U1219', 'U1218'],
 ];
 
 function layered(id: string, of: string): UnsafeVariant {

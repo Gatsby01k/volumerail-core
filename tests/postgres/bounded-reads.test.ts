@@ -16,19 +16,20 @@
 // players in another.
 
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { afterEach, describe, test } from 'node:test';
 import type pg from 'pg';
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import { moment, repeat, type Span } from './history.ts';
 import { Reads } from './reads.ts';
 import {
   admin, adminFor, askPlayer, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary,
-  bound, collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout, exportStatement,
-  fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund, proposeBatch,
-  proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits,
-  proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, provisioner, recognize, recordGroup, reportReturn, reportSettlementReturn,
-  saidAgain, scalar, sha, sleep, uid, timeOver, type Accepted, type BookOfWork, type Compared, type GatewayWork, type MerchantWorld,
-  type OpenQuestions, type Page, type Proposed, type RequestWork, type StatementLine,
+  bound, collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, dropScratch, executed, executedPayout,
+  exportStatement,
+  fee, lowerLimits, merchantWorld, nameless, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund,
+  proposeBatch, proposeCollectionCorrection, proposeCollectionMatch, proposeCorrection, proposeDebitCorrection, proposeDestination,
+  proposeFeeCorrection, proposeLimits, proposeMatch, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, provisioner, recognize,
+  recordGroup, releaseEvidence, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, timeOver, type Accepted, type BookOfWork,
+  type Compared, type GatewayWork, type MerchantWorld, type OpenQuestions, type Page, type Proposed, type RequestWork, type StatementLine,
 } from './harness.ts';
 
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
@@ -194,6 +195,7 @@ async function correct(m: Merchant): Promise<void> {
   const { w, maker } = m;
   await approve(m, 'approve_prefund_correction', await proposeCorrection(w, maker));
   await approve(m, 'approve_collection_correction', await proposeCollectionCorrection(w, maker));
+  await approve(m, 'approve_collection_match', await proposeCollectionMatch(w, maker));
   await approve(m, 'approve_fee_correction', await proposeFeeCorrection(w, maker));
   await approve(m, 'approve_payment_reversal', await proposePaymentReversal(w, maker));
   await approve(m, 'approve_debit_correction', await proposeDebitCorrection(w, maker));
@@ -370,6 +372,9 @@ async function readTooMuch(m: Merchant, command: Command, t: { diagnostic: (mess
 const LONG = { timeout: 900_000 };
 
 describe('what a command reads', () => {
+  // Each measurement has databases of its own, and all of them together would not find room beside those of other tests.
+  afterEach(dropScratch);
+
   test('does not grow with what the merchant has done before, nor with what others have: at most a thousand rows of a table, '
      + 'next to one merchant with many thousands', LONG, async (t) => {
     const name = await copyDatabase('vr_reads');
@@ -798,6 +803,38 @@ describe('what a command reads', () => {
     t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
     assert.deepEqual([received, payments.length, most.filter(([, n]) => n > LIMIT).map(([what]) => what)], ['100', 3, []],
                      'whoever asks about one request, or about the newest, reads what every player was asked for or has paid');
+  });
+
+  test('which request a payment answers is looked up by its payer, and what waits for two people not among all payments', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    const { w } = m;
+    const asks = async () => {
+      const x = await askPlayer(w);
+      await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+      return x;
+    };
+    const [since, first, movementRef] = [await moment(db), await asks(), `credit-${uid()}`];
+    const paid = await nameless(w, first, '100', movementRef);
+    await w.recon.call('release_collection', [await releaseEvidence(w, movementRef, '100')]);
+    // The queue reads a proposal until its time is over, also if it has been decided. So those of before had a minute, and the last of them is over.
+    await approve(m, 'approve_collection_match', await proposeMatch(m.maker, paid, first.intent_id, { ttl: 60 }));
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100, { hours: 0.02 });
+    await db.query('VACUUM ANALYZE');
+
+    m.reads.counting = true;
+    const x = await asks();
+    const c = await nameless(w, x);
+    const { books } = await w.ops.call<{ books: BookOfWork[] }>('work_queue', []);
+    await approve(m, 'approve_collection_match', await proposeMatch(m.maker, c, x.intent_id));
+    await approve(m, 'approve_collection_match', await proposeMatch(m.maker, c, null));
+    m.reads.counting = false;
+    const most = [...m.reads.most].sort((a, b) => b[1] - a[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual(books[0]!.items.filter((i) => i.queue === 'UNMATCHED').map((i) => i.subject_id), [c]);
+    assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [],
+                     'whoever matches one payment reads what every player was asked for or has paid');
   });
 
   test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT, and no server '

@@ -195,7 +195,8 @@ describe('contracts', () => {
       `SELECT pg_get_functiondef(oid) AS d FROM pg_proc WHERE pronamespace = 'vr'::regnamespace AND proname LIKE 'waiting\\_%'`))
       .rows.map((r) => r.d.replace(/--.*$/gm, '')).join('\n');
     // Every word in capitals is said, or it is a state, a kind or an action that these functions look for.
-    const LOOKED_FOR = ['ACCEPTED', 'ACKNOWLEDGED', 'APPROVED', 'BEHIND', 'BOOK_UNFREEZE', 'BOOK_UNFROZEN', 'COMMITTED', 'CONSUMED', 'CURRENT',
+    const LOOKED_FOR = ['ACCEPTED', 'ACKNOWLEDGED', 'APPROVED', 'BEHIND', 'BOOK_UNFREEZE', 'BOOK_UNFROZEN', 'COLLECTION_MATCH', 'COMMITTED',
+      'CONSUMED', 'CURRENT',
       'DEAD', 'DISPATCH_COMMITTED', 'EXECUTION', 'FROZEN', 'HELD', 'INCOMPLETE', 'MISSING_IDENTITY', 'OPEN', 'PARTIAL', 'PAUSED', 'PROCESSING',
       'PROVISIONAL', 'RECOVERY_MISSING_IDENTITY', 'RELEASED', 'REPORTED', 'RESERVED', 'SERVICING', 'TENANT_RESUME', 'UNKNOWN', 'VALIDATING',
       'VERIFIED'];

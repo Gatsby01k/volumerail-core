@@ -39,6 +39,7 @@ export const COMMANDS = [
   // finance
   'record_founder_funding', 'issue_service_invoice', 'record_invoice_payment', 'propose_invoice_reversal',
   'approve_invoice_reversal', 'propose_prefund_correction', 'approve_prefund_correction',
+  'propose_collection_match', 'approve_collection_match',
   'propose_settlement_destination', 'approve_settlement_destination', 'approve_resume', 'approve_unfreeze',
   'approve_payout_limits', 'propose_settlement_batch', 'approve_settlement_batch', 'reject_settlement_batch',
   'reject_proposal', 'withdraw_finance_proposal', 'cancel_settlement_batch', 'propose_order_reconstruction',

@@ -10,7 +10,7 @@ import { setTimeout as timer } from 'node:timers/promises';
 import type pg from 'pg';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
 import { EvidenceWorker } from '../../modules/execution/evidence.ts';
-import { LAST_SENDS, send, type DispatchStore, type LastKey, type Left, type SentAs } from '../../modules/execution/sender.ts';
+import { LAST_SENDS, send, type ClosedKey, type DispatchStore, type LastKey, type Left, type SentAs } from '../../modules/execution/sender.ts';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import { deliverOnce } from '../../modules/notifications/worker.ts';
 import { FakeProcessor, type Course, type Delivery } from '../contract/fake-processor.ts';
@@ -75,7 +75,7 @@ class Notes implements DispatchStore {
   async writeKey(i: string, key: string, last: string | null): Promise<boolean> {
     const before = this.keys.get(i);
     if ((before?.key ?? null) !== last) return false;
-    this.keys.set(i, { key, used: false, left: before?.left ?? false });
+    this.keys.set(i, { key, used: false, left: before?.left ?? false, closed: false });
     return true;
   }
   async useKey(i: string, key: string, as: SentAs): Promise<boolean> {
@@ -86,6 +86,9 @@ class Notes implements DispatchStore {
     }
     return k.used = k.left = true;
   }
+  /** The processor takes every request, and an hour is not long enough to close one. */
+  async notTaken(): Promise<void> { throw new Error('the processor of this run refuses nothing'); }
+  async closeKeys(): Promise<ClosedKey[]> { throw new Error('nothing is closed in this run'); }
   /** These books lose nothing, so nobody asks for what left before the last ones. */
   async lastLeft(perimeter: string, most: number, skip: number): Promise<Left[]> {
     const all = this.sends.get(perimeter) ?? [];

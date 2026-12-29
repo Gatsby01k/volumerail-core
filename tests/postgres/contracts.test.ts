@@ -16,12 +16,15 @@ interface Chart { accounts: Record<string, { book_class: string; role: string; n
 interface Journals { kinds: Record<string, { book_class: string; lines: [string, string][] }> }
 interface Machines { machines: Record<string, { transitions: [string, string][] }> }
 interface Errors { codes: Record<string, string> }
+/** What somebody says with a command, and what the command answers. */
+interface Said { command: Command; fields: Record<string, string>; answer: Record<string, string> }
 interface Integration {
   answers: Record<string, string>; status: Record<string, string>; record: { fields: Record<string, string> };
   guarantees: Record<string, { asked_by: string[] }>; instruction: { fields: Record<string, string> };
   send: { commands: Command[]; fields: Record<string, string>; answer: string[] };
   evidence: { sources: object; authenticity: object; assertions: Record<string, { needs: string[]; refuses?: string[] }> };
-  questions: { about: Record<string, { evidence: string[] }> };
+  questions: { about: Record<string, { evidence: string[] }>; not_found: Said & { ends: { command: Command; lacks: string[] } } };
+  sends_closed: Said; revocation: Said;
   statement: { fields: string[]; line_event_types: string[] }; dispatch_receipt: { fields: string[] };
   sends_left: { command: Command; most: number; fields: Record<string, string>; answer: Record<string, string> }; events: string;
 }
@@ -314,6 +317,17 @@ describe('contracts', () => {
     assert.deepEqual(await parameters('reconstruct_dispatch'), c.dispatch_receipt.fields);
     assert.deepEqual([c.sends_left.most, c.sends_left.fields.kind], [LAST_SENDS, (await values('vr.lost_send', 'lost_send_kind_check')).join(' or ')]);
     assert.equal(c.events, 'contracts/events.json');
+    // What ends a payment that never arrived is said by the gateway, by provisioning and by whoever asks the processor.
+    const text = async (name: string) => (await row<{ d: string }>('SELECT pg_get_functiondef(to_regproc($1)) AS d', [name])).d;
+    for (const said of [c.sends_closed, c.revocation, c.questions.not_found]) {
+      assert.deepEqual(await parameters(said.command), Object.keys(said.fields), said.command);
+      const answers = [...(await text(`vr_api.${said.command}`)).matchAll(/RETURN jsonb_build_object\(([^;]*);/g)]
+        .flatMap(([, x]) => [...x!.matchAll(/'([a-z_]+)', /g)].map((m) => m[1]!));
+      assert.deepEqual([...new Set(answers)].sort(), Object.keys(said.answer).sort(), said.command);
+    }
+    const { ends } = c.questions.not_found;
+    assert.deepEqual([...(await text('vr.not_received_lacks')).matchAll(/RETURN '([^']+)'/g)].map((m) => m[1]!), ends.lacks);
+    assert.deepEqual(await parameters(ends.command), ['instruction_id']);
 
     // What no statement shows is lost with its message unless somebody asks for it. A settlement is said by the bank.
     const answered = Object.values(c.questions.about).flatMap((q) => q.evidence);

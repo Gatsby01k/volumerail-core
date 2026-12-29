@@ -1263,7 +1263,8 @@ async function assertSettlements(book: string, db: pg.Pool): Promise<void> {
  *  - a gateway is told of exactly those payments that its commands take, and the queue leaves the same ones to it (0068);
  *  - what the merchant is told of its fees, its payments and its settlements, and of how many payments succeeded, is what the books,
  *    the evidence and the statements come to (0061 to 0064);
- *  - a payment answers the request that the processor names for it, or else the one that two people named last (0075).
+ *  - a payment answers the request that the processor names for it, or else the one that two people named last (0075);
+ *  - a payment that never arrived ended with four proofs, and what the gateway has closed was not handed out since (0079).
  */
 export async function assertBookIntegrity(book: string, db: pg.Pool = admin, statements = 1_000): Promise<void> {
   const unbalanced = await db.query(
@@ -1320,6 +1321,7 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertFigures(book, db);
   await assertRequestWork(book, db);
   await assertMatches(book, db);
+  await assertNeverArrived(book, db);
 }
 
 /** One account of a merchant at a processor, as merchant_position shows it (0059). */
@@ -1448,7 +1450,7 @@ export async function assertMerchantWork(book: string, db: pg.Pool = admin): Pro
 }
 
 /** What a gateway is told to do in one account, as dispatch_work shows it (0068). */
-export type GatewayStep = 'SEND' | 'SEND_AGAIN' | 'REPORT' | 'RELEASE_HOLD';
+export type GatewayStep = 'SEND' | 'SEND_AGAIN' | 'REPORT' | 'RELEASE_HOLD' | 'CLOSE';
 export interface GatewayWork {
   as_of: string; book_id: string; closed_by: string[]; more: GatewayStep[];
   payments: { instruction_id: string; provider_execution_id: string; next_action: GatewayStep; until: string | null }[];
@@ -1463,7 +1465,8 @@ const tried = (commands: Record<string, string>) => `
   END $f$`;
 const NEW_KEY = `'tried-' || gen_random_uuid()`;
 const TRIED = tried({ SEND: `commit_dispatch(p_id, ${NEW_KEY})`, SEND_AGAIN: `authorize_send(p_id, ${NEW_KEY})`,
-                      REPORT: `record_dispatch_outcome(p_id, 'UNKNOWN')`, RELEASE_HOLD: 'expire_hold(p_id)' });
+                      REPORT: `record_dispatch_outcome(p_id, 'UNKNOWN')`, RELEASE_HOLD: 'expire_hold(p_id)',
+                      CLOSE: `close_sends(p_id, '{}', true)` });
 /** The account at the processor, and a key of the merchant's gateway. */
 const GATEWAY = `
   SELECT b.perimeter_id AS perimeter, (SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
@@ -1482,7 +1485,8 @@ async function triedAs<T extends string>(c: pg.PoolClient, open: { id: string; s
 
 /** What a gateway is told to do (0068), against its own commands: each of the payments that it is told of is taken by the command of its
  *  step, and each other one that has not ended is refused. The queue of operations leaves the same ones to the gateway, but for those that
- *  wait until the account is open again. Of the payments that wait it tries the first `n` in each state. */
+ *  wait until the account is open again. Of the payments that wait it tries the first `n` in each state. One that is closed (0079) is not
+ *  closed again: the command only repeats its answer. */
 export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 40): Promise<void> {
   if (!await scalar<boolean>(`SELECT to_regproc('vr_api.dispatch_work') IS NOT NULL`, [], db)) return; // a database before 0068
   const c = await db.connect();
@@ -1494,8 +1498,9 @@ export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 4
     const { rows: open } = await c.query<{ id: string; steps: GatewayStep[] }>(`
       SELECT id, steps FROM (
         SELECT i.instruction_id AS id, row_number() OVER (PARTITION BY i.state ORDER BY i.created_at, i.instruction_id) AS place,
-               CASE WHEN i.state = 'PREPARED' THEN ARRAY['SEND', 'RELEASE_HOLD'] WHEN i.state = 'UNKNOWN' THEN ARRAY['SEND_AGAIN']
-                    WHEN a.instruction_id IS NULL THEN ARRAY['SEND', 'REPORT'] ELSE ARRAY['REPORT'] END AS steps
+               CASE WHEN i.state = 'PREPARED' THEN ARRAY['SEND', 'RELEASE_HOLD', 'CLOSE']
+                    WHEN to_jsonb(i)->>'sends_closed_at' IS NOT NULL THEN ARRAY['SEND_AGAIN'] WHEN i.state = 'UNKNOWN' THEN ARRAY['SEND_AGAIN', 'CLOSE']
+                    WHEN a.instruction_id IS NULL THEN ARRAY['SEND', 'REPORT', 'CLOSE'] ELSE ARRAY['REPORT', 'CLOSE'] END AS steps
           FROM vr.execution_instruction i LEFT JOIN vr.send_authorization a USING (instruction_id)
          WHERE i.book_id = $1 AND i.state IN ('PREPARED', 'DISPATCH_COMMITTED', 'UNKNOWN')) x WHERE place <= $2`, [book, n]);
     const { rows: queue } = await c.query<{ id: string; step: string }>(`
@@ -1516,7 +1521,9 @@ export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 4
                                  OR a.authorized_at + make_interval(secs => v.resend_seconds) BETWEEN now() AND clock_timestamp())`, [book]);
     const still = (x: string) => !ending.some(({ id }) => x.endsWith(id));
     const named = told.payments.map((p) => `${p.next_action} ${p.instruction_id}`).filter(still);
-    const taken = [...said].filter(([x, why]) => why === null && still(x)).map(([x]) => x);
+    // One that can be closed is not reported first, though the command would take that too.
+    const taken = [...said].filter(([x, why]) => why === null && still(x)).map(([x]) => x)
+      .filter((x) => !x.startsWith('REPORT ') || said.get(x.replace('REPORT', 'CLOSE')) !== null);
     for (const x of named) assert.ok(!said.get(x), `a gateway is told to ${x}, and the command says: ${said.get(x)}`);
     const all = open.length < n && told.more.length === 0;
     if (all) sameThings(named, taken, 'a gateway is not told of everything that its commands take');
@@ -1604,14 +1611,71 @@ export async function assertOpenQuestions(book: string, db: pg.Pool = admin): Pr
       : { rows: [] }; // a database before 0072
     await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(r.recon)}`);
     const { rows: [told] } = await c.query<{ a: OpenQuestions }>('SELECT vr_api.open_questions($1, p_limit => 1000) AS a', [r.perimeter]);
-    const { questions, more } = told!.a;
+    const { questions, more, as_of } = told!.a;
     if (more.length > 0) return;
     sameThings(questions.map((q) => `${q.about} ${q.subject_id}`), [...r.queue, ...requests.map(({ x }) => x)],
                'the queue waits for other answers of the processor');
+    await c.query('SET LOCAL SESSION AUTHORIZATION DEFAULT');
+    if (!await scalar<boolean>(`SELECT to_regclass('vr.not_found') IS NOT NULL`, [], c)) return; // a database before 0079
+    await assertNotFoundCounts(book, as_of, r.recon, questions, c);
   } finally {
     await c.query('ROLLBACK');
     c.release();
   }
+}
+
+/** For which payments the answer "not found" counts (0079): tried with each payment that the gateway has closed. What is named is taken, and nothing
+ *  ends that is not named. */
+async function assertNotFoundCounts(book: string, asOf: string, recon: string, questions: Question[], c: pg.PoolClient): Promise<void> {
+  const named = new Map(questions.filter((q) => q.not_found_through !== null).map((q) => [q.subject_id, q.not_found_through]));
+  const { rows: closed } = await c.query<{ id: string; name: string; perimeter: string; integration: string | null; evidence: string | null }>(`
+    SELECT i.instruction_id AS id, i.provider_execution_id AS name, i.perimeter_id AS perimeter, i.integration,
+           (SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
+             WHERE l.tenant_id = i.tenant_id AND l.purpose = 'evidence') AS evidence
+      FROM vr.execution_instruction i WHERE i.book_id = $1 AND i.state = 'UNKNOWN' AND i.sends_closed_at IS NOT NULL LIMIT 20`, [book]);
+  const as = async (login: string, call: string, args: unknown[]): Promise<Error | null> => {
+    await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(login)}`);
+    return c.query(`SELECT vr_api.${call}`, args).then(() => null, (e: Error) => e);
+  };
+  for (const x of closed.filter((y) => y.evidence !== null)) {
+    await c.query('SAVEPOINT one');
+    const notTaken = await as(x.evidence!, 'record_not_found($1, $2, $3, $4, $5)', [x.perimeter, x.name, x.integration, asOf, sha(x.id)]);
+    if (named.has(x.id)) assert.equal(notTaken, null, 'the answer that this payment is not found is asked for, and not taken');
+    if (notTaken === null && !named.has(x.id)) {
+      assert.ok(await as(recon, 'recognize_not_received($1)', [x.id]), 'a payment ends if it is not found, and nobody is told to ask for that');
+    }
+    await c.query('ROLLBACK TO SAVEPOINT one');
+  }
+  const { rows: open } = await c.query(`
+    SELECT instruction_id, state FROM vr.execution_instruction
+     WHERE instruction_id = ANY ($1) AND (state <> 'UNKNOWN' OR sends_closed_at IS NULL)`, [[...named.keys()]]);
+  assert.deepEqual(open, [], 'the answer "not found" is said to count for payments that may still be sent, or have ended');
+}
+
+/** What was held for a payment that never arrived is only given back with four proofs (0079), each of them read from the tables: nobody was handed
+ *  the payment since it was closed; nothing of it could arrive any more; the processor was asked after that; and the complete statements reach
+ *  an hour beyond it. */
+async function assertNeverArrived(book: string, db: pg.Pool): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regclass('vr.not_found') IS NOT NULL`, [], db)) return; // a database before 0079
+  const { rows } = await db.query(`
+    SELECT i.instruction_id, i.state, x.* FROM (
+      SELECT i.*, (SELECT j.evidence_ref FROM vr.reservation r JOIN vr.journal j ON j.journal_id = r.principal_journal_id
+                    WHERE r.reservation_id = i.reservation_id AND j.journal_kind = 'J10') AS ended_by
+        FROM vr.execution_instruction i WHERE i.book_id = $1) i
+      LEFT JOIN vr.not_found n ON n.answer_id::text = i.ended_by, LATERAL (
+        SELECT EXISTS (SELECT 1 FROM vr.send_exchange x WHERE x.instruction_id = i.instruction_id AND x.authorized_at > i.sends_closed_at) AS handed_out_since,
+               n.answer_id IS NULL AND i.ended_by IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM vr.observation o WHERE o.observation_id::text = i.ended_by AND o.assertion = 'NO_EXECUTION') AS nothing_says_so,
+               n.answer_id IS NOT NULL AND NOT coalesce(n.instruction_id = i.instruction_id AND NOT n.may_arrive AND n.asked_after >= i.sends_closed_at, false)
+                 AS not_asked,
+               n.answer_id IS NOT NULL AND i.may_arrive AND NOT coalesce(r.recorded_at <= n.asked_after, false) AS may_arrive,
+               n.answer_id IS NOT NULL AND NOT EXISTS (
+                 SELECT 1 FROM (${COMPLETE_STATEMENTS}) s WHERE s.perimeter_id = i.perimeter_id
+                    AND s.until >= greatest(i.sends_closed_at, CASE WHEN i.may_arrive THEN r.recorded_at END) + interval '1 hour') AS not_shown
+          FROM (SELECT min(v.recorded_at) AS recorded_at FROM vr.revocation v
+                 WHERE v.perimeter_id = i.perimeter_id AND v.handed_out_before >= i.handed_out_until) r) x
+     WHERE x.handed_out_since OR x.nothing_says_so OR x.not_asked OR x.may_arrive OR x.not_shown`, [book]);
+  assert.deepEqual(rows, [], 'payments that ended without a proof, or were handed out after the gateway had closed them');
 }
 
 /** What the processor took as fees (0061): as the kernel adds it up for each day, against the journals of that day, against what each payment
@@ -2299,7 +2363,7 @@ export async function assertQueue(book: string, db: pg.Pool = admin): Promise<vo
     const status: Status | undefined = r.statuses?.[i.subject_id];
     if (!status) continue;
     assert.equal(i.evidence_at, status.evidence.last_at, `${what}: the status of the payment knows of other evidence`);
-    if (!['RELEASE_HOLD', 'AWAIT_RECOVERY', 'QUERY_RESULT'].includes(i.next_action)) {
+    if (!['RELEASE_HOLD', 'AWAIT_RECOVERY', 'QUERY_RESULT', 'REVOKE'].includes(i.next_action)) {
       assert.equal(i.next_action, status.next_action, `${what}, and the status of the payment says something else`);
     }
   }
@@ -2659,6 +2723,20 @@ export async function behindTheTriggers(sql: string, params: unknown[], db: pg.P
   } finally {
     client.release();
   }
+}
+
+/** So many hours pass for every payment of an account, or for one: what is on record about it, and when the credentials were revoked, moves back. */
+export async function hoursPass(w: Pick<MerchantWorld, 'perimeter'>, hours: number, db: pg.Pool = admin, only: string | null = null): Promise<void> {
+  await behindTheTriggers(`
+    WITH t AS (SELECT $2::float8 * interval '1 hour' AS x),
+         i AS (UPDATE vr.execution_instruction SET created_at = created_at - x, dispatch_committed_at = dispatch_committed_at - x,
+                      terminal_at = terminal_at - x, sends_closed_at = sends_closed_at - x, handed_out_until = handed_out_until - x
+                 FROM t WHERE perimeter_id = $1 AND ($3::uuid IS NULL OR instruction_id = $3) RETURNING instruction_id),
+         a AS (UPDATE vr.send_authorization s SET authorized_at = authorized_at - x FROM t, i WHERE s.instruction_id = i.instruction_id),
+         e AS (UPDATE vr.send_exchange s SET authorized_at = authorized_at - x FROM t, i WHERE s.instruction_id = i.instruction_id),
+         n AS (UPDATE vr.not_found s SET asked_after = asked_after - x, recorded_at = recorded_at - x FROM t, i WHERE s.instruction_id = i.instruction_id)
+    UPDATE vr.revocation SET handed_out_before = handed_out_before - x, recorded_at = recorded_at - x FROM t WHERE perimeter_id = $1`,
+    [w.perimeter, hours, only], db);
 }
 
 /** Until `sessions` of the login of `k` wait for a lock that another transaction holds; fails after about five seconds

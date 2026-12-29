@@ -1,6 +1,6 @@
 {
   "$comment": "What an adapter of a processor has to know and to say (migration 0048). An integration is one adapter with one version of the processor's interface and one method pack, written adapter/interface/pack. Provisioning records, version by version, what is known of its guarantees, each time with the evidence. What nobody recorded is UNKNOWN, and the kernel refuses every command that asks for a guarantee whose answer is not YES. No payment gets around that. The first adapter speaks to the fake processor of the tests and is held to this; P0 has none for a real processor. tests/contract/certification.ts tries each guarantee in a processor's sandbox. asked_by names every command that asks for a guarantee, and a test finds them in the functions of the database. Source: Master Foundation v1.2.0, system architecture §4, §5, §8 and §9, and the questions to a provider (RFI04, RFI05, RFI06 and RFI08).",
-  "version": "p0-2026-12-29.11",
+  "version": "p0-2026-12-29.12",
   "answers": {
     "YES": "documented for this integration and tested; the only answer that permits anything",
     "YES_WITH_CONDITIONS": "holds only under conditions. The kernel cannot check them, so it permits nothing; an adapter that reports only what meets them has the answer YES",
@@ -29,7 +29,7 @@
     "SAME_REQUEST_ONCE": {
       "meaning": "the same request under the same provider_execution_id is executed at most once, however often it arrives within resend_seconds after it was first sent",
       "without_it": "a request is handed out for one send only; after that the payment waits for evidence",
-      "asked_by": ["commit_dispatch", "authorize_send", "dispatch_work", "dispatch_collection", "collection_work"]
+      "asked_by": ["commit_dispatch", "authorize_send", "dispatch_work", "close_sends", "dispatch_collection", "collection_work"]
     },
     "REJECTION_IS_FINAL": {
       "meaning": "a payment that the adapter reports as NO_EXECUTION can never be executed later, also not by a delayed or repeated request; an error code or the receipt of a cancellation is no such proof",
@@ -54,7 +54,7 @@
     "STATEMENT_IS_COMPLETE": {
       "meaning": "a missing line or page of a statement can be noticed: it has an opening and a closing balance, the number of its lines and pages, and no line changes without a new version",
       "without_it": "no statement counts as complete, so payments stop when the last complete one is too old, and nothing that was sent before a restore may be paid again",
-      "asked_by": ["accept_payout", "accept_refund", "approve_payout", "payment_status", "collection_status", "settlement_status", "payment_figures", "merchant_position", "merchant_work", "commit_dispatch", "authorize_send", "dispatch_work", "check_statement_coverage", "commit_settlement", "propose_resume", "propose_unfreeze", "propose_payout_limits", "approve_resume", "approve_unfreeze", "approve_payout_limits", "announce_late_work", "work_queue"]
+      "asked_by": ["accept_payout", "accept_refund", "approve_payout", "payment_status", "collection_status", "settlement_status", "payment_figures", "merchant_position", "merchant_work", "commit_dispatch", "authorize_send", "dispatch_work", "check_statement_coverage", "commit_settlement", "propose_resume", "propose_unfreeze", "propose_payout_limits", "approve_resume", "approve_unfreeze", "approve_payout_limits", "announce_late_work", "work_queue", "open_questions", "recognize_not_received"]
     },
     "CANCELLATION_IS_FINAL": {
       "meaning": "a cancellation that the processor confirms means that the payment is never executed",
@@ -62,9 +62,9 @@
       "asked_by": []
     },
     "LOOKUP_IS_CONSISTENT": {
-      "meaning": "a status query finds every request that the processor has received",
-      "without_it": "nothing changes in P0: a payment that a query does not find proves nothing",
-      "asked_by": []
+      "meaning": "a status query finds every request that the processor has received, from the moment on at which it has it, whatever became of it and however long ago that was",
+      "without_it": "a payment that a query does not find proves nothing: its money stays held until the processor says what became of it",
+      "asked_by": ["open_questions", "recognize_not_received"]
     }
   },
   "instruction": {
@@ -96,7 +96,7 @@
     "rules": ["What cannot leave at all is not asked for, because nobody knows who is behind the digest or the processor has no word for it: the sender asks its adapter first. Once it was handed out, its money would count as in flight, and nobody could show that it has never left.",
               "The same key again gets the same answer. It says that the sender lost the answer and has not sent; a sender that cannot be sure of that uses another key.",
       "Two senders that share a key share its answer. They agree on one of them before a request leaves: the one that marked the key as used.",
-      "Another key, or none, asks for a second send of the same request. That needs SAME_REQUEST_ONCE, and less than resend_seconds since the first send.", "The sender reports each send with record_dispatch_outcome: ACKNOWLEDGED if the processor took the request, UNKNOWN if that is not clear. What was reported is not handed out again under the key of the first send, and a payment is not sent again while it stands as acknowledged.", "A payment is not sent once a movement of its money is recorded or reported, on any account of the merchant, whatever is known of the processor.", "An answer is for a send now. A stop cannot take it back, and holds for whoever asks next, also under the same key."]
+      "Another key, or none, asks for a second send of the same request. That needs SAME_REQUEST_ONCE, and less than resend_seconds since the first send.", "The sender reports each send with record_dispatch_outcome: ACKNOWLEDGED if the processor took the request, UNKNOWN if that is not clear or if it did not. What was reported is not handed out again under the key of the first send, and a payment is not sent again while it stands as acknowledged.", "A payment is not sent once a movement of its money is recorded or reported, on any account of the merchant, whatever is known of the processor.", "An answer is for a send now. A stop cannot take it back, and holds for whoever asks next, also under the same key."]
   },
   "evidence": {
     "$comment": "What an adapter reports with record_observation, under a message id that is its own. UNVERIFIED evidence changes no money. The kernel keeps every report, also one that it then refuses to act on.",
@@ -142,11 +142,43 @@
     }
   },
   "questions": {
-    "$comment": "What an adapter answers when it is asked. A message can be lost, and what no line of a statement shows would then stay unknown. An answer that the adapter cannot read, one that the processor does not find it, and no answer at all prove nothing.",
+    "$comment": "What an adapter answers when it is asked. A message can be lost, and what no line of a statement shows would then stay unknown. An answer that the adapter cannot read and no answer at all prove nothing. That the processor does not know what it was asked about is an answer too, and an adapter gives it only if the processor says exactly that: no other error is one.",
     "about": {
       "payment": { "by": "its provider_execution_id", "until": "it has ended and its fee is known", "evidence": ["EXECUTED", "NO_EXECUTION", "FEE"] },
       "request": { "by": "its provider_execution_id", "until": "the player paid, or never will", "evidence": ["COLLECTION_CREDIT", "NO_EXECUTION"] },
       "collection": { "by": "the movement_ref of its credit", "until": "its money can be used", "evidence": ["COLLECTION_FEE", "COLLECTION_RELEASE"] }
+    },
+    "not_found": {
+      "$comment": "What whoever asks records if the processor does not know a payment, and the question names the integration through which that counts (not_found_through in contracts/open-questions.json). It can end the payment then: recognize_not_received asks for everything else (0079).",
+      "command": "record_not_found",
+      "fields": {
+        "perimeter_id": "the account",
+        "provider_execution_id": "the name under which the processor was asked",
+        "integration": "the integration through which it was asked",
+        "asked_after": "a time before the question, by the clock of the database: as_of of the open questions",
+        "raw_hash": "the SHA-256 of what the processor answered"
+      },
+      "answer": {
+        "answer_id": "its record",
+        "instruction_id": "the payment",
+        "state": "of its instruction",
+        "may_arrive": "whether a request of it could still arrive when the processor was asked. Then the answer proves nothing yet, and the queue says who has to revoke the credentials",
+        "replayed": "whether the same was on record already",
+        "ignored": "true if the payment has ended. Then nothing is recorded, and only the payment and its state are named"
+      },
+      "ends": {
+        "$comment": "recognize_not_received gives the money back, or says what is still missing: the first of these.",
+        "command": "recognize_not_received",
+        "lacks": [
+          "the gateway has not closed its sends",
+          "a request of it may still arrive, and no revocation of the credentials with which it left is on record",
+          "the lookup of the processor is not known to find everything that it has received",
+          "the processor was not asked about it since",
+          "the complete statements of the account do not cover it",
+          "something is known of it at the processor",
+          "there is a debit of such an amount that nobody has explained"
+        ]
+      }
     }
   },
   "statement": {
@@ -187,6 +219,43 @@
       "What is sent again keeps its place among them: otherwise the repetitions of a bad hour would hide what the books lack.",
       "What is about to leave gets its place among them before its key is marked as used, or in one step with that. If the sender dies between the two, nothing has left, and whoever goes on finds the key unused. The other way round it would be sent later under another key, and after a restore nothing would show that the books lack it."
     ]
+  },
+  "sends_closed": {
+    "$comment": "What the sender says with close_sends of a payment that dispatch_work names for CLOSE. The kernel does not hand it out any more, and the sender has closed all of its keys in its own notes, so that nothing leaves under any of them (0079).",
+    "command": "close_sends",
+    "fields": {
+      "instruction_id": "the payment",
+      "closed_keys": "the keys under which nothing has left, or the processor answered that it does not take the request",
+      "may_arrive": "whether there is another key, under which a request has left, or the notes know nothing of the payment"
+    },
+    "answer": {
+      "instruction_id": "the payment",
+      "state": "of its instruction",
+      "may_arrive": "whether a request of it counts as one that may still arrive: from the first time on that it was said",
+      "replayed": "whether it had been closed before",
+      "ignored": "true if the payment has ended. Then only the payment and its state are named"
+    },
+    "rules": [
+      "The notes come first. A sender that already has the permission of the kernel finds its key closed then, and sends nothing; one that has marked its key as used before that counts as having sent.",
+      "That a request is not taken is the processor's own word about this request. An error code, a broken connection or a time that has passed is none: such a request may still arrive.",
+      "A key that the kernel has handed out and the sender does not name counts as one under which a request has left. What was said once stays.",
+      "A request that may still arrive can only be kept from arriving at the processor: by revoking the credentials with which it left."
+    ]
+  },
+  "revocation": {
+    "$comment": "What provisioning says with prov_record_revocation: nothing that the gateway was handed out for this account before a time can reach the processor any more, because every process that had it has ended and the credentials that it could use are revoked. So the gateway is stopped, its credentials are revoked at the processor, this is recorded, and the gateway starts with new ones (0079).",
+    "command": "prov_record_revocation",
+    "fields": {
+      "perimeter_id": "the account",
+      "evidence_ref": "where the evidence is kept that they were revoked",
+      "handed_out_before": "the time; now, if it is left out"
+    },
+    "answer": {
+      "revocation_id": "its record",
+      "perimeter_id": "the account",
+      "handed_out_before": "the time that counts",
+      "recorded_at": "when it was recorded: whoever asks the processor after that hears what counts"
+    }
   },
   "events": "contracts/events.json"
 }

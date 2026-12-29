@@ -1,7 +1,7 @@
 // What a processor has to be asked about (0069). The evidence worker had read that from the tables itself. After every story of this
 // repository the list is held against the queue of operations, question by question (assertOpenQuestions). Here are the stories of the
 // list itself: what is in it and since when, in which order, and how somebody comes through all of it. Since 0072 the players who were
-// asked for a payment are in it, too.
+// asked for a payment are in it, too. When the answer "not found" counts (0079): never-arrived.test.ts.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -40,7 +40,7 @@ describe('what a processor has to be asked about', { concurrency: 8 }, () => {
     assert.ok(Math.abs(Date.parse(as_of) - Date.now()) < 60_000);
     assert.deepEqual(none, { book_id: w.book, questions: [], more: [] }, 'nobody can know what has not left');
     const said = async (): Promise<Question[]> => (await open(w)).questions;
-    const about = { subject_id: p.instruction_id, provider_execution_id: p.provider_execution_id, movement_ref: null };
+    const about = { subject_id: p.instruction_id, provider_execution_id: p.provider_execution_id, movement_ref: null, not_found_through: null };
     await w.gateway.call('commit_dispatch', [p.instruction_id]);
     const result = [{ about: 'RESULT', ...about, since: await moment('sent', p.instruction_id) }];
     assert.deepEqual(await said(), result);
@@ -78,7 +78,7 @@ describe('what a processor has to be asked about', { concurrency: 8 }, () => {
     const [free, c] = [await collect(w, '100'), await collect(w, '500', false)];
     assert.deepEqual((await open(w)).questions, [{
       about: 'RELEASE', subject_id: c.collectionId, provider_execution_id: null, movement_ref: c.movementRef,
-      since: await moment('credited', c.collectionId) }]);
+      since: await moment('credited', c.collectionId), not_found_through: null }]);
     await w.recon.call('release_collection', [await releaseEvidence(w, c.movementRef, '500')]);
     assert.deepEqual([(await open(w)).questions, free.released === null], [[], false]);
     await assertBookIntegrity(w.book);
@@ -90,7 +90,7 @@ describe('what a processor has to be asked about', { concurrency: 8 }, () => {
     assert.deepEqual((await open(w)).questions, [], 'nobody can know what has not left');
     await asksPlayer(w, made.pays);
     const question = [{ about: 'REQUEST', subject_id: made.pays.intent_id, provider_execution_id: made.pays.provider_execution_id, movement_ref: null,
-                        since: await moment('asked', made.pays.intent_id) }];
+                        since: await moment('asked', made.pays.intent_id), not_found_through: null }];
     assert.deepEqual((await open(w)).questions, question);
     for (const outcome of ['UNKNOWN', 'ACKNOWLEDGED']) {
       await w.gateway.call('record_collection_outcome', [made.pays.intent_id, outcome]);

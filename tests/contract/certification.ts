@@ -6,7 +6,7 @@
 // is NO whatever the document says, and one that nobody could try stays UNKNOWN.
 
 import { createHash, randomUUID } from 'node:crypto';
-import type { Adapter, Instruction, Observation, PlayerRequest, StatementExport, StatementLine } from '../../modules/execution/adapter.ts';
+import type { Adapter, Answer, Instruction, Observation, PlayerRequest, StatementExport, StatementLine } from '../../modules/execution/adapter.ts';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
 import { FakeProcessor, type Course, type Guarantee } from './fake-processor.ts';
 
@@ -46,6 +46,8 @@ const debits = (s: StatementExport, p: Instruction): StatementLine[] => {
 const fees = (s: StatementExport, p: Instruction): bigint =>
   s.lines.reduce((n, l) => l.event_type === 'FEE' && l.related_ref === p.provider_execution_id ? n + BigInt(l.amount) : n, 0n);
 
+const facts = (a: Answer): Observation[] => a.found ? a.observations : [];
+
 /** The payments of a player that name a request, by their references. */
 const paid = (said: Observation[], r: PlayerRequest): number => new Set(said.filter((o) =>
   o.assertion === 'COLLECTION_CREDIT' && o.provider_execution_id === r.provider_execution_id).map((o) => o.movement_ref)).size;
@@ -79,8 +81,8 @@ const PROBES: Record<Guarantee, (s: Sandbox) => Promise<string[] | null>> = {
     await s.adapter.submit(p);
     const r = s.request?.('rejected');
     if (r) await s.adapter.askPlayer(r);
-    const said = [...s.heard(), ...(await s.adapter.query(p.provider_execution_id)).observations,
-                  ...(r ? (await s.adapter.queryRequest(r.provider_execution_id)).observations : [])];
+    const said = [...s.heard(), ...facts(await s.adapter.query(p.provider_execution_id)),
+                  ...(r ? facts(await s.adapter.queryRequest(r.provider_execution_id)) : [])];
     const refused = (id: string): boolean => said.some((o) => o.assertion === 'NO_EXECUTION' && o.provider_execution_id === id);
     if (!refused(p.provider_execution_id) || (r && !refused(r.provider_execution_id))) return null;
     s.later();
@@ -97,12 +99,12 @@ const PROBES: Record<Guarantee, (s: Sandbox) => Promise<string[] | null>> = {
     const against: string[] = [];
     const waits = s.payment('pending');
     await s.adapter.submit(waits);
-    if ([...s.heard(), ...(await s.adapter.query(waits.provider_execution_id)).observations].some((o) => o.assertion === 'EXECUTED')) {
+    if ([...s.heard(), ...facts(await s.adapter.query(waits.provider_execution_id))].some((o) => o.assertion === 'EXECUTED')) {
       against.push('a payment that is only being processed was reported as executed');
     }
     const p = s.payment('executed');
     await s.adapter.submit(p);
-    const said = [...s.heard(), ...(await s.adapter.query(p.provider_execution_id)).observations]
+    const said = [...s.heard(), ...facts(await s.adapter.query(p.provider_execution_id))]
       .filter((o) => o.assertion === 'EXECUTED' && o.provider_execution_id === p.provider_execution_id);
     if (said.length === 0) return null;
     s.later();
@@ -152,7 +154,7 @@ const PROBES: Record<Guarantee, (s: Sandbox) => Promise<string[] | null>> = {
     for (const p of paid) await s.adapter.submit(p);
     s.later();
     // What the processor still says when everything has ended.
-    for (const p of paid) said.push(...(await s.adapter.query(p.provider_execution_id)).observations);
+    for (const p of paid) said.push(...facts(await s.adapter.query(p.provider_execution_id)));
     const to = now();
     const a = await s.adapter.statement(START, to);
     const b = await s.adapter.statement(START, to);
@@ -174,18 +176,25 @@ const PROBES: Record<Guarantee, (s: Sandbox) => Promise<string[] | null>> = {
     return debits(await s.adapter.statement(START, now()), p).length > 0 ? ['a payment whose cancellation was confirmed was executed'] : [];
   },
 
+  // At once, and when everything has ended: since 0079 a payment that is not found can end, and its money is free.
   async LOOKUP_IS_CONSISTENT(s) {
     const against = new Set<string>();
+    const taken: { id: string; player: boolean }[] = [];
+    const look = async (): Promise<void> => {
+      for (const { id, player } of taken) {
+        if ((await (player ? s.adapter.queryRequest(id) : s.adapter.query(id))).found) continue;
+        against.add(`a query did not find a request ${player ? 'to a player ' : ''}that the processor had taken`);
+      }
+    };
     for (const fate of ['pending', 'executed', 'rejected'] as const) {
       const p = s.payment(fate);
-      if (await s.adapter.submit(p) === 'ACKNOWLEDGED' && !(await s.adapter.query(p.provider_execution_id)).found) {
-        against.add('a query did not find a request that the processor had taken');
-      }
+      if (await s.adapter.submit(p) === 'ACKNOWLEDGED') taken.push({ id: p.provider_execution_id, player: false });
       const r = s.request?.(fate);
-      if (r && await s.adapter.askPlayer(r) === 'ACKNOWLEDGED' && !(await s.adapter.queryRequest(r.provider_execution_id)).found) {
-        against.add('a query did not find a request to a player that the processor had taken');
-      }
+      if (r && await s.adapter.askPlayer(r) === 'ACKNOWLEDGED') taken.push({ id: r.provider_execution_id, player: true });
+      await look();
     }
+    s.later();
+    await look();
     return [...against];
   },
 };

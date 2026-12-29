@@ -17,12 +17,13 @@ import { answers, certify, fakeSandbox } from '../contract/certification.ts';
 import type { Course, Guarantee } from '../contract/fake-processor.ts';
 import {
   admin, adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, beneficiary, commitSettlement, copyDatabase,
-  dropDatabase, financeFor, GUARANTEES, integrate, merchantWorld, nonZero, observe, openEvidence, orderFacts, orderState, orderStates,
+  dropDatabase, financeFor, GUARANTEES, hoursPass, integrate, merchantWorld, nonZero, observe, openEvidence, orderFacts, orderState, orderStates,
   proposeReconstruction, proposeResume, proposeUnfreeze, provisioner, rejectsWith, scalar, sleep, uid, waitsForLock, worldIn,
   type Accepted, type FinancePair, type GatewayWork, type Position, type Proposed,
 } from './harness.ts';
 import {
-  agrees, ask, died, dispatched, exported, hear, link, mulberry32, outcomes, pay, said, statement, unless, unordered, workerOf, type Link,
+  agrees, ask, closes, died, dispatched, exported, hear, link, mulberry32, outcomes, pay, revoke, said, statement, unless, unordered, workerOf,
+  type Link,
 } from './link.ts';
 
 const ALL = GUARANTEES as Guarantee[];
@@ -301,16 +302,16 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
       ['VERIFIED', 'VERIFIED', 'VERIFIED', 'VERIFIED', 'VERIFIED', 'VERIFIED', 'UNVERIFIED']);
   });
 
-  test('a payment that is only being processed, is not found or was refused on the way proves nothing', async () => {
+  test('a payment that is only being processed, is not found or was refused on the way proves nothing while it may still arrive', async () => {
     const c = await link();
     c.processor.deposit(10_000n);
     await hear(c);
     const [pending, lost, refused] = [await pay(c, '1000'), await pay(c, '1000'), await pay(c, '1000')];
     c.processor.courses.push({ payment: 'pending' }, { request: 'lost' }, { stopped: 422 });
     for (const p of [pending, lost, refused]) await dispatched(c, p);
-    assert.deepEqual([await c.adapter.query(pending.provider_execution_id), await c.adapter.query(lost.provider_execution_id),
-                      await c.adapter.query(refused.provider_execution_id)].map((a) => [a.found, a.observations.length]),
-      [[true, 0], [false, 0], [false, 0]]);
+    const said = await Promise.all([pending, lost, refused].map((p) => c.adapter.query(p.provider_execution_id)));
+    assert.deepEqual(said.map((a) => (a.found ? a.observations : 'not found')), [[], 'not found', 'not found']);
+    assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], not_found: [], unanswered: [] });
     assert.equal((await statement(c)).compared.state, 'MATCHED');
     for (const p of [pending, lost, refused]) {
       assert.equal(await mayPayAgain(c, p), false);
@@ -336,7 +337,7 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     assert.equal((await nonZero(c.w.book)).P120, 50n);
     c.processor.silent.clear();
     assert.deepEqual(outcomes(await ask(c)), ['EXECUTED ACTED', 'FEE ACTED']);
-    assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], unanswered: [] });
+    assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], not_found: [], unanswered: [] });
     await agrees(c);
   });
 
@@ -356,11 +357,11 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     assert.deepEqual(await nonZero(c.w.book), { P100: 1980n, M200: 1980n, P110: 5600n, M210: 5600n });
     c.processor.silent.clear();
     assert.deepEqual(outcomes(await ask(c)), ['COLLECTION_FEE ACTED', 'COLLECTION_RELEASE ACTED']);
-    assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], unanswered: [] }, 'the last one cannot be used yet');
+    assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], not_found: [], unanswered: [] }, 'the last one cannot be used yet');
     c.processor.later();
     assert.deepEqual(await hear(c), [], 'nobody hears of that either');
     assert.deepEqual(outcomes(await ask(c)), ['COLLECTION_RELEASE ACTED']);
-    assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], unanswered: [] });
+    assert.deepEqual(await c.worker.ask(c.adapter), { taken: [], not_found: [], unanswered: [] });
     await agrees(c);
   });
 
@@ -378,7 +379,7 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     });
     for (const round of [[0, 1], [2, 3], [4], [0, 1]]) {
       asked = [];
-      assert.deepEqual(await worker.ask(adapter), { taken: [], unanswered: [] });
+      assert.deepEqual(await worker.ask(adapter), { taken: [], not_found: [], unanswered: [] });
       assert.deepEqual(asked, round);
     }
   });
@@ -490,10 +491,11 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     FEE_IS_BOUNDED: ['more was taken for a payment than its cap'],
     STATEMENT_IS_COMPLETE: ['a statement that counts as complete lacks a payment'],
     CANCELLATION_IS_FINAL: [],
-    LOOKUP_IS_CONSISTENT: [],
+    LOOKUP_IS_CONSISTENT: ['a debt was paid twice', 'a payment stands as not executed and was paid'],
   };
 
-  /** Deposits, a lost answer, a rejection that is paid again, a fee, and a payment that only the statement knows of. */
+  /** Deposits, a lost answer, a rejection that is paid again, a fee, a payment that only the statement knows of, and one that nobody has heard of
+   *  after a day. */
   async function story(c: Link): Promise<string[]> {
     const harm = new Set<string>();
     const debts: Accepted[][] = [];
@@ -539,6 +541,18 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     if (complete !== null && executed.some((m) => !s.lines.some((l) => l.movement_ref === m.id))) {
       harm.add('a statement that counts as complete lacks a payment');
     }
+    // The processor has it and has not paid it yet. The gateway closes it, its credentials are revoked, and the processor is asked.
+    const silent = await go('200', { answer: 'lost', payment: 'pending', callbacks: 0 });
+    if (silent) {
+      await hoursPass(c.w, 25, c.db, silent.instruction_id);
+      await closes(c, silent.instruction_id);
+      await revoke(c, await provisioner());
+      await ask(c);
+      await hoursPass(c.w, 2, c.db, silent.instruction_id);
+      await c.worker.statement(await exported(c));
+      await ask(c);
+      if (await mayPayAgain(c, silent)) await go('200', {}, debts.at(-1));
+    }
     c.processor.later();
     await reported();
     await ask(c);
@@ -561,14 +575,18 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
   for (const setsAside of [false, true]) {
     const that = setsAside ? 'that takes the money when the request arrives and' : 'that';
     for (const broken of ALL) {
+      // What the lookup hides of such a payment, the statement shows: the money was taken when the request arrived.
+      const shown = setsAside && broken === 'LOOKUP_IS_CONSISTENT';
+      const harm = shown ? [] : HARM[broken];
       test(`a processor ${that} breaks ${broken} does no harm once its certification is recorded`, async () => {
         const recorded = answers(await certify(() => fakeSandbox([broken], setsAside)), ALL);
         assert.equal(recorded[broken], 'NO');
         assert.deepEqual(await story(await link({ breaks: [broken], setsAside, answers: recorded })), []);
       });
 
-      test(`... and with a wrong YES to ${broken} ${HARM[broken].length ? 'the harm shows' : 'nothing changes: P0 never relies on it'}`, async () => {
-        assert.deepEqual(await story(await link({ breaks: [broken], setsAside })), HARM[broken]);
+      test(`... and with a wrong YES to ${broken} ${harm.length ? 'the harm shows' : shown ? 'its statement shows what the lookup hides'
+        : 'nothing changes: P0 never relies on it'}`, async () => {
+        assert.deepEqual(await story(await link({ breaks: [broken], setsAside })), harm);
       });
     }
 
@@ -600,8 +618,9 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
       }
     })));
     if (RUNS >= 12 && STEPS >= 40) {
-      assert.deepEqual([...seen].sort(), ['asked', 'came back', 'died', 'heard', 'held already', 'money in', 'paid again', 'paid out', 'posted',
-        'recorded only', 'resent', 'sent back', 'settled', 'statement', 'time passed', 'two senders']);
+      assert.deepEqual([...seen].sort(), ['a day passed', 'arrived after it was closed', 'asked', 'came back', 'cleared up', 'closed',
+        'closed by half', 'died', 'heard', 'held already', 'money in', 'never arrived', 'paid again', 'paid out', 'posted', 'recorded only',
+        'refused', 'resent', 'revoked', 'sent back', 'settled', 'statement', 'time passed', 'two senders']);
     }
   });
 });
@@ -809,11 +828,12 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
   const int = (lo: number, hi: number): number => lo + Math.floor(rnd() * (hi - lo + 1));
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]!;
   const ben = await beneficiary(c.w);
+  const prov = await provisioner();
   // The account is not empty at the beginning. In a short run most steps would wait for money otherwise.
   c.processor.deposit(5_000n);
   await hear(c);
   const course = (): Course => ({
-    request: pick(['arrives', 'arrives', 'arrives', 'late', 'lost']), answer: pick(['arrives', 'arrives', 'lost']),
+    request: pick(['arrives', 'arrives', 'arrives', 'arrives', 'late', 'late', 'lost', 'refused']), answer: pick(['arrives', 'arrives', 'lost']),
     ...(rnd() < 0.1 ? { stopped: pick([400, 409, 500, 503]) } : {}),
     payment: pick(['executed', 'executed', 'rejected', 'pending']), fee: BigInt(int(0, 50)), callbacks: int(0, 3),
   });
@@ -827,14 +847,14 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
     const states = await Promise.all(debts.map(async (d) => ({ p: d.at(-1)!, state: await orderState(d.at(-1)!.order_id) })));
     return states.filter((x) => x.state !== 'EXECUTED' && x.state !== 'NOT_EXECUTED').map((x) => x.p);
   };
-  /** Those that the kernel names to the gateway, also what a sender has only just left behind. */
-  const named = async (): Promise<Accepted[]> => {
+  /** What the kernel names to the gateway, also what a sender has only just left behind, and whether it is to be closed. */
+  const named = async (): Promise<(readonly [p: Accepted, close: boolean])[]> => {
     const { payments } = await c.w.gateway.call<GatewayWork>('dispatch_work', { p_perimeter_id: c.w.perimeter, p_left_after_seconds: 0, p_limit: 1000 });
-    return payments.map((x) => debts.flat().find((p) => p.instruction_id === x.instruction_id)!);
+    return payments.map((x) => [debts.flat().find((p) => p.instruction_id === x.instruction_id)!, x.next_action === 'CLOSE'] as const);
   };
   // A worker that ends after it has recorded something and before it has asked the kernel about it. The next one goes on.
-  const dying = new EvidenceWorker(c.w.evidence, { call: () => Promise.reject(new Error('died')) } as unknown as Kernel,
-    { perimeter_id: c.w.perimeter, account_ref: c.processor.account });
+  const gone = { call: () => Promise.reject(new Error('died')) } as unknown as Kernel;
+  const dying = new EvidenceWorker(c.w.evidence, gone, { perimeter_id: c.w.perimeter, account_ref: c.processor.account });
   const deliver = async (n: number): Promise<void> => {
     undelivered.push(...said(c));
     for (let i = 0; i < n && undelivered.length; i++) {
@@ -851,13 +871,29 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
     }
     await c.worker.retry();
   };
+  /** A gateway that dies when its notes are closed has not told the kernel, and the next one says the same. */
+  const closeOne = async (p: Accepted): Promise<void> => {
+    const dies = rnd() < 0.3;
+    try {
+      assert.deepEqual(await closes(c, p.instruction_id, dies ? gone : undefined), { instruction_id: p.instruction_id, state: 'UNKNOWN', sent: false });
+      seen.add('closed');
+    } catch (err) {
+      if (died(err as Error)) seen.add('closed by half');
+    }
+  };
+  const aDayPasses = async (): Promise<void> => {
+    await hoursPass(c.w, 25);
+    for (const [p, close] of await named()) if (close) await closeOne(p);
+  };
   const sendOne = async (p: Accepted, dies: Step | null): Promise<void> => {
     let meets = rnd() < 0.2 ? pick(['last key read', 'key written', 'authorized', 'receipt kept', 'key used', 'submitted']) : null;
     try {
       const r = await dispatched(c, p, async (s) => {
         if (s === meets) {
           meets = null;
-          await dispatched(c, p);
+          // Another sender has it as well, or this one stands there for a day and another gateway closes the payment.
+          if (rnd() < 0.7) await dispatched(c, p);
+          else await aDayPasses();
           seen.add('two senders');
         }
         if (s === dies) throw new Error('died');
@@ -866,6 +902,11 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
     } catch (err) {
       if (died(err as Error)) seen.add('died');
     }
+  };
+  /** The worker asks the processor. What it does not know may end. */
+  const askNow = async (): Promise<void> => {
+    const { not_found } = await c.worker.ask(c.adapter);
+    if (not_found.some((x) => x.outcome === 'ENDED')) seen.add('never arrived');
   };
   /** What the books lack is what the statement shows as returned and nobody has posted yet. */
   const agreesButForReturns = async ({ lines, compared }: { lines: StatementLine[]; compared: Compared }): Promise<void> => {
@@ -889,7 +930,8 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
 
   for (let i = 0; i < length; i++) {
     const what = pick(['money in', 'money in', 'paid out', 'paid out', 'paid out', 'resend', 'resend', 'paid again', 'paid again', 'heard', 'heard',
-                       'asked', 'time passed', 'statement', 'came back', 'came back', 'posted', 'posted', 'settled', 'sent back', 'sent back']);
+                       'asked', 'time passed', 'statement', 'came back', 'came back', 'posted', 'posted', 'settled', 'sent back', 'sent back',
+                       'a day passed', 'revoked', 'cleared up', 'cleared up']);
     steps.push(what);
     if (what === 'money in') {
       if (rnd() < 0.5) c.processor.deposit(BigInt(int(1, 5000)), int(0, 2));
@@ -907,8 +949,11 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
         seen.add(what);
       }
     } else if (what === 'resend') {
-      const ps = rnd() < 0.5 ? await open() : await named();
-      if (ps.length) await sendOne(pick(ps), rnd() < 0.2 ? pick(['key used', 'submitted']) : null);
+      // Also what nobody has named: whoever sends that is refused if it is closed.
+      const ps = rnd() < 0.5 ? (await open()).map((p) => [p, false] as const) : await named();
+      const [p, close] = ps.length ? pick(ps) : [];
+      if (p && close) await closeOne(p);
+      else if (p) await sendOne(p, rnd() < 0.2 ? pick(['key used', 'submitted']) : null);
     } else if (what === 'paid again') {
       for (const d of debts) {
         const last = d.at(-1)!;
@@ -925,10 +970,25 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
       await deliver(int(1, 5));
       seen.add(what);
     } else if (what === 'asked') {
-      await ask(c);
+      await askNow();
       seen.add(what);
     } else if (what === 'time passed') {
       c.processor.later();
+      seen.add(what);
+    } else if (what === 'a day passed') {
+      await aDayPasses();
+      seen.add(what);
+    } else if (what === 'revoked') {
+      await revoke(c, prov);
+      seen.add(what);
+    } else if (what === 'cleared up') {
+      // Everything that ends a payment that never arrived, but whether somebody has revoked the credentials is chance.
+      await aDayPasses();
+      if (rnd() < 0.5) await revoke(c, prov);
+      await askNow();
+      await hoursPass(c.w, 2);
+      await agreesButForReturns(await statement(c));
+      await askNow();
       seen.add(what);
     } else if (what === 'came back') {
       const paid = debts.flat().filter((p) => c.processor.paid(p.provider_execution_id) > 0n);
@@ -964,13 +1024,18 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
     await check(what);
   }
 
-  // Everything ends: what the kernel names to the gateway is taken to the processor, asked about and heard, until nothing is open.
+  // Everything ends: what the kernel names to the gateway is taken to the processor or closed, asked about and heard, until nothing is open.
   c.processor.usual = () => ({ ...course(), request: 'arrives', answer: 'arrives' });
   for (let i = 0; (await open()).length > 0; i++) {
     assert.ok(i < 20, `these never end: ${JSON.stringify(await open())}`);
-    for (const p of await named()) await sendOne(p, null);
+    for (const [p, close] of await named()) await (close ? closeOne(p) : sendOne(p, null));
     c.processor.later();
-    await ask(c);
+    // What has not arrived by now never will.
+    await revoke(c, prov);
+    await askNow();
+    await hoursPass(c.w, 2);
+    await agreesButForReturns(await statement(c));
+    await askNow();
     await check('the end');
   }
   await deliver(undelivered.length + 1000);
@@ -987,7 +1052,9 @@ async function sequence(c: Link, f: FinancePair, seed: number, length: number, s
     for (const p of d) {
       const paid = c.processor.debits(p.provider_execution_id).length;
       assert.equal(await orderState(p.order_id), paid ? 'EXECUTED' : 'NOT_EXECUTED');
+      if (paid && c.notes.closed.has(p.instruction_id)) seen.add('arrived after it was closed');
     }
   }
+  if ([...c.notes.keys.values()].flat().some((k) => k.refused)) seen.add('refused');
   await agrees(c);
 }

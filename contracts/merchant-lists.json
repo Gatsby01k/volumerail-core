@@ -1,6 +1,6 @@
 {
   "$comment": "What vr_api.merchant_payments, vr_api.collection_status and vr_api.settlement_status (migration 0063), and vr_api.find_payments (0070), answer a merchant. Amounts are strings of minor units and times are UTC; what is not known is null, never zero. A list says of each payment what the payment's own answer says as well: collection_status and settlement_status begin with it, and payment_status (contracts/payment-status.json) says the rest about a payout or a refund. A request to a player is no payment, and has a list of its own since 0073: collection_intent_status (contracts/collection-intent.json) says the rest about it. Source: Master Foundation v1.2.0, system architecture §9, and the workflows for a refund and for a merchant settlement.",
-  "version": "p0-2026-12-29.11",
+  "version": "p0-2026-12-29.12",
   "page": {
     "as_of": "when the books were read",
     "book_id": "the account",

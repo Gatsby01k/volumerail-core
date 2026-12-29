@@ -186,9 +186,9 @@ describe('evidence worker', () => {
     const rounds: Record<string, unknown>[] = [];
     const about = ['RESULT', 'FEE', 'RELEASE', 'REQUEST'];
     const questions = about.map((kind) => ({ about: kind, subject_id: `${kind} subject`, provider_execution_id: kind === 'RELEASE' ? null : `${kind} name`,
-                                             movement_ref: kind === 'RELEASE' ? `${kind} name` : null }));
+                                             movement_ref: kind === 'RELEASE' ? `${kind} name` : null, not_found_through: null }));
     const recon = { call: async (_: string, args: Record<string, unknown>) => { rounds.push(args); return { questions, more: about }; } };
-    const answers = (method: string) => async (name: string) => { asked.push(`${method} ${name}`); return { found: false, observations: [] }; };
+    const answers = (method: string) => async (name: string) => { asked.push(`${method} ${name}`); return { found: false, raw_hash: 'no' }; };
     const adapter = { query: answers('query'), queryCollection: answers('queryCollection'), queryRequest: answers('queryRequest') };
     const w = new EvidenceWorker({} as Kernel, recon as unknown as Kernel, { perimeter_id: 'p', account_ref: 'account' }, { questions: 1 });
     for (let i = 0; i < 2; i++) await w.ask(adapter as unknown as Adapter);
@@ -196,6 +196,44 @@ describe('evidence worker', () => {
     const behind = (x: (kind: string) => string | null) => ({
       p_perimeter_id: 'p', p_result_after: x('RESULT'), p_fee_after: x('FEE'), p_release_after: x('RELEASE'), p_request_after: x('REQUEST'), p_limit: 1 });
     assert.deepEqual(rounds, [behind(() => null), behind((kind) => `${kind} subject`)]);
+  });
+
+  test('that the processor does not know a payment goes to the kernel if it asked for that, and whether the payment ends is what the kernel says', async () => {
+    const asked: unknown[][] = [];
+    const early = new KernelError('record_not_found', 'VR412', 'too early');
+    const doubt = new OutcomeUnknownError('recognize_not_received');
+    const through = (integration: string | null) => (name: string) =>
+      ({ about: 'RESULT', subject_id: name, provider_execution_id: name, movement_ref: null, not_found_through: integration });
+    const questions = [...['lost', 'on its way', 'early', 'in doubt'].map(through('p/v1/t')), through('p/v2/t')('of another'), through(null)('not asked for'),
+      { about: 'FEE', subject_id: 'fee', provider_execution_id: 'fee', movement_ref: null, not_found_through: null }];
+    const recon = {
+      call: async (command: string, args: unknown[]) => {
+        if (command === 'open_questions') return { questions, more: [], as_of: 'before' };
+        asked.push([command, ...args]);
+        if (args[0] === 'i in doubt') throw doubt;
+      },
+    };
+    const evidence = {
+      call: async (command: string, args: unknown[]) => {
+        asked.push([command, ...args]);
+        if (args[1] === 'early') throw early;
+        return { instruction_id: `i ${args[1]}`, may_arrive: args[1] === 'on its way' };
+      },
+    };
+    const adapter = { integration: 'p/v1/t', query: async (id: string) => ({ found: false, raw_hash: `hash of ${id}` }) } as unknown as Adapter;
+    const w = new EvidenceWorker(evidence as unknown as Kernel, recon as unknown as Kernel, { perimeter_id: 'p', account_ref: 'account' });
+    const { taken, unanswered, not_found } = await w.ask(adapter);
+    const recorded = (name: string) => ['record_not_found', 'p', name, 'p/v1/t', 'before', `hash of ${name}`];
+    assert.deepEqual(asked, [recorded('lost'), ['recognize_not_received', 'i lost'], recorded('on its way'), recorded('early'), recorded('in doubt'),
+      ['recognize_not_received', 'i in doubt']]);
+    assert.deepEqual([taken, unanswered], [[], []]);
+    assert.deepEqual(not_found, [{ provider_execution_id: 'lost', outcome: 'ENDED' },
+      { provider_execution_id: 'on its way', outcome: 'WAITS', why: 'a request of it may still arrive' },
+      { provider_execution_id: 'early', outcome: 'WAITS', why: early.message }, { provider_execution_id: 'in doubt', outcome: 'WAITS', why: doubt.message }]);
+
+    const wrong = { call: async () => { throw new TypeError('no'); } } as unknown as Kernel;
+    const again = new EvidenceWorker(wrong, recon as unknown as Kernel, { perimeter_id: 'p', account_ref: 'account' });
+    await assert.rejects(again.ask(adapter), TypeError, 'a mistake of the program is no answer of the kernel');
   });
 
   test('after a round that failed it begins with the oldest again: a restored database may not know the payment that it goes on behind', async () => {

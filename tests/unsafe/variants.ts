@@ -161,6 +161,7 @@ const T = {
   intents: 'tests/postgres/collection-intents.test.ts', requestWork: 'tests/postgres/collection-work.test.ts',
   players: 'tests/postgres/asking-players.test.ts', unanswered: 'tests/postgres/closed-requests.test.ts',
   matched: 'tests/postgres/matched-payments.test.ts', restored: 'tests/postgres/restored-books.test.ts',
+  neverArrived: 'tests/postgres/never-arrived.test.ts', sender: 'tests/unit/sender.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -800,7 +801,7 @@ const EACH_REASON = { file: T.position, test: 'each reason by itself, as the com
 const BEFORE_THE_FIRST = { file: T.position, test: 'nobody has confirmed anything before the first complete statement' };
 const AS_OLD_AS_THE_LAST = { file: T.position, test: 'it is as old as the last statement that follows the others without a hole' };
 // What waits for a merchant (0060), as 0077 writes it.
-const MERCHANT_WORK = 'db/migrations/0077_restore_noticed.sql';
+const MERCHANT_WORK = 'db/migrations/0079_never_arrived.sql';
 /** Since 0062 what waits for a merchant names what came back of a settlement: that function is written again there. */
 const WORK_WITH_RETURNS = 'db/migrations/0062_returned_settlement.sql';
 const MERCHANT_LIST = 'vr.merchant_work_of_book(vr.tenant,vr.book,timestamp with time zone,integer)';
@@ -958,7 +959,7 @@ const NUMBER_FAILURE = 'vr.number_failure()';
 // What waits for a gateway (0068).
 const GATEWAY_WORK =
   'vr.dispatch_work_of_book(vr.tenant,vr.book,timestamp with time zone,timestamp with time zone,uuid[],timestamp with time zone,uuid,integer)';
-const DISPATCH_MIGRATION = 'db/migrations/0068_dispatch_work.sql';
+const DISPATCH_MIGRATION = 'db/migrations/0079_never_arrived.sql';
 const DISPATCH_WORK = 'vr_api.dispatch_work(uuid,uuid[],integer,integer,uuid)';
 const QUESTIONS_OF_BOOK = 'vr.open_questions_of_book(vr.book,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,integer)';
 const OPEN_QUESTIONS = 'vr_api.open_questions(uuid,uuid,uuid,uuid,integer,uuid)';
@@ -1118,6 +1119,47 @@ const MESSAGE_AND_CHECKER = { file: T.matched, test: 'the second person and the 
 const LATE_MATCHES = { file: T.matched, test: 'that nobody says it is told as everything else that waits too long' };
 const MATCHED_ONLY = { file: T.matched, test: 'a payment changes its request only as two people have matched it' };
 const UNSENT_IN_BOOKS = { file: T.matched, test: 'may answer a request that the books take for unsent' };
+// A payment that never arrived (0079).
+const GOES_OUT_NO_MORE = 'vr.goes_out_no_more(vr.execution_instruction,vr.integration_version,bigint,timestamptz,timestamptz)';
+const REPLACED_UNTIL = 'vr.replaced_until(vr.integration_version)';
+const CLOSE_SENDS = 'vr_api.close_sends(uuid,text[],boolean)';
+const RECORD_REVOCATION = 'vr_api.prov_record_revocation(uuid,text,timestamptz)';
+const NOTHING_ON_ITS_WAY = 'vr.nothing_on_its_way(vr.execution_instruction)';
+const RECORD_NOT_FOUND = 'vr_api.record_not_found(uuid,uuid,text,timestamptz,text)';
+const STATEMENTS_COVER = 'vr.statements_cover(vr.execution_instruction,timestamptz)';
+const NOT_RECEIVED_LACKS = 'vr.not_received_lacks(vr.execution_instruction)';
+const NOT_RECEIVED = 'vr_api.recognize_not_received(uuid)';
+const NOT_FOUND_THROUGH = 'vr.not_found_through(vr.execution_instruction)';
+const AWAITS_REVOCATION = 'vr.awaits_revocation(vr.execution_instruction)';
+const ONLY_A_PROOF = 'Reservations: "terminal no-execution proof releases principal"';
+const NO_LATE_REQUEST = 'Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external '
+  + 'no-execution/terminal guarantees**, not only local lease revocation."';
+const SEAL_OLD_AUTHORITY = 'Safe retry and authority table: "Seal old authority and record evidence"';
+const FULL_WINDOW = 'RB02: "Query same identity; retrieve full statement window and verify record coverage."';
+const PRESERVE_THE_HOLD = 'RB02: "If the original may still execute, preserve the hold and escalate to provider."';
+const REVOKE_CREDENTIALS = 'RB05: "Disable intake/execution and revoke old gateway authorization/credentials as needed."';
+const REFUSED_AT_ONCE = { file: T.neverArrived, test: 'one that the processor refuses goes out again while it takes the same request once' };
+const LATE_REQUEST = { file: T.neverArrived, test: 'a request without an answer may arrive after days' };
+const HAS_THE_PERMISSION = { file: T.neverArrived, test: 'whoever has the permission of the kernel already does not send what was closed' };
+const WHICH_IS_MISSING = { file: T.neverArrived, test: 'the kernel says which one is missing' };
+const WHOLE_WINDOW = { file: T.neverArrived, test: 'the statements are complete from an hour before the payment was made' };
+const EVER_SAID = { file: T.neverArrived, test: 'a payment of which the processor has ever said something does not end like that' };
+const NAMES_NOBODY = { file: T.neverArrived, test: 'a debit of such an amount that names nobody may be of this payment' };
+const CLOSES_ONLY = { file: T.neverArrived, test: 'a gateway closes what was committed and is never handed out again, and nothing else' };
+const CLOSES_REPLACED = { file: T.neverArrived, test: 'a payment whose integration was replaced is closed also before anybody has said' };
+const KEYS_NOT_NAMED = { file: T.neverArrived, test: 'a key that the kernel handed out and the gateway does not name counts as one that has left' };
+const REVOKED_BEFORE = { file: T.neverArrived, test: 'a revocation counts for what was handed out before it' };
+const ASKED_SINCE = { file: T.neverArrived, test: 'that a payment was not found is taken from whoever asked after its close' };
+const GIVES_BACK = { file: T.neverArrived, test: 'gives back the money, all that was held for the fee' };
+const WAITS_FOR_THE_OTHER = { file: T.neverArrived, test: 'whoever closes a payment or ends it waits for whoever is at work with it' };
+const REBUILT_PAYMENT = { file: T.neverArrived, test: 'one that never left ends once the statements cover it' };
+const CLOSED_FOR_GOOD = { file: T.neverArrived, test: 'what was closed stays closed on the books of before' };
+const REVOKED_AFTER_RESTORE = { file: T.neverArrived, test: 'after a restore nothing of before was handed out any more' };
+const OTHER_THAN_IN_FORCE = { file: T.dispatchWork, test: 'a payment that was written for another integration than the one in force is closed' };
+const SAYS_WHAT_IT_CLOSES = { file: T.sender, test: 'every key under which nothing can arrive, and whether there is another one' };
+const ONE_LOGIN = { file: T.neverArrived, test: 'each command belongs to one login, and to payments of its own merchant' };
+const NOBODY_SENDS_THEM = { file: T.boundedReads, test: 'a gateway does not look at what nobody sends any more' };
+const TELLS_THE_KERNEL = { file: T.worker, test: 'that the processor does not know a payment goes to the kernel if it asked for that' };
 const LOOKED_UP_BY_PAYER = { file: T.boundedReads, test: 'which request a payment answers is looked up by its payer' };
 const WAITS_SINCE_BEFORE = { file: T.migrations, test: '0075 applies over payments with and without a request' };
 const CHECK_SENDS = 'vr_api.check_sends(uuid,jsonb)';
@@ -8997,7 +9039,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: BLIND_RESEND,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `if (held.state === 'DISPATCH_COMMITTED' && last?.left) {`,
+      find: `if (held.state === 'DISPATCH_COMMITTED' && (last?.left || last?.closed)) {`,
       replace: 'if (false) { // UNSAFE: it will not have left',
     }, {
       kind: 'source', file: SENDER,
@@ -9154,10 +9196,12 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: GENERIC_REJECTION,
     edits: [{
       kind: 'source', file: ADAPTER,
-      find: 'if (said?.payoutId !== providerExecutionId) return { found: false, observations: [] };',
-      replace: `if (said?.payoutId !== providerExecutionId) { // UNSAFE: it never arrived
+      find: `'payoutId', providerExecutionId);
+    if (!said) return { found: false, raw_hash: sha256(body) };`,
+      replace: `'payoutId', providerExecutionId);
+    if (!said) { // UNSAFE: it never arrived
       const failed = { type: 'payout', payoutId: providerExecutionId, status: 'FAILED', account: this.o.account, currency: this.currency };
-      return { found: false, observations: this.facts(failed, \`query:\${sha256(a.body)}\`, 'STATUS_QUERY', a.body, 'VERIFIED') };
+      return { found: true, observations: this.facts(failed, \`query:\${sha256(body)}\`, 'STATUS_QUERY', body, 'VERIFIED') };
     }`,
     }],
     probes: [PROVES_NOTHING],
@@ -9183,8 +9227,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: ANY_REPORT,
     edits: [{
       kind: 'source', file: ADAPTER,
-      find: `return said?.[name] === id && (said.status === 'ACCEPTED' || said.status === 'DUPLICATE_IGNORED')`,
-      replace: 'return a.status > 0 || said /* UNSAFE: something answered */',
+      find: `if (said?.[name] !== id) return 'UNKNOWN';`,
+      replace: "if (a.status > 0) return 'ACKNOWLEDGED'; // UNSAFE: something answered",
     }],
     probes: [LOST_ANSWER, ACKNOWLEDGES],
     expect: 'killed',
@@ -14443,10 +14487,12 @@ const LISTED_TO_0070: UnsafeVariant[] = [
       kind: 'function', fn: GATEWAY_WORK,
       find: `WHERE NOT vr.payment_moved(c.i) AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
         ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
-      UNION ALL`,
+      UNION ALL
+      -- One that is closed`,
       replace: `WHERE true /* UNSAFE */ AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
         ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
-      UNION ALL`,
+      UNION ALL
+      -- One that is closed`,
     }],
     probes: [HAS_MOVED, SAID_TO_MOVE],
     expect: 'killed',
@@ -14459,9 +14505,13 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     edits: [{
       kind: 'function', fn: GATEWAY_WORK,
       find: `WHERE NOT vr.payment_moved(c.i) AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
-        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)) x) y;`,
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
+      UNION ALL
+      -- Nobody hands it out`,
       replace: `WHERE true /* UNSAFE */ AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
-        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)) x) y;`,
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
+      UNION ALL
+      -- Nobody hands it out`,
     }],
     probes: [HAS_MOVED],
     expect: 'killed',
@@ -14475,10 +14525,12 @@ const LISTED_TO_0070: UnsafeVariant[] = [
       kind: 'function', fn: GATEWAY_WORK,
       find: `WHERE NOT vr.payment_moved(c.i) AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
         ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
-      UNION ALL`,
+      UNION ALL
+      -- One that is closed`,
       replace: `WHERE NOT vr.payment_moved(c.i) AND true /* UNSAFE */
         ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
-      UNION ALL`,
+      UNION ALL
+      -- One that is closed`,
     }],
     probes: [OVERTAKEN],
     expect: 'killed',
@@ -14491,9 +14543,13 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     edits: [{
       kind: 'function', fn: GATEWAY_WORK,
       find: `WHERE NOT vr.payment_moved(c.i) AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
-        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)) x) y;`,
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
+      UNION ALL
+      -- Nobody hands it out`,
       replace: `WHERE NOT vr.payment_moved(c.i) AND true /* UNSAFE */
-        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)) x) y;`,
+        ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
+      UNION ALL
+      -- Nobody hands it out`,
     }],
     probes: [IN_HAND],
     expect: 'killed',
@@ -14515,9 +14571,9 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     edits: [{
       kind: 'function', fn: GATEWAY_WORK,
       find: `AND i.dispatch_committed_at <= p_left_until AND i.instruction_id <> ALL (p_leave)
-                ORDER BY`,
+                  AND i.authorization_epoch = v_epoch AND (i.integration IS NULL OR`,
       replace: `AND i.dispatch_committed_at <= p_at /* UNSAFE */ AND i.instruction_id <> ALL (p_leave)
-                ORDER BY`,
+                  AND i.authorization_epoch = v_epoch AND (i.integration IS NULL OR`,
     }],
     probes: [FROM_READY_TO_ARRIVED],
     expect: 'killed',
@@ -14530,9 +14586,9 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     edits: [{
       kind: 'function', fn: GATEWAY_WORK,
       find: `AND i.dispatch_committed_at <= p_left_until AND i.instruction_id <> ALL (p_leave)
-                  AND i.auth`,
+                  AND i.authorization_epoch = v_epoch AND coalesce(`,
       replace: `AND i.dispatch_committed_at <= p_at /* UNSAFE */ AND i.instruction_id <> ALL (p_leave)
-                  AND i.auth`,
+                  AND i.authorization_epoch = v_epoch AND coalesce(`,
     }],
     probes: [NEVER_HANDED_OUT],
     expect: 'killed',
@@ -14559,10 +14615,12 @@ const LISTED_TO_0070: UnsafeVariant[] = [
       kind: 'function', fn: GATEWAY_WORK,
       find: `WHERE NOT vr.payment_moved(c.i) AND NOT vr.another_attempt_open((c.i).tenant_id, (c.i).order_id)
         ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
-      UNION ALL`,
+      UNION ALL
+      -- One that is closed`,
       replace: `WHERE false /* UNSAFE */
         ORDER BY c.dispatch_committed_at, c.instruction_id LIMIT p_limit + 1)
-      UNION ALL`,
+      UNION ALL
+      -- One that is closed`,
     }],
     probes: [NEVER_HANDED_OUT],
     expect: 'killed',
@@ -14719,10 +14777,10 @@ const LISTED_TO_0070: UnsafeVariant[] = [
       kind: 'function', fn: QUESTIONS_OF_BOOK,
       find: `('ACKNOWLEDGED'), ('UNKNOWN')) AS s (state)
           CROSS JOIN LATERAL (
-                SELECT x.* FROM vr.execution_instruction x`,
+                SELECT x.*, vr.not_found_through(x) AS through FROM vr.execution_instruction x`,
       replace: `('ACKNOWLEDGED') /* UNSAFE */) AS s (state)
           CROSS JOIN LATERAL (
-                SELECT x.* FROM vr.execution_instruction x`,
+                SELECT x.*, vr.not_found_through(x) AS through FROM vr.execution_instruction x`,
     }],
     probes: [FROM_SENT_TO_KNOWN],
     expect: 'killed',
@@ -14736,10 +14794,10 @@ const LISTED_TO_0070: UnsafeVariant[] = [
       kind: 'function', fn: QUESTIONS_OF_BOOK,
       find: `('ACKNOWLEDGED'), ('UNKNOWN')) AS s (state)
           CROSS JOIN LATERAL (
-                SELECT x.* FROM vr.execution_instruction x`,
+                SELECT x.*, vr.not_found_through(x) AS through FROM vr.execution_instruction x`,
       replace: `('UNKNOWN') /* UNSAFE */) AS s (state)
           CROSS JOIN LATERAL (
-                SELECT x.* FROM vr.execution_instruction x`,
+                SELECT x.*, vr.not_found_through(x) AS through FROM vr.execution_instruction x`,
     }],
     probes: [FROM_SENT_TO_KNOWN],
     expect: 'killed',
@@ -17797,6 +17855,874 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
       replace: '      return (err as Error).message; // UNSAFE: whatever went wrong\n',
     }],
     probes: [{ file: T.adapter, test: 'it says beforehand what cannot leave' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1326',
+    title: 'A payment that may still go out again is closed',
+    property: 'The money of a payment comes back only if nobody sends it any more',
+    foundation: SEAL_OLD_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: GOES_OUT_NO_MORE,
+      find: 'coalesce(p_at >= p_first + make_interval(secs => v.resend_seconds), true)',
+      replace: '/* UNSAFE */ true',
+    }],
+    probes: [CLOSES_ONLY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1327',
+    title: 'A payment that nobody has reported is closed while its sender may still have it in hand',
+    property: 'The money of a payment comes back only if nobody sends it any more',
+    foundation: SEAL_OLD_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: GOES_OUT_NO_MORE,
+      find: "ELSE i.state = 'UNKNOWN' AND (",
+      replace: "ELSE i.state IN ('DISPATCH_COMMITTED', /* UNSAFE */ 'UNKNOWN') AND (",
+    }],
+    probes: [CLOSES_ONLY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1328',
+    title: 'What the gateway has closed is handed out again under another key',
+    property: 'What is closed is never handed out again',
+    foundation: SEAL_OLD_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: AUTHORIZE_SEND,
+      find: 'IF v_ins.sends_closed_at IS NOT NULL THEN',
+      replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [CLOSES_ONLY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1329',
+    title: 'A gateway is told to send again what it has closed',
+    property: 'A gateway is told of each payment once, with the command that takes it',
+    foundation: SEAL_OLD_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'i.state = v_doubt AND i.instruction_id <> ALL (p_leave)\n                  AND i.dispatch_committed_at IS NOT NULL AND i.terminal_at IS '
+        + 'NULL AND i.sends_closed_at IS NULL',
+      replace: 'i.state = v_doubt AND i.instruction_id <> ALL (p_leave) /* UNSAFE */',
+    }],
+    probes: [OTHER_THAN_IN_FORCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1330',
+    title: 'A payment is named twice when nothing is known of its integration any more: to be reported, and to be closed',
+    property: 'A gateway is told of each payment once, with the command that takes it',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'AND (i.integration IS NULL OR i.integration = v.integration)',
+      replace: 'AND coalesce(i.integration = v.integration, /* UNSAFE */ true)',
+    }],
+    probes: [OTHER_THAN_IN_FORCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1331',
+    title: 'A payment of before the restore is named twice: to be reported, and to be closed',
+    property: 'A gateway is told of each payment once, with the command that takes it',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'AND i.authorization_epoch = v_epoch AND (i.integration IS NULL OR',
+      replace: 'AND /* UNSAFE */ (i.integration IS NULL OR',
+    }],
+    probes: [SENT_BY_THE_LOST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1332',
+    title: 'Nobody closes what an older epoch had committed',
+    property: 'A gateway is told of each payment once, with the command that takes it',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'AND i.authorization_epoch < v_epoch AND',
+      replace: 'AND /* UNSAFE */ false AND',
+    }],
+    probes: [SENT_BY_THE_LOST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1333',
+    title: 'Nobody closes a payment whose time for the same request is over',
+    property: 'A gateway is told of each payment once, with the command that takes it',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'greatest(v_over, v_replaced)',
+      replace: 'v_replaced /* UNSAFE */',
+    }],
+    probes: [WHILE_IT_IS_TAKEN_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1334',
+    title: 'Nobody closes what was committed at the moment when its integration was replaced',
+    property: 'A gateway is told of each payment once, with the command that takes it',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: REPLACED_UNTIL,
+      find: "min(x.recorded_at) + interval '1 hour'",
+      replace: 'min(x.recorded_at) /* UNSAFE */',
+    }],
+    probes: [OTHER_THAN_IN_FORCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1335',
+    title: 'Nobody closes a payment while no integration is in force',
+    property: 'A gateway is told of each payment once, with the command that takes it',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: REPLACED_UNTIL,
+      find: "THEN 'infinity'",
+      replace: "THEN /* UNSAFE */ '-infinity'",
+    }],
+    probes: [OTHER_THAN_IN_FORCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1336',
+    title: 'Whoever looks for what has to be closed looks at every payment in doubt',
+    property: 'What a command reads does not grow with what waits',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: GATEWAY_WORK,
+      find: 'AND i.dispatch_committed_at <= s.own AND',
+      replace: 'AND /* UNSAFE */',
+    }],
+    probes: [TOLD_OF_SIXTEEN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1337',
+    title: 'The index of what is not closed does not know of the epochs',
+    property: 'What a command reads does not grow with what waits',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'index', index: 'vr.execution_instruction_unclosed',
+      instead: 'CREATE INDEX execution_instruction_unclosed ON vr.execution_instruction (tenant_id, book_id, state, dispatch_committed_at, '
+        + 'instruction_id) WHERE dispatch_committed_at IS NOT NULL AND terminal_at IS NULL AND sends_closed_at IS NULL',
+    }],
+    probes: [NOBODY_SENDS_THEM],
+    expect: 'killed',
+  },
+  {
+    id: 'U1338',
+    title: 'Whoever looks for what has to be closed looks at everything that is closed already',
+    property: 'What a command reads does not grow with what waits',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'index', index: 'vr.execution_instruction_unclosed',
+      instead: 'CREATE INDEX execution_instruction_unclosed ON vr.execution_instruction (tenant_id, book_id, state, authorization_epoch, '
+        + 'dispatch_committed_at, instruction_id) WHERE dispatch_committed_at IS NOT NULL AND terminal_at IS NULL',
+    }],
+    probes: [NOBODY_SENDS_THEM],
+    expect: 'killed',
+  },
+  {
+    id: 'U1339',
+    title: 'A payment is closed without waiting for whoever is at work with it',
+    property: 'Whoever closes a payment sees everything that was handed out of it',
+    foundation: LOCKED_FACTS,
+    edits: [{
+      kind: 'function', fn: CLOSE_SENDS,
+      find: 'PERFORM vr.lock_payment(c.tenant_id, p_instruction_id);',
+      replace: '-- UNSAFE: read without holding it',
+    }],
+    probes: [WAITS_FOR_THE_OTHER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1340',
+    title: 'A key that the gateway does not name counts as one under which nothing has left',
+    property: 'What is not known to have stayed counts as having left',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'function', fn: CLOSE_SENDS,
+      find: 'WHERE x.instruction_id = i.instruction_id AND NOT coalesce(x.send_key = ANY (p_closed_keys), false)',
+      replace: 'WHERE /* UNSAFE */ false',
+    }],
+    probes: [KEYS_NOT_NAMED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1341',
+    title: 'A payment of which the notes say nothing counts as one that has not left',
+    property: 'What is not known to have stayed counts as having left',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'function', fn: CLOSE_SENDS,
+      find: 'p_may_arrive OR cardinality(p_closed_keys) = 0 OR',
+      replace: 'p_may_arrive OR /* UNSAFE */',
+    }],
+    probes: [CLOSES_REPLACED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1342',
+    title: 'A send without a key counts as one that has not left',
+    property: 'What is not known to have stayed counts as having left',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'function', fn: CLOSE_SENDS,
+      find: 'NOT coalesce(x.send_key = ANY (p_closed_keys), false)',
+      replace: 'NOT (x.send_key = ANY (p_closed_keys)) /* UNSAFE */',
+    }],
+    probes: [KEYS_NOT_NAMED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1343',
+    title: 'What the gateway says of a request that may still arrive is not taken',
+    property: 'What is not known to have stayed counts as having left',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'function', fn: CLOSE_SENDS,
+      find: 'v_may_arrive := p_may_arrive OR',
+      replace: 'v_may_arrive := /* UNSAFE */',
+    }],
+    probes: [KEYS_NOT_NAMED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1344',
+    title: 'After a restore only what the books know was handed out',
+    property: 'The lost books may have handed out a payment after the last send that the restored ones know',
+    foundation: SENT_PERHAPS,
+    edits: [{
+      kind: 'function', fn: CLOSE_SENDS,
+      find: 'greatest(e.changed_at, max(x.authorized_at))',
+      replace: 'coalesce(max(x.authorized_at), e.changed_at) /* UNSAFE */',
+    }],
+    probes: [REVOKED_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1345',
+    title: 'Credentials that were revoked after the restore count only if the payment was closed before that',
+    property: 'Nothing of an older epoch is handed out after it is over',
+    foundation: REVOKE_CREDENTIALS,
+    edits: [{
+      kind: 'function', fn: CLOSE_SENDS,
+      find: 'THEN v_at ELSE least(',
+      replace: 'THEN v_at ELSE /* UNSAFE */ greatest(',
+    }],
+    probes: [REVOKED_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1346',
+    title: 'Credentials that were revoked before the payment was closed count for it',
+    property: 'While a request may still arrive, the money stays held',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'function', fn: CLOSE_SENDS,
+      find: 'CASE WHEN i.authorization_epoch = e.current_epoch THEN v_at',
+      replace: 'CASE WHEN i.authorization_epoch = e.current_epoch THEN /* UNSAFE */ max(x.authorized_at)',
+    }],
+    probes: [REVOKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1347',
+    title: 'Any revocation of the account counts, also one from before the payment was handed out',
+    property: 'While a request may still arrive, the money stays held',
+    foundation: REVOKE_CREDENTIALS,
+    edits: [{
+      kind: 'function', fn: NOTHING_ON_ITS_WAY,
+      find: 'AND x.handed_out_before >= i.handed_out_until',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [REVOKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1348',
+    title: 'The revoked credentials of another account count',
+    property: 'While a request may still arrive, the money stays held',
+    foundation: REVOKE_CREDENTIALS,
+    edits: [{
+      kind: 'function', fn: NOTHING_ON_ITS_WAY,
+      find: 'x.perimeter_id = i.perimeter_id AND',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [REVOKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1349',
+    title: 'Nothing is on its way from the close of the payment on, whenever the credentials were revoked',
+    property: 'While a request may still arrive, the money stays held',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'function', fn: NOTHING_ON_ITS_WAY,
+      find: 'greatest(i.sends_closed_at, x.recorded_at)',
+      replace: 'i.sends_closed_at /* UNSAFE */',
+    }],
+    probes: [REVOKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1350',
+    title: 'A revocation counts from the time that it names, and not from when it was put on record',
+    property: 'While a request may still arrive, the money stays held',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'function', fn: NOTHING_ON_ITS_WAY,
+      find: 'greatest(i.sends_closed_at, x.recorded_at)',
+      replace: 'greatest(i.sends_closed_at, x.handed_out_before) /* UNSAFE */',
+    }],
+    probes: [REVOKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1351',
+    title: 'A revocation is recorded for what will be handed out tomorrow',
+    property: 'While a request may still arrive, the money stays held',
+    foundation: REVOKE_CREDENTIALS,
+    edits: [{
+      kind: 'function', fn: RECORD_REVOCATION,
+      find: 'IF p_handed_out_before > v_at THEN',
+      replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [REVOKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1352',
+    title: 'No revoked credentials are needed for a request without an answer',
+    property: 'While a request may still arrive, the money stays held',
+    foundation: PRESERVE_THE_HOLD,
+    edits: [{
+      kind: 'function', fn: NOTHING_ON_ITS_WAY,
+      find: 'CASE WHEN i.may_arrive THEN',
+      replace: 'CASE WHEN /* UNSAFE */ false THEN',
+    }],
+    probes: [LATE_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1353',
+    title: 'What the processor was asked before the payment was closed counts as an answer',
+    property: 'Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'function', fn: RECORD_NOT_FOUND,
+      find: 'IF NOT coalesce(p_asked_after >= i.sends_closed_at, false) THEN',
+      replace: 'IF i.sends_closed_at IS NULL THEN -- UNSAFE',
+    }],
+    probes: [ASKED_SINCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1354',
+    title: 'That another integration does not find a payment counts',
+    property: 'Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more',
+    foundation: ITS_TUPLE,
+    edits: [{
+      kind: 'function', fn: RECORD_NOT_FOUND,
+      find: 'IF i.integration IS DISTINCT FROM p_integration THEN',
+      replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [ASKED_SINCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1355',
+    title: 'An answer from while a request could still arrive counts as one from after that',
+    property: 'Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'function', fn: RECORD_NOT_FOUND,
+      find: 'v_may_arrive := NOT coalesce(p_asked_after >= vr.nothing_on_its_way(i), false);',
+      replace: 'v_may_arrive := false; -- UNSAFE',
+    }],
+    probes: [WHICH_IS_MISSING],
+    expect: 'killed',
+  },
+  {
+    id: 'U1356',
+    title: 'A payment ends with an answer that only said what was missing',
+    property: 'Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED_LACKS,
+      find: 'WHERE n.instruction_id = i.instruction_id AND NOT n.may_arrive',
+      replace: 'WHERE n.instruction_id = i.instruction_id /* UNSAFE */',
+    }],
+    probes: [REVOKED_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1357',
+    title: 'A payment ends although the lookup of the processor may miss some',
+    property: 'Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED_LACKS,
+      find: "IF NOT vr.guaranteed(i, 'LOOKUP_IS_CONSISTENT') THEN",
+      replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [WHICH_IS_MISSING],
+    expect: 'killed',
+  },
+  {
+    id: 'U1358',
+    title: 'What is known of the integration in force counts for a payment that was written for another one',
+    property: 'Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more',
+    foundation: ITS_TUPLE,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED_LACKS,
+      find: "IF NOT vr.guaranteed(i, 'LOOKUP_IS_CONSISTENT') THEN",
+      replace: "IF (vr.integration_in_force(i.perimeter_id)).guarantees->>'LOOKUP_IS_CONSISTENT' IS DISTINCT FROM 'YES' THEN -- UNSAFE",
+    }],
+    probes: [CLOSES_REPLACED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1359',
+    title: 'A payment ends before the statements cover it',
+    property: 'The complete statements cover all of the time in which the payment could have been debited',
+    foundation: FULL_WINDOW,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED_LACKS,
+      find: 'IF NOT vr.statements_cover(i, v_after) THEN',
+      replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [WHICH_IS_MISSING],
+    expect: 'killed',
+  },
+  {
+    id: 'U1360',
+    title: 'The statements end at the moment when nothing could arrive any more',
+    property: 'The complete statements cover all of the time in which the payment could have been debited',
+    foundation: FULL_WINDOW,
+    edits: [{
+      kind: 'function', fn: STATEMENTS_COVER,
+      find: ">= p_after + interval '1 hour'",
+      replace: '>= p_after /* UNSAFE */',
+    }],
+    probes: [WHOLE_WINDOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U1361',
+    title: 'The statements begin at the moment when the payment was made',
+    property: 'The complete statements cover all of the time in which the payment could have been debited',
+    foundation: FULL_WINDOW,
+    edits: [{
+      kind: 'function', fn: STATEMENTS_COVER,
+      find: "ELSE i.created_at END - interval '1 hour', false)",
+      replace: 'ELSE i.created_at END /* UNSAFE */, false)',
+    }],
+    probes: [WHOLE_WINDOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U1362',
+    title: 'The last statement counts, whatever is missing before it',
+    property: 'The complete statements cover all of the time in which the payment could have been debited',
+    foundation: MISSING_PAGES,
+    edits: [{
+      kind: 'function', fn: STATEMENTS_COVER,
+      find: '(vr.statements_complete(i.perimeter_id)).until',
+      replace: '(SELECT max(x.period_to) FROM vr.statement x WHERE x.perimeter_id = i.perimeter_id) /* UNSAFE */',
+    }],
+    probes: [WHOLE_WINDOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U1363',
+    title: 'A payment that the books had lost counts as made when they were rebuilt',
+    property: 'The complete statements cover all of the time in which the payment could have been debited',
+    foundation: SENT_PERHAPS,
+    edits: [{
+      kind: 'function', fn: STATEMENTS_COVER,
+      find: "AND r.outcome = 'MISSING_IDENTITY')",
+      replace: 'AND /* UNSAFE */ false)',
+    }],
+    probes: [REBUILT_PAYMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1364',
+    title: 'A payment ends that the processor had once taken',
+    property: 'A payment of which anything was ever heard at the processor does not end because it never arrived',
+    foundation: PRESERVE_THE_HOLD,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED_LACKS,
+      find: "e.event_type = 'order.processing'",
+      replace: '/* UNSAFE */ false',
+    }],
+    probes: [EVER_SAID],
+    expect: 'killed',
+  },
+  {
+    id: 'U1365',
+    title: 'A payment ends although the processor has said that it failed, which may not be its last word',
+    property: 'A payment of which anything was ever heard at the processor does not end because it never arrived',
+    foundation: GENERIC_REJECTION,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED_LACKS,
+      find: "AND o.authenticity = 'VERIFIED')",
+      replace: 'AND /* UNSAFE */ false)',
+    }],
+    probes: [EVER_SAID],
+    expect: 'killed',
+  },
+  {
+    id: 'U1366',
+    title: 'A payment ends although a statement or a report speaks of its money',
+    property: 'A payment of which anything was ever heard at the processor does not end because it never arrived',
+    foundation: PRESERVE_THE_HOLD,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED_LACKS,
+      find: 'OR vr.payment_moved(i) THEN',
+      replace: '/* UNSAFE */ THEN',
+    }],
+    probes: [EVER_SAID],
+    expect: 'killed',
+  },
+  {
+    id: 'U1367',
+    title: 'A payment ends beside a debit of its amount that names nobody',
+    property: 'A payment of which anything was ever heard at the processor does not end because it never arrived',
+    foundation: PRESERVE_THE_HOLD,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED_LACKS,
+      find: "'{}', true, (vr.statements_complete(i.perimeter_id)).last_from))",
+      replace: "'{}', true, (vr.statements_complete(i.perimeter_id)).last_from) WHERE /* UNSAFE */ false)",
+    }],
+    probes: [NAMES_NOBODY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1368',
+    title: 'A payment ends that has arrived in the meantime',
+    property: 'A payment of which anything was ever heard at the processor does not end because it never arrived',
+    foundation: PRESERVE_THE_HOLD,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED,
+      find: "IF i.state <> 'UNKNOWN' THEN",
+      replace: "IF i.state NOT IN ('UNKNOWN', /* UNSAFE */ 'ACKNOWLEDGED') THEN",
+    }],
+    probes: [EVER_SAID],
+    expect: 'killed',
+  },
+  {
+    id: 'U1369',
+    title: 'A payment ends without waiting for the evidence that comes at that moment',
+    property: 'A payment of which anything was ever heard at the processor does not end because it never arrived',
+    foundation: LOCKED_FACTS,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED,
+      find: 'v_book := vr.lock_instruction_chain(c.tenant_id, p_instruction_id);',
+      replace: 'SELECT b.* INTO STRICT v_book FROM vr.execution_instruction x JOIN vr.book b USING (book_id) WHERE x.instruction_id = '
+        + 'p_instruction_id; -- UNSAFE',
+    }],
+    probes: [WAITS_FOR_THE_OTHER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1370',
+    title: 'A refund that never arrived still counts against its collection',
+    property: 'The end gives back all that was held for the payment, once, and says what it rests on',
+    foundation: REFUND_GIVEN_BACK,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED,
+      find: "IF o.direction = 'REFUND' THEN",
+      replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [GIVES_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1371',
+    title: 'What was held for the fee of a payment that never arrived is not given back',
+    property: 'The end gives back all that was held for the payment, once, and says what it rests on',
+    foundation: ONLY_A_PROOF,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED,
+      find: 'IF r.fee_cap > 0 THEN',
+      replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [GIVES_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1372',
+    title: 'The journal does not name the answer on which the end rests',
+    property: 'The end gives back all that was held for the payment, once, and says what it rests on',
+    foundation: SEAL_OLD_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: NOT_RECEIVED,
+      find: 'p_order => o.order_id, p_evidence_ref => v_answer);\n  IF',
+      replace: 'p_order => o.order_id, p_evidence_ref => i.instruction_id::text); -- UNSAFE\n  IF',
+    }],
+    probes: [GIVES_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1373',
+    title: 'Nobody asks the processor about a payment whose request may still arrive',
+    property: 'Whoever can change something is told, and nobody else',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: NOT_FOUND_THROUGH,
+      find: 'RETURN CASE WHEN NOT EXISTS (SELECT 1 FROM vr.not_found n WHERE n.instruction_id = i.instruction_id) THEN i.integration END;',
+      replace: 'RETURN NULL; -- UNSAFE',
+    }],
+    probes: [WHICH_IS_MISSING],
+    expect: 'killed',
+  },
+  {
+    id: 'U1374',
+    title: 'The answer that only the credentials are missing is asked for again and again',
+    property: 'Whoever can change something is told, and nobody else',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: NOT_FOUND_THROUGH,
+      find: 'RETURN CASE WHEN NOT EXISTS (SELECT 1 FROM vr.not_found n WHERE n.instruction_id = i.instruction_id) THEN i.integration END;',
+      replace: 'RETURN i.integration; -- UNSAFE',
+    }],
+    probes: [WHICH_IS_MISSING],
+    expect: 'killed',
+  },
+  {
+    id: 'U1375',
+    title: 'The worker is told that an answer counts before the statements cover the payment',
+    property: 'Whoever can change something is told, and nobody else',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: NOT_FOUND_THROUGH,
+      find: 'RETURN CASE WHEN vr.statements_cover(i, v_after) THEN i.integration END;',
+      replace: 'RETURN i.integration; -- UNSAFE',
+    }],
+    probes: [WHICH_IS_MISSING],
+    expect: 'killed',
+  },
+  {
+    id: 'U1376',
+    title: 'The worker is not told that the answer of the processor counts',
+    property: 'Whoever can change something is told, and nobody else',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: QUESTIONS_OF_BOOK,
+      find: 'vr.not_found_through(x) AS through',
+      replace: 'NULL::text /* UNSAFE */ AS through',
+    }],
+    probes: [REFUSED_AT_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1377',
+    title: 'Nobody is told to revoke the credentials',
+    property: 'Whoever can change something is told, and nobody else',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS,
+      find: "'UNKNOWN_RESULT', w.revoke, ",
+      replace: "'UNKNOWN_RESULT', /* UNSAFE */ false, ",
+    }],
+    probes: [REFUSED_AT_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1378',
+    title: 'Somebody is told to revoke the credentials before the processor was asked',
+    property: 'Whoever can change something is told, and nobody else',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: AWAITS_REVOCATION,
+      find: 'AND EXISTS (SELECT 1 FROM vr.not_found n WHERE n.instruction_id = i.instruction_id)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [REFUSED_AT_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1379',
+    title: 'A merchant login reads who put a revocation on record',
+    property: 'The mapping of logins to persons stays private to staff',
+    foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
+    edits: [{ kind: 'grant', table: 'vr.revocation', role: 'vr_rt_api' }],
+    probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U1380',
+    title: 'A merchant login reads which login recorded the answer of the processor',
+    property: 'The mapping of logins to persons stays private to staff',
+    foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
+    edits: [{ kind: 'grant', table: 'vr.not_found', role: 'vr_rt_api' }],
+    probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+  {
+    id: 'U1381',
+    title: 'Every merchant reads of the revoked credentials of another one',
+    property: 'Each tenant sees and touches only its own rows',
+    edits: [{ kind: 'policy', table: 'vr.revocation', policy: 'tenant_scope', using: 'true' }],
+    probes: [ONE_LOGIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1382',
+    title: 'Every merchant reads what the processor said of the payments of another one',
+    property: 'Each tenant sees and touches only its own rows',
+    edits: [{ kind: 'policy', table: 'vr.not_found', policy: 'tenant_scope', using: 'true' }],
+    probes: [ONE_LOGIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1383',
+    title: 'A key under which a request has left is said to have none',
+    property: 'What is not known to have stayed counts as having left',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: 'keys.filter((x) => !x.arrives).map((x) => x.key)',
+      replace: 'keys.map((x) => x.key) /* UNSAFE */',
+    }],
+    probes: [SAYS_WHAT_IT_CLOSES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1384',
+    title: 'A payment without a key in the notes is said to have nothing on its way',
+    property: 'What is not known to have stayed counts as having left',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: 'keys.length === 0 || keys.some((x) => x.arrives)',
+      replace: '/* UNSAFE */ keys.some((x) => x.arrives)',
+    }],
+    probes: [SAYS_WHAT_IT_CLOSES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1385',
+    title: 'A request without an answer counts as one that the processor did not take',
+    property: 'What is not known to have stayed counts as having left',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: "if (arrival === 'NOT_TAKEN') await store.notTaken(",
+      replace: "if (/* UNSAFE */ arrival !== 'ACKNOWLEDGED') await store.notTaken(",
+    }],
+    probes: [LATE_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1386',
+    title: 'That the processor did not take a request is not written down',
+    property: 'The money of a payment that nobody took comes back without anybody',
+    foundation: ONLY_A_PROOF,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: "    if (arrival === 'NOT_TAKEN') await store.notTaken(id, last.key);\n",
+      replace: '    // UNSAFE: not written down\n',
+    }],
+    probes: [REFUSED_AT_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1387',
+    title: 'A sender goes on with a payment that is closed in the notes',
+    property: 'What is closed is never handed out again',
+    foundation: SEAL_OLD_AUTHORITY,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: '    if (last?.closed) return {',
+      replace: '    if (/* UNSAFE */ false && last?.closed) return {',
+    }],
+    probes: [CLOSED_FOR_GOOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U1388',
+    title: 'A payment that was closed before the restore is not in doubt on the books of before',
+    property: 'What the notes have closed can be closed in the books again',
+    foundation: SENT_PERHAPS,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: '(last?.left || last?.closed)',
+      replace: '/* UNSAFE */ last?.left',
+    }],
+    probes: [CLOSED_FOR_GOOD],
+    expect: 'killed',
+  },
+  {
+    id: 'U1389',
+    title: 'The worker says that it asked after it had the answer',
+    property: 'Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'adapter.integration, as_of, answer.raw_hash',
+      replace: 'adapter.integration, /* UNSAFE */ new Date().toISOString(), answer.raw_hash',
+    }],
+    probes: [TELLS_THE_KERNEL],
+    expect: 'killed',
+  },
+  {
+    id: 'U1390',
+    title: 'The worker tells the kernel what another adapter does not find',
+    property: 'Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more',
+    foundation: ITS_TUPLE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'q.not_found_through !== null && q.not_found_through === adapter.integration',
+      replace: 'q.not_found_through !== null /* UNSAFE */',
+    }],
+    probes: [TELLS_THE_KERNEL],
+    expect: 'killed',
+  },
+  {
+    id: 'U1391',
+    title: 'Any answer 404 says that the processor does not know the payment',
+    property: 'Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more',
+    foundation: HARD_DENIAL,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: "if (said?.[name] === id && status === 404 && said.status === 'NOT_FOUND')",
+      replace: 'if (/* UNSAFE */ status === 404)',
+    }],
+    probes: [ONLY_ENDS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1392',
+    title: 'Any word of the processor but a yes says that it did not take the request',
+    property: 'What is not known to have stayed counts as having left',
+    foundation: NO_LATE_REQUEST,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: "return said.status === 'REJECTED' ? 'NOT_TAKEN' : 'UNKNOWN';",
+      replace: "return /* UNSAFE */ 'NOT_TAKEN';",
+    }],
+    probes: [ACKNOWLEDGES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1393',
+    title: 'A refusal that comes with an error counts as the word of the processor',
+    property: 'What is not known to have stayed counts as having left',
+    foundation: GENERIC_REJECTION,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: 'const said = a.status === 200 || a.status === 202 ? parse(a.body) : null;',
+      replace: "const said = a.status === 200 || a.status === 202 || /* UNSAFE */ a.body.includes('REJECTED') ? parse(a.body) : null;",
+    }],
+    probes: [ACKNOWLEDGES],
     expect: 'killed',
   },
 ];

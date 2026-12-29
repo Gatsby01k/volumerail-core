@@ -10,6 +10,9 @@
 // failed or cost nothing, that the money of a payer can be used, and whether a player who was asked has paid. What is still open the
 // kernel tells it (open_questions, 0069 and 0072).
 //
+// The processor may also answer that it does not know a payment. If the kernel has said that this counts, it is recorded, and the kernel is
+// asked whether the payment ends with it (0079). Otherwise it means nothing.
+//
 // Whether evidence is refused is the kernel's answer. An error of a command says that it failed, or that nobody knows what
 // became of it, and nothing about the evidence, which stays open.
 
@@ -31,8 +34,17 @@ export interface Taken {
 
 export interface Asked {
   taken: Taken[];
+  /** Payments that the processor does not know, where the kernel had asked for that. */
+  not_found: NotFound[];
   /** A payment or a request to a player by its provider_execution_id, a credit by its reference. */
   unanswered: { provider_execution_id?: string; movement_ref?: string; why: string }[];
+}
+
+export interface NotFound {
+  provider_execution_id: string;
+  /** ENDED: it never arrived, and its money is free. WAITS: not yet, and why. */
+  outcome: 'ENDED' | 'WAITS';
+  why?: string;
 }
 
 export interface Compared {
@@ -47,8 +59,10 @@ export interface Compared {
 /** What the books do not know yet (contracts/open-questions.json): what became of a payment, what it cost, whether the money of a payer
  *  can be used now, or whether a player who was asked has paid. */
 export type Question = { subject_id: string; since: string } & (
-  | { about: 'RESULT' | 'FEE' | 'REQUEST'; provider_execution_id: string; movement_ref: null }
-  | { about: 'RELEASE'; provider_execution_id: null; movement_ref: string });
+  /** `not_found_through`: the integration through which the answer counts that the processor does not know the payment (0079). */
+  | { about: 'RESULT'; provider_execution_id: string; movement_ref: null; not_found_through: string | null }
+  | { about: 'FEE' | 'REQUEST'; provider_execution_id: string; movement_ref: null; not_found_through: null }
+  | { about: 'RELEASE'; provider_execution_id: null; movement_ref: string; not_found_through: null });
 
 /** What the kernel says when it has recorded evidence: OPEN if the books do not hold it yet, nothing if nobody has proved it. */
 interface Recorded {
@@ -143,11 +157,11 @@ export class EvidenceWorker {
     // with the oldest.
     const { RESULT, FEE, RELEASE, REQUEST } = this.last;
     this.last = { RESULT: null, FEE: null, RELEASE: null, REQUEST: null };
-    const { questions, more } = await this.recon.call<{ questions: Question[]; more: Question['about'][] }>('open_questions', {
+    const { questions, more, as_of } = await this.recon.call<{ questions: Question[]; more: Question['about'][]; as_of: string }>('open_questions', {
       p_perimeter_id: this.perimeterId, p_result_after: RESULT, p_fee_after: FEE, p_release_after: RELEASE, p_request_after: REQUEST,
       p_limit: this.questions });
     for (const about of more) this.last[about] = questions.findLast((q) => q.about === about)!.subject_id;
-    const asked: Asked = { taken: [], unanswered: [] };
+    const asked: Asked = { taken: [], not_found: [], unanswered: [] };
     for (const q of questions.filter((x) => o.due?.(x) ?? true)) {
       const unanswered = (err: unknown): void => {
         const what = q.about === 'RELEASE' ? { movement_ref: q.movement_ref } : { provider_execution_id: q.provider_execution_id };
@@ -161,6 +175,12 @@ export class EvidenceWorker {
         unanswered(err);
         continue;
       }
+      if (!answer.found) {
+        if (q.not_found_through !== null && q.not_found_through === adapter.integration) {
+          asked.not_found.push(await this.notFound(q.provider_execution_id, adapter.integration, as_of, answer.raw_hash));
+        }
+        continue;
+      }
       try {
         asked.taken.push(...await this.take(answer.observations));
       } catch (err) {
@@ -169,6 +189,20 @@ export class EvidenceWorker {
       }
     }
     return asked;
+  }
+
+  /** The processor was asked after `asOf`, and does not know the payment. Whether it ends is the kernel's answer. */
+  private async notFound(payment: string, integration: string, asOf: string, rawHash: string): Promise<NotFound> {
+    try {
+      const { instruction_id, may_arrive } = await this.evidence.call<{ instruction_id: string; may_arrive?: boolean }>('record_not_found',
+        [this.perimeterId, payment, integration, asOf, rawHash]);
+      if (may_arrive) return { provider_execution_id: payment, outcome: 'WAITS', why: 'a request of it may still arrive' };
+      await this.recon.call('recognize_not_received', [instruction_id]);
+      return { provider_execution_id: payment, outcome: 'ENDED' };
+    } catch (err) {
+      if (!(err instanceof KernelError || err instanceof OutcomeUnknownError)) throw err;
+      return { provider_execution_id: payment, outcome: 'WAITS', why: err.message };
+    }
   }
 
   /**
@@ -200,7 +234,8 @@ export class EvidenceWorker {
     const taken = await this.lines(s.observations);
     const returned = s.observations.filter((o, i) => o.assertion === 'EXECUTION_REVERSAL' && taken[i]!.outcome === 'WAITS');
     for (const { provider_execution_id: payment } of adapter ? returned : []) {
-      if (payment !== null) taken.push(...await this.take((await adapter!.query(payment)).observations));
+      const answer = payment === null ? null : await adapter!.query(payment);
+      if (answer?.found) taken.push(...await this.take(answer.observations));
     }
     const { statement_id } = await this.evidence.call<{ statement_id: string }>('record_statement', {
       p_perimeter_id: this.perimeterId, p_export_ref: s.export_ref, p_account_ref: s.account_ref, p_asset_id: s.asset_id,

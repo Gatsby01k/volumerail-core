@@ -195,9 +195,12 @@ describe('what is known of a processor decides', { concurrency: 6 }, () => {
     const w = await merchantWorld();
     await prefund(w, '1000');
     await answers(w, {}, { resendSeconds: 3600 });
-    const sentAgo = (p: Sent, seconds: number) => behindTheTriggers(
-      'UPDATE vr.send_authorization SET authorized_at = clock_timestamp() - make_interval(secs => $2) WHERE instruction_id = $1',
-      [p.instruction_id, seconds]);
+    const sentAgo = async (p: Sent, seconds: number) => {
+      for (const time of ['send_authorization SET authorized_at', 'execution_instruction SET dispatch_committed_at']) {
+        await behindTheTriggers(`UPDATE vr.${time} = clock_timestamp() - make_interval(secs => $2) WHERE instruction_id = $1`,
+                                [p.instruction_id, seconds]);
+      }
+    };
     const p = await committed(w);
     const keys = [1, 2, 3].map((n) => `send-${n}-${uid()}`);
     const first = await send(w, p, keys[0]);
@@ -377,7 +380,8 @@ describe('what is known of a processor decides', { concurrency: 6 }, () => {
     await payout(w, { amount: '1' });
   });
 
-  test('nothing asks for the finality of a cancellation or for complete lookups', async () => {
+  test('nothing asks for the finality of a cancellation, and what the processor says of a payment counts whether its lookup is complete or not',
+       async () => {
     const w = await merchantWorld();
     await answers(w, { CANCELLATION_IS_FINAL: 'NO', LOOKUP_IS_CONSISTENT: 'UNKNOWN' });
     await prefund(w, '1000');

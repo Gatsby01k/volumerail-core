@@ -135,11 +135,12 @@ export class FakeProcessorV1 implements Adapter {
                             method: r.method, until: r.open_until });
   }
 
-  /** Only the processor's own word that it has this request. A refusal is no proof that the payment will never be
-   *  executed or the player never asked, and an error may come from anywhere on the way. */
+  /** Only the processor's own word about this request. An error may come from anywhere on the way, and the request may arrive after it. */
   private taken(a: HttpAnswer, name: 'payoutId' | 'requestId', id: string): Arrival {
     const said = a.status === 200 || a.status === 202 ? parse(a.body) : null;
-    return said?.[name] === id && (said.status === 'ACCEPTED' || said.status === 'DUPLICATE_IGNORED') ? 'ACKNOWLEDGED' : 'UNKNOWN';
+    if (said?.[name] !== id) return 'UNKNOWN';
+    if (said.status === 'ACCEPTED' || said.status === 'DUPLICATE_IGNORED') return 'ACKNOWLEDGED';
+    return said.status === 'REJECTED' ? 'NOT_TAKEN' : 'UNKNOWN';
   }
 
   received(headers: Readonly<Record<string, string>>, body: string): Observation[] {
@@ -156,30 +157,35 @@ export class FakeProcessorV1 implements Adapter {
     }
   }
 
+  /** What the processor says about one thing by its name, or that it does not know this name. Nothing else is an answer: a 404 may also come from
+   *  something on the way, or from an address that does not exist. */
+  private async about(path: string, name: 'payoutId' | 'movementId' | 'requestId', id: string): Promise<{ body: string; said: Json | null }> {
+    const { status, body } = await this.http.request({ method: 'GET', path: `${path}/${encodeURIComponent(id)}` });
+    const said = parse(body);
+    if (said?.[name] === id && status === 200) return { body, said };
+    if (said?.[name] === id && status === 404 && said.status === 'NOT_FOUND') return { body, said: null };
+    throw new Error('the processor said nothing about what it was asked');
+  }
+
   async query(providerExecutionId: string): Promise<Answer> {
-    const a = await this.http.request({ method: 'GET', path: `/v1/payouts/${encodeURIComponent(providerExecutionId)}` });
-    const said = a.status === 200 ? parse(a.body) : null;
-    if (said?.payoutId !== providerExecutionId) return { found: false, observations: [] };
-    return { found: true,
-             observations: this.facts({ ...said, type: 'payout' }, `query:${sha256(a.body)}`, 'STATUS_QUERY', a.body, 'VERIFIED') };
+    const { body, said } = await this.about('/v1/payouts', 'payoutId', providerExecutionId);
+    if (!said) return { found: false, raw_hash: sha256(body) };
+    return { found: true, observations: this.facts({ ...said, type: 'payout' }, `query:${sha256(body)}`, 'STATUS_QUERY', body, 'VERIFIED') };
   }
 
   async queryCollection(movementRef: string): Promise<Answer> {
-    const a = await this.http.request({ method: 'GET', path: `/v1/collections/${encodeURIComponent(movementRef)}` });
-    const said = a.status === 200 ? parse(a.body) : null;
-    if (said?.movementId !== movementRef) return { found: false, observations: [] };
+    const { body, said } = await this.about('/v1/collections', 'movementId', movementRef);
+    if (!said) return { found: false, raw_hash: sha256(body) };
     // RELEASED is the only word that says that the money can be used.
     if (said.status !== 'RELEASED') return { found: true, observations: [] };
-    return { found: true, observations: this.facts({ ...said, type: 'collection.released' }, `query:${sha256(a.body)}`, 'STATUS_QUERY',
-                                                   a.body, 'VERIFIED') };
+    return { found: true, observations: this.facts({ ...said, type: 'collection.released' }, `query:${sha256(body)}`, 'STATUS_QUERY',
+                                                   body, 'VERIFIED') };
   }
 
   async queryRequest(providerExecutionId: string): Promise<Answer> {
-    const a = await this.http.request({ method: 'GET', path: `/v1/requests/${encodeURIComponent(providerExecutionId)}` });
-    const said = a.status === 200 ? parse(a.body) : null;
-    if (said?.requestId !== providerExecutionId) return { found: false, observations: [] };
-    return { found: true,
-             observations: this.facts({ ...said, type: 'request' }, `query:${sha256(a.body)}`, 'STATUS_QUERY', a.body, 'VERIFIED') };
+    const { body, said } = await this.about('/v1/requests', 'requestId', providerExecutionId);
+    if (!said) return { found: false, raw_hash: sha256(body) };
+    return { found: true, observations: this.facts({ ...said, type: 'request' }, `query:${sha256(body)}`, 'STATUS_QUERY', body, 'VERIFIED') };
   }
 
   async statement(from: string, to: string): Promise<StatementExport> {

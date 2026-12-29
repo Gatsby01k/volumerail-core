@@ -26,8 +26,9 @@ export type Guarantee = 'SAME_REQUEST_ONCE' | 'REJECTION_IS_FINAL' | 'EXECUTION_
 /** What happens to one request and to the payment it asks for, or to one that asks a player and to what the player pays. Without another
  *  word, all goes well and it costs nothing. */
 export interface Course {
-  /** A late request arrives when time passes; its sender hears nothing. */
-  request?: 'arrives' | 'lost' | 'late';
+  /** A late request arrives when time passes; its sender hears nothing. One that is refused arrives, and the processor says that it does not
+   *  take it and keeps nothing of it. */
+  request?: 'arrives' | 'lost' | 'late' | 'refused';
   answer?: 'arrives' | 'lost';
   /** An answer from something on the way: the request never reached the processor. */
   stopped?: number;
@@ -292,6 +293,11 @@ export class FakeProcessor implements Http {
     this.tell(this.about(p), p.course.callbacks ?? 1);
   }
 
+  /** The merchant takes back the credentials of its gateway. What left with them and is still on its way is not taken when it arrives. */
+  revoke(): void {
+    this.late = [];
+  }
+
   private arrive(body: string, course: Course): HttpAnswer {
     const r = JSON.parse(body) as { payoutId: string; amount: string; maxFee: string };
     this.arrivals.push(r.payoutId);
@@ -300,6 +306,7 @@ export class FakeProcessor implements Http {
       return known.request === body ? this.says(200, { payoutId: r.payoutId, status: 'DUPLICATE_IGNORED' })
         : this.says(409, { payoutId: r.payoutId, status: 'ID_REUSED' });
     }
+    if (course.request === 'refused') return this.says(200, { payoutId: r.payoutId, status: 'REJECTED' });
     const p: Payout = { id: r.payoutId, request: body, amount: minor(r.amount), maxFee: minor(r.maxFee), course, status: 'ACCEPTED',
                         hidden: this.breaks.has('LOOKUP_IS_CONSISTENT') };
     this.payouts.set(p.id, p);
@@ -318,6 +325,7 @@ export class FakeProcessor implements Http {
       return known.request === body ? this.says(200, { requestId: r.requestId, status: 'DUPLICATE_IGNORED' })
         : this.says(409, { requestId: r.requestId, status: 'ID_REUSED' });
     }
+    if (course.request === 'refused') return this.says(200, { requestId: r.requestId, status: 'REJECTED' });
     const x: Asked = { id: r.requestId, request: body, amount: minor(r.amount), payer: r.payer, until: r.until, course, status: 'WAITING',
                        hidden: this.breaks.has('LOOKUP_IS_CONSISTENT') };
     this.requests.set(x.id, x);
@@ -395,14 +403,14 @@ export class FakeProcessor implements Http {
     if (about && r.method === 'GET') {
       const x = this.requests.get(decodeURIComponent(about[1]!));
       if (this.silent.has(decodeURIComponent(about[1]!))) throw new Error('no answer');
-      if (!x || x.hidden) return this.says(404, { error: 'NOT_FOUND' });
+      if (!x || x.hidden) return this.says(404, { requestId: decodeURIComponent(about[1]!), status: 'NOT_FOUND' });
       return this.says(200, { account: this.account, currency: this.currency, ...this.asked(x) });
     }
     const of = /^\/v1\/payouts\/([^/]+)(\/cancel)?$/.exec(url.pathname);
     if (of) {
       const p = this.payouts.get(decodeURIComponent(of[1]!));
       if (r.method === 'GET' && this.silent.has(decodeURIComponent(of[1]!))) throw new Error('no answer');
-      if (!p || (p.hidden && r.method === 'GET')) return this.says(404, { error: 'NOT_FOUND' });
+      if (!p || (p.hidden && r.method === 'GET')) return this.says(404, { payoutId: decodeURIComponent(of[1]!), status: 'NOT_FOUND' });
       if (r.method === 'POST' && of[2]) {
         if (p.status !== 'SENT') return this.says(409, { payoutId: p.id, status: p.status });
         p.status = 'CANCELLED';
@@ -416,7 +424,7 @@ export class FakeProcessor implements Http {
       const ref = decodeURIComponent(credit[1]!);
       if (this.silent.has(ref)) throw new Error('no answer');
       const m = this.movements.find((x) => x.type === 'COLLECTION' && x.id === ref);
-      if (!m) return this.says(404, { error: 'NOT_FOUND' });
+      if (!m) return this.says(404, { movementId: ref, status: 'NOT_FOUND' });
       return this.says(200, { account: this.account, currency: this.currency, status: this.pending.has(ref) ? 'PENDING' : 'RELEASED',
                               ...this.credit(m) });
     }

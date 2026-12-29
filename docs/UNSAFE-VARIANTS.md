@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1258 killed, 67 held, 1325 in total.**
+**Result: every variant behaved as expected — 1326 killed, 67 held, 1393 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1340,6 +1340,74 @@ These variants show that these particular defects are detected. They do not show
 | U1323 | What was handed out and cannot leave any more counts as sent | The notes say that something has left only if it may have | KILLED | **KILLED** |
 | U1324 | A request is shown to the adapter with another amount than it leaves with | What is shown beforehand is what leaves | KILLED | **KILLED** |
 | U1325 | A list of players that does not answer says that nobody knows the player | Only what is known to be impossible is said to be: whatever else goes wrong is no reason | KILLED | **KILLED** |
+| U1326 | A payment that may still go out again is closed | The money of a payment comes back only if nobody sends it any more | KILLED | **KILLED** |
+| U1327 | A payment that nobody has reported is closed while its sender may still have it in hand | The money of a payment comes back only if nobody sends it any more | KILLED | **KILLED** |
+| U1328 | What the gateway has closed is handed out again under another key | What is closed is never handed out again | KILLED | **KILLED** |
+| U1329 | A gateway is told to send again what it has closed | A gateway is told of each payment once, with the command that takes it | KILLED | **KILLED** |
+| U1330 | A payment is named twice when nothing is known of its integration any more: to be reported, and to be closed | A gateway is told of each payment once, with the command that takes it | KILLED | **KILLED** |
+| U1331 | A payment of before the restore is named twice: to be reported, and to be closed | A gateway is told of each payment once, with the command that takes it | KILLED | **KILLED** |
+| U1332 | Nobody closes what an older epoch had committed | A gateway is told of each payment once, with the command that takes it | KILLED | **KILLED** |
+| U1333 | Nobody closes a payment whose time for the same request is over | A gateway is told of each payment once, with the command that takes it | KILLED | **KILLED** |
+| U1334 | Nobody closes what was committed at the moment when its integration was replaced | A gateway is told of each payment once, with the command that takes it | KILLED | **KILLED** |
+| U1335 | Nobody closes a payment while no integration is in force | A gateway is told of each payment once, with the command that takes it | KILLED | **KILLED** |
+| U1336 | Whoever looks for what has to be closed looks at every payment in doubt | What a command reads does not grow with what waits | KILLED | **KILLED** |
+| U1337 | The index of what is not closed does not know of the epochs | What a command reads does not grow with what waits | KILLED | **KILLED** |
+| U1338 | Whoever looks for what has to be closed looks at everything that is closed already | What a command reads does not grow with what waits | KILLED | **KILLED** |
+| U1339 | A payment is closed without waiting for whoever is at work with it | Whoever closes a payment sees everything that was handed out of it | KILLED | **KILLED** |
+| U1340 | A key that the gateway does not name counts as one under which nothing has left | What is not known to have stayed counts as having left | KILLED | **KILLED** |
+| U1341 | A payment of which the notes say nothing counts as one that has not left | What is not known to have stayed counts as having left | KILLED | **KILLED** |
+| U1342 | A send without a key counts as one that has not left | What is not known to have stayed counts as having left | KILLED | **KILLED** |
+| U1343 | What the gateway says of a request that may still arrive is not taken | What is not known to have stayed counts as having left | KILLED | **KILLED** |
+| U1344 | After a restore only what the books know was handed out | The lost books may have handed out a payment after the last send that the restored ones know | KILLED | **KILLED** |
+| U1345 | Credentials that were revoked after the restore count only if the payment was closed before that | Nothing of an older epoch is handed out after it is over | KILLED | **KILLED** |
+| U1346 | Credentials that were revoked before the payment was closed count for it | While a request may still arrive, the money stays held | KILLED | **KILLED** |
+| U1347 | Any revocation of the account counts, also one from before the payment was handed out | While a request may still arrive, the money stays held | KILLED | **KILLED** |
+| U1348 | The revoked credentials of another account count | While a request may still arrive, the money stays held | KILLED | **KILLED** |
+| U1349 | Nothing is on its way from the close of the payment on, whenever the credentials were revoked | While a request may still arrive, the money stays held | KILLED | **KILLED** |
+| U1350 | A revocation counts from the time that it names, and not from when it was put on record | While a request may still arrive, the money stays held | KILLED | **KILLED** |
+| U1351 | A revocation is recorded for what will be handed out tomorrow | While a request may still arrive, the money stays held | KILLED | **KILLED** |
+| U1352 | No revoked credentials are needed for a request without an answer | While a request may still arrive, the money stays held | KILLED | **KILLED** |
+| U1353 | What the processor was asked before the payment was closed counts as an answer | Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more | KILLED | **KILLED** |
+| U1354 | That another integration does not find a payment counts | Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more | KILLED | **KILLED** |
+| U1355 | An answer from while a request could still arrive counts as one from after that | Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more | KILLED | **KILLED** |
+| U1356 | A payment ends with an answer that only said what was missing | Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more | KILLED | **KILLED** |
+| U1357 | A payment ends although the lookup of the processor may miss some | Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more | KILLED | **KILLED** |
+| U1358 | What is known of the integration in force counts for a payment that was written for another one | Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more | KILLED | **KILLED** |
+| U1359 | A payment ends before the statements cover it | The complete statements cover all of the time in which the payment could have been debited | KILLED | **KILLED** |
+| U1360 | The statements end at the moment when nothing could arrive any more | The complete statements cover all of the time in which the payment could have been debited | KILLED | **KILLED** |
+| U1361 | The statements begin at the moment when the payment was made | The complete statements cover all of the time in which the payment could have been debited | KILLED | **KILLED** |
+| U1362 | The last statement counts, whatever is missing before it | The complete statements cover all of the time in which the payment could have been debited | KILLED | **KILLED** |
+| U1363 | A payment that the books had lost counts as made when they were rebuilt | The complete statements cover all of the time in which the payment could have been debited | KILLED | **KILLED** |
+| U1364 | A payment ends that the processor had once taken | A payment of which anything was ever heard at the processor does not end because it never arrived | KILLED | **KILLED** |
+| U1365 | A payment ends although the processor has said that it failed, which may not be its last word | A payment of which anything was ever heard at the processor does not end because it never arrived | KILLED | **KILLED** |
+| U1366 | A payment ends although a statement or a report speaks of its money | A payment of which anything was ever heard at the processor does not end because it never arrived | KILLED | **KILLED** |
+| U1367 | A payment ends beside a debit of its amount that names nobody | A payment of which anything was ever heard at the processor does not end because it never arrived | KILLED | **KILLED** |
+| U1368 | A payment ends that has arrived in the meantime | A payment of which anything was ever heard at the processor does not end because it never arrived | KILLED | **KILLED** |
+| U1369 | A payment ends without waiting for the evidence that comes at that moment | A payment of which anything was ever heard at the processor does not end because it never arrived | KILLED | **KILLED** |
+| U1370 | A refund that never arrived still counts against its collection | The end gives back all that was held for the payment, once, and says what it rests on | KILLED | **KILLED** |
+| U1371 | What was held for the fee of a payment that never arrived is not given back | The end gives back all that was held for the payment, once, and says what it rests on | KILLED | **KILLED** |
+| U1372 | The journal does not name the answer on which the end rests | The end gives back all that was held for the payment, once, and says what it rests on | KILLED | **KILLED** |
+| U1373 | Nobody asks the processor about a payment whose request may still arrive | Whoever can change something is told, and nobody else | KILLED | **KILLED** |
+| U1374 | The answer that only the credentials are missing is asked for again and again | Whoever can change something is told, and nobody else | KILLED | **KILLED** |
+| U1375 | The worker is told that an answer counts before the statements cover the payment | Whoever can change something is told, and nobody else | KILLED | **KILLED** |
+| U1376 | The worker is not told that the answer of the processor counts | Whoever can change something is told, and nobody else | KILLED | **KILLED** |
+| U1377 | Nobody is told to revoke the credentials | Whoever can change something is told, and nobody else | KILLED | **KILLED** |
+| U1378 | Somebody is told to revoke the credentials before the processor was asked | Whoever can change something is told, and nobody else | KILLED | **KILLED** |
+| U1379 | A merchant login reads who put a revocation on record | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
+| U1380 | A merchant login reads which login recorded the answer of the processor | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
+| U1381 | Every merchant reads of the revoked credentials of another one | Each tenant sees and touches only its own rows | KILLED | **KILLED** |
+| U1382 | Every merchant reads what the processor said of the payments of another one | Each tenant sees and touches only its own rows | KILLED | **KILLED** |
+| U1383 | A key under which a request has left is said to have none | What is not known to have stayed counts as having left | KILLED | **KILLED** |
+| U1384 | A payment without a key in the notes is said to have nothing on its way | What is not known to have stayed counts as having left | KILLED | **KILLED** |
+| U1385 | A request without an answer counts as one that the processor did not take | What is not known to have stayed counts as having left | KILLED | **KILLED** |
+| U1386 | That the processor did not take a request is not written down | The money of a payment that nobody took comes back without anybody | KILLED | **KILLED** |
+| U1387 | A sender goes on with a payment that is closed in the notes | What is closed is never handed out again | KILLED | **KILLED** |
+| U1388 | A payment that was closed before the restore is not in doubt on the books of before | What the notes have closed can be closed in the books again | KILLED | **KILLED** |
+| U1389 | The worker says that it asked after it had the answer | Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more | KILLED | **KILLED** |
+| U1390 | The worker tells the kernel what another adapter does not find | Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more | KILLED | **KILLED** |
+| U1391 | Any answer 404 says that the processor does not know the payment | Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more | KILLED | **KILLED** |
+| U1392 | Any word of the processor but a yes says that it did not take the request | What is not known to have stayed counts as having left | KILLED | **KILLED** |
+| U1393 | A refusal that comes with an error counts as the word of the processor | What is not known to have stayed counts as having left | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -12941,7 +13009,7 @@ Mirrors the foundation's control: Safe retry and authority table, forbidden: "Ta
 
 Edits:
 
-- `adapters/fake-processor/v1.ts: if (said?.payoutId !== providerExecutionId) { // UNSAFE: it never arrived`
+- `adapters/fake-processor/v1.ts: if (!said) { // UNSAFE: it never arrived`
 
 Probe `tests/postgres/processor.test.ts` › a payment that is only being processed, is not found or was refused on the way: **failed**
 
@@ -12950,16 +13018,16 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
   [
-    [
-      true,
-      0
-    ],
-    [
-      false,
-+     1
--     0
-    ],
-    [
+    [],
++   [
++     {
++       account_ref: 'wallet-<id>',
++       amount: null,
++       assertion: 'NO_EXECUTION',
++       asset_id: 'FIAT:GHS',
++       authenticity: 'VERIFIED',
++       message_id: 'query:<hex>',
++       movement_ref: null,
 ```
 
 ## U639 — Every status but COMPLETED counts as a failure
@@ -12977,15 +13045,16 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
   [
-    [
-      true,
-+     1
--     0
-    ],
-    [
-      false,
-      0
-    ],
++   [
++     {
++       account_ref: 'wallet-<id>',
++       amount: null,
++       assertion: 'NO_EXECUTION',
++       asset_id: 'FIAT:GHS',
++       authenticity: 'VERIFIED',
++       message_id: 'query:<hex>',
++       movement_ref: null,
++       payer_ref: null,
 ```
 
 Probe `tests/contract/adapter.test.ts` › COMPLETED and FAILED are the only ends of a payment: **failed**
@@ -13011,7 +13080,7 @@ Mirrors the foundation's control: Execution protocol, T4: "`ACCEPTED`/HTTP 200 c
 
 Edits:
 
-- `adapters/fake-processor/v1.ts: return a.status > 0 || said /* UNSAFE: something answered */`
+- `adapters/fake-processor/v1.ts: if (a.status > 0) return 'ACKNOWLEDGED'; // UNSAFE: something answered`
 
 Probe `tests/postgres/processor.test.ts` › an answer that is lost, a request that is late and an error on the way: **failed**
 
@@ -13030,11 +13099,11 @@ AssertionError [ERR_ASSERTION]: {"stopped":400}
 Probe `tests/contract/adapter.test.ts` › word about this payment acknowledges it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: 202 {"payoutId":"vr-<uuid>","status":"ACCEPTED"}
+AssertionError [ERR_ASSERTION]: 200 {"payoutId":"vr-<uuid>","status":"REJECTED"}
 + actual - expected
 
 + 'ACKNOWLEDGED'
-- 'UNKNOWN'
+- 'NOT_TAKEN'
 ```
 
 ## U641 — A release does not say what it cost first
@@ -21773,15 +21842,17 @@ Probe `tests/postgres/dispatch-work.test.ts` › only while the processor takes 
 AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
-+ [
+  [
+    {
+      instruction_id: '<uuid>',
+      next_action: 'CLOSE',
+      provider_execution_id: '<uuid>',
+      until: null
+    },
 +   {
 +     instruction_id: '<uuid>',
 +     next_action: 'SEND_AGAIN',
 +     provider_execution_id: '<uuid>',
-+     until: '<time>'
-+   }
-+ ]
-- []
 ```
 
 ## U1051 — A gateway is told to send again when the processor no longer knows the first request
@@ -21798,15 +21869,17 @@ Probe `tests/postgres/dispatch-work.test.ts` › only while the processor takes 
 AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
 
-+ [
+  [
+    {
+      instruction_id: '<uuid>',
+      next_action: 'CLOSE',
+      provider_execution_id: '<uuid>',
+      until: null
+    },
 +   {
 +     instruction_id: '<uuid>',
 +     next_action: 'SEND_AGAIN',
 +     provider_execution_id: '<uuid>',
-+     until: '<time>'
-+   }
-+ ]
-- []
 ```
 
 ## U1052 — After a restore a gateway is told to send what one had committed before
@@ -21826,8 +21899,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
   [
     [],
     [
+      'CLOSE unsent',
+      'CLOSE doubt',
       'RELEASE_HOLD late',
-      'REPORT taken',
 +     'SEND unsent',
       'SEND fresh'
     ]
@@ -21851,8 +21925,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
   [
     [],
     [
+      'CLOSE unsent',
+      'CLOSE doubt',
       'RELEASE_HOLD late',
-      'REPORT taken',
       'SEND fresh',
 +     'SEND_AGAIN doubt'
     ]
@@ -21893,7 +21968,7 @@ Mirrors the foundation's control: Major workflows, unknown execution: "explicit 
 
 Edits:
 
-- `db/migrations/0068_dispatch_work.sql: i.integration = v.integration /* UNSAFE */ OFFSET 0) x`
+- `db/migrations/0079_never_arrived.sql: i.integration = v.integration /* UNSAFE */ OFFSET 0) x`
 
 Probe `tests/postgres/migrations.test.ts` › 0048 applies over payments in every state: **failed**
 
@@ -21916,7 +21991,7 @@ Mirrors the foundation's control: Major workflows, unknown execution: "explicit 
 
 Edits:
 
-- `db/migrations/0068_dispatch_work.sql: AND i.authorization_epoch = v_epoch AND i.integration = v.integration /* UNSAFE */`
+- `db/migrations/0079_never_arrived.sql: AND i.authorization_epoch = v_epoch AND i.integration = v.integration /* UNSAFE */`
 
 Probe `tests/postgres/migrations.test.ts` › 0048 applies over payments in every state: **failed**
 
@@ -21939,7 +22014,7 @@ Mirrors the foundation's control: Major workflows, unknown execution: "explicit 
 
 Edits:
 
-- `db/migrations/0068_dispatch_work.sql: AND i.authorization_epoch = v_epoch AND i.integration = v.integration /* UNSAFE */`
+- `db/migrations/0079_never_arrived.sql: AND i.authorization_epoch = v_epoch AND i.integration = v.integration /* UNSAFE */`
 
 Probe `tests/postgres/migrations.test.ts` › 0048 applies over payments in every state: **failed**
 
@@ -22160,14 +22235,16 @@ Probe `tests/postgres/dispatch-work.test.ts` › the lost database may have sent
 ```text
 AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 + actual - expected
+... Skipped lines
 
   [
     [
       'PAUSED'
     ],
     [
-+     'RELEASE_HOLD late',
-      'REPORT taken'
+...
+      'CLOSE doubt',
++     'RELEASE_HOLD late'
     ]
   ]
 ```
@@ -22310,8 +22387,7 @@ AssertionError [ERR_ASSERTION]: a gateway that is told of sixteen reads them all
 + actual - expected
 
 + [
-+   'dispatch_work execution_instruction',
-+   'dispatch_work send_authorization'
++   'dispatch_work execution_instruction'
 + ]
 - []
 ```
@@ -22403,6 +22479,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   {
 -     about: 'RESULT',
 -     movement_ref: null,
+-     not_found_through: null,
 -     provider_execution_id: '<uuid>',
 -     since: '<time>',
 -     subject_id: '<uuid>'
@@ -22429,6 +22506,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 -   {
 -     about: 'RESULT',
 -     movement_ref: null,
+-     not_found_through: null,
 -     provider_execution_id: '<uuid>',
 -     since: '<time>',
 -     subject_id: '<uuid>'
@@ -22477,10 +22555,10 @@ AssertionError [ERR_ASSERTION]: nobody can know what has not left
 +     {
 +       about: 'FEE',
 +       movement_ref: null,
++       not_found_through: null,
 +       provider_execution_id: '<uuid>',
 +       since: null,
 +       subject_id: '<uuid>'
-+     }
 ```
 
 ## U1083 — Money that can be used is asked about
@@ -22501,13 +22579,13 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
     {
       about: 'RELEASE',
 +     movement_ref: 'collection-<id>',
++     not_found_through: null,
 +     provider_execution_id: null,
 +     since: '<time>',
 +     subject_id: '<uuid>'
 +   },
 +   {
 +     about: 'RELEASE',
-      movement_ref: 'collection-<id>',
 ```
 
 ## U1084 — Whoever goes on behind a payment without an end is told of the ones before it again
@@ -24120,6 +24198,7 @@ AssertionError [ERR_ASSERTION]: ACKNOWLEDGED
 -   {
 -     about: 'REQUEST',
 -     movement_ref: null,
+-     not_found_through: null,
 -     provider_execution_id: '<uuid>',
 -     since: '<time>',
 -     subject_id: '<uuid>'
@@ -27405,4 +27484,1365 @@ Probe `tests/contract/adapter.test.ts` › it says beforehand what cannot leave:
 
 ```text
 AssertionError [ERR_ASSERTION]: Missing expected rejection.
+```
+
+## U1326 — A payment that may still go out again is closed
+
+Mirrors the foundation's control: Safe retry and authority table: "Seal old authority and record evidence".
+
+Edits:
+
+- `vr.goes_out_no_more: /* UNSAFE */ true`
+
+Probe `tests/postgres/never-arrived.test.ts` › a gateway closes what was committed and is never handed out again, and nothing else: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /only a payment that was committed and is never handed out again is closed, and this one is (\w+)/, but the command succeeded: {"state":"UNKNOWN","replayed":false,"may_arrive":true,"instruction_id":"<uuid>"}
+```
+
+## U1327 — A payment that nobody has reported is closed while its sender may still have it in hand
+
+Mirrors the foundation's control: Safe retry and authority table: "Seal old authority and record evidence".
+
+Edits:
+
+- `vr.goes_out_no_more: ELSE i.state IN ('DISPATCH_COMMITTED', /* UNSAFE */ 'UNKNOWN') AND (`
+
+Probe `tests/postgres/never-arrived.test.ts` › a gateway closes what was committed and is never handed out again, and nothing else: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /only a payment that was committed and is never handed out again is closed, and this one is (\w+)/, but the command succeeded: {"state":"UNKNOWN","replayed":false,"may_arrive":true,"instruction_id":"<uuid>"}
+```
+
+## U1328 — What the gateway has closed is handed out again under another key
+
+Mirrors the foundation's control: Safe retry and authority table: "Seal old authority and record evidence".
+
+Edits:
+
+- `vr_api.authorize_send: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › a gateway closes what was committed and is never handed out again, and nothing else: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /has closed the sends of this payment: it is never handed/, but the command succeeded: {"payload":{"amount":"100","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":nul
+```
+
+## U1329 — A gateway is told to send again what it has closed
+
+Mirrors the foundation's control: Safe retry and authority table: "Seal old authority and record evidence".
+
+Edits:
+
+- `vr.dispatch_work_of_book: i.state = v_doubt AND i.instruction_id <> ALL (p_leave) /* UNSAFE */`
+
+Probe `tests/postgres/dispatch-work.test.ts` › a payment that was written for another integration than the one in force is closed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the two others stay closed
++ actual - expected
+
+  [
+    'REPORT taken',
+    'SEND held',
++   'SEND_AGAIN doubt'
+  ]
+```
+
+## U1330 — A payment is named twice when nothing is known of its integration any more: to be reported, and to be closed
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.dispatch_work_of_book: AND coalesce(i.integration = v.integration, /* UNSAFE */ true)`
+
+Probe `tests/postgres/dispatch-work.test.ts` › a payment that was written for another integration than the one in force is closed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'CLOSE unsent',
+    'CLOSE doubt',
+    'CLOSE taken',
++   'REPORT taken'
+  ]
+```
+
+## U1331 — A payment of before the restore is named twice: to be reported, and to be closed
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.dispatch_work_of_book: AND /* UNSAFE */ (i.integration IS NULL OR`
+
+Probe `tests/postgres/dispatch-work.test.ts` › the lost database may have sent it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'PAUSED'
+    ],
+    [
+...
+      'CLOSE doubt',
++     'REPORT taken'
+    ]
+  ]
+```
+
+## U1332 — Nobody closes what an older epoch had committed
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.dispatch_work_of_book: AND /* UNSAFE */ false AND`
+
+Probe `tests/postgres/dispatch-work.test.ts` › the lost database may have sent it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'PAUSED'
+    ],
++   []
+-   [
+-     'CLOSE unsent',
+-     'CLOSE taken',
+-     'CLOSE doubt'
+-   ]
+  ]
+```
+
+## U1333 — Nobody closes a payment whose time for the same request is over
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.dispatch_work_of_book: v_replaced /* UNSAFE */`
+
+Probe `tests/postgres/dispatch-work.test.ts` › only while the processor takes the same request once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   {
+-     instruction_id: '<uuid>',
+-     next_action: 'CLOSE',
+-     provider_execution_id: '<uuid>',
+-     until: null
+-   }
+- ]
+```
+
+## U1334 — Nobody closes what was committed at the moment when its integration was replaced
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.replaced_until: min(x.recorded_at) /* UNSAFE */`
+
+Probe `tests/postgres/dispatch-work.test.ts` › a payment that was written for another integration than the one in force is closed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'CLOSE unsent',
+    'CLOSE doubt',
+-   'CLOSE taken'
+  ]
+```
+
+## U1335 — Nobody closes a payment while no integration is in force
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.replaced_until: THEN /* UNSAFE */ '-infinity'`
+
+Probe `tests/postgres/dispatch-work.test.ts` › a payment that was written for another integration than the one in force is closed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'CLOSE unsent',
+    'CLOSE doubt',
+-   'CLOSE taken'
+  ]
+```
+
+## U1336 — Whoever looks for what has to be closed looks at every payment in doubt
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.dispatch_work_of_book: AND /* UNSAFE */`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a gateway is told what ends first, and not by looking at all that waits: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a gateway that is told of sixteen reads them all
++ actual - expected
+
++ [
++   'dispatch_work execution_instruction',
++   'dispatch_work send_authorization'
++ ]
+- []
+```
+
+## U1337 — The index of what is not closed does not know of the epochs
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.execution_instruction_unclosed; CREATE INDEX execution_instruction_unclosed ON vr.execution_instruction (tenant_id, book_id, state, dispatch_committed_at, instruction_id) WHERE dispatch_committed_at IS NOT NULL AND terminal_at IS NULL AND sends_closed_at IS NULL`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a gateway does not look at what nobody sends any more: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a gateway looks at everything that nobody sends any more
++ actual - expected
+
++ [
++   'dispatch_work execution_instruction'
++ ]
+- []
+```
+
+## U1338 — Whoever looks for what has to be closed looks at everything that is closed already
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.execution_instruction_unclosed; CREATE INDEX execution_instruction_unclosed ON vr.execution_instruction (tenant_id, book_id, state, authorization_epoch, dispatch_committed_at, instruction_id) WHERE dispatch_committed_at IS NOT NULL AND terminal_at IS NULL`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a gateway does not look at what nobody sends any more: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a gateway looks at everything that nobody sends any more
++ actual - expected
+
++ [
++   'dispatch_work execution_instruction'
++ ]
+- []
+```
+
+## U1339 — A payment is closed without waiting for whoever is at work with it
+
+Mirrors the foundation's control: Execution protocol, T4: "lock order, reservation, related accounts/obligation and recognition key".
+
+Edits:
+
+- `vr_api.close_sends: -- UNSAFE: read without holding it`
+
+Probe `tests/postgres/never-arrived.test.ts` › whoever closes a payment or ends it waits for whoever is at work with it: **failed**
+
+```text
+Error: t_gateway_<id> never waited for a lock
+```
+
+## U1340 — A key that the gateway does not name counts as one under which nothing has left
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `vr_api.close_sends: WHERE /* UNSAFE */ false`
+
+Probe `tests/postgres/never-arrived.test.ts` › a key that the kernel handed out and the gateway does not name counts as one that has left: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: [["send-key-1","send-key-2"],["send-key-1"]]
+
+false !== true
+```
+
+## U1341 — A payment of which the notes say nothing counts as one that has not left
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `vr_api.close_sends: p_may_arrive OR /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › a payment whose integration was replaced is closed also before anybody has said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   true,
+    false,
++   false
+  ]
+```
+
+## U1342 — A send without a key counts as one that has not left
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `vr_api.close_sends: NOT (x.send_key = ANY (p_closed_keys)) /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › a key that the kernel handed out and the gateway does not name counts as one that has left: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: [[null],["send-key-1"]]
+
+false !== true
+```
+
+## U1343 — What the gateway says of a request that may still arrive is not taken
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `vr_api.close_sends: v_may_arrive := /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › a key that the kernel handed out and the gateway does not name counts as one that has left: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the gateway knows better
+
+false !== true
+```
+
+## U1344 — After a restore only what the books know was handed out
+
+Mirrors the foundation's control: Recovery: "After restore, all post-backup receipts are treated as potentially sent.".
+
+Edits:
+
+- `vr_api.close_sends: coalesce(max(x.authorized_at), e.changed_at) /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › after a restore nothing of before was handed out any more: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the lost books may have handed it out once more
++ actual - expected
+
++ 'the processor was not asked about it since'
+- 'a request of it may still arrive, and no revocation of the credentials with which it left is on record'
+```
+
+## U1345 — Credentials that were revoked after the restore count only if the payment was closed before that
+
+Mirrors the foundation's control: RB05: "Disable intake/execution and revoke old gateway authorization/credentials as needed.".
+
+Edits:
+
+- `vr_api.close_sends: THEN v_at ELSE /* UNSAFE */ greatest(`
+
+Probe `tests/postgres/never-arrived.test.ts` › after a restore nothing of before was handed out any more: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'the processor was not asked about it since',
++   'a request of it may still arrive, and no revocation of the credentials with which it left is on record'
+-   'the processor was not asked about it since'
+  ]
+```
+
+## U1346 — Credentials that were revoked before the payment was closed count for it
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `vr_api.close_sends: CASE WHEN i.authorization_epoch = e.current_epoch THEN /* UNSAFE */ max(x.authorized_at)`
+
+Probe `tests/postgres/never-arrived.test.ts` › a revocation counts for what was handed out before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'the processor was not asked about it since'
+- 'a request of it may still arrive, and no revocation of the credentials with which it left is on record'
+```
+
+## U1347 — Any revocation of the account counts, also one from before the payment was handed out
+
+Mirrors the foundation's control: RB05: "Disable intake/execution and revoke old gateway authorization/credentials as needed.".
+
+Edits:
+
+- `vr.nothing_on_its_way: /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › a revocation counts for what was handed out before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'the processor was not asked about it since'
+- 'a request of it may still arrive, and no revocation of the credentials with which it left is on record'
+```
+
+## U1348 — The revoked credentials of another account count
+
+Mirrors the foundation's control: RB05: "Disable intake/execution and revoke old gateway authorization/credentials as needed.".
+
+Edits:
+
+- `vr.nothing_on_its_way: /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › a revocation counts for what was handed out before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'the processor was not asked about it since'
+- 'a request of it may still arrive, and no revocation of the credentials with which it left is on record'
+```
+
+## U1349 — Nothing is on its way from the close of the payment on, whenever the credentials were revoked
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `vr.nothing_on_its_way: i.sends_closed_at /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › a revocation counts for what was handed out before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+false !== true
+```
+
+## U1350 — A revocation counts from the time that it names, and not from when it was put on record
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `vr.nothing_on_its_way: greatest(i.sends_closed_at, x.handed_out_before) /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › a revocation counts for what was handed out before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+false !== true
+```
+
+## U1351 — A revocation is recorded for what will be handed out tomorrow
+
+Mirrors the foundation's control: RB05: "Disable intake/execution and revoke old gateway authorization/credentials as needed.".
+
+Edits:
+
+- `vr_api.prov_record_revocation: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › a revocation counts for what was handed out before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /not in the future/, got 23514: prov_record_revocation: 23514 new row for relation "revocation" violates check constraint "revocation_check"
+```
+
+## U1352 — No revoked credentials are needed for a request without an answer
+
+Mirrors the foundation's control: RB02: "If the original may still execute, preserve the hold and escalate to provider.".
+
+Edits:
+
+- `vr.nothing_on_its_way: CASE WHEN /* UNSAFE */ false THEN`
+
+Probe `tests/postgres/never-arrived.test.ts` › a request without an answer may arrive after days: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'comes ENDED'
+-   'comes WAITS: a request of it may still arrive'
+  ]
+```
+
+## U1353 — What the processor was asked before the payment was closed counts as an answer
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr_api.record_not_found: IF i.sends_closed_at IS NULL THEN -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › that a payment was not found is taken from whoever asked after its close: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /when the processor was asked, this payment could still be sent/, but the command succeeded: {"state":"UNKNOWN","replayed":false,"answer_id":"<uuid>","may_arrive":true,"instruction_id":"<uuid>"}
+```
+
+## U1354 — That another integration does not find a payment counts
+
+Mirrors the foundation's control: Integration boundary: "Existing orders retain their tuple.".
+
+Edits:
+
+- `vr_api.record_not_found: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › that a payment was not found is taken from whoever asked after its close: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /was written for the integration fake-processor\/v1\/test-pack/, but the command succeeded: {"state":"UNKNOWN","replayed":false,"answer_id":"<uuid>","may_arrive":false,"instruction_id":"<uuid>"}
+```
+
+## U1355 — An answer from while a request could still arrive counts as one from after that
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `vr_api.record_not_found: v_may_arrive := false; -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › the kernel says which one is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+false !== true
+```
+
+## U1356 — A payment ends with an answer that only said what was missing
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `vr.not_received_lacks: WHERE n.instruction_id = i.instruction_id /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › a revocation counts for what was handed out before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'the complete statements of the account do not cover it'
+- 'the processor was not asked about it since'
+```
+
+## U1357 — A payment ends although the lookup of the processor may miss some
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `vr.not_received_lacks: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › the kernel says which one is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'NOT_EXECUTED',
++   undefined
+-   'the lookup of the processor is not known to find everything that it has received',
+-   null
+  ]
+```
+
+## U1358 — What is known of the integration in force counts for a payment that was written for another one
+
+Mirrors the foundation's control: Integration boundary: "Existing orders retain their tuple.".
+
+Edits:
+
+- `vr.not_received_lacks: IF (vr.integration_in_force(i.perimeter_id)).guarantees->>'LOOKUP_IS_CONSISTENT' IS DISTINCT FROM 'YES' THEN -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › a payment whose integration was replaced is closed also before anybody has said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'the lookup of the processor is not known to find everything that it has received',
+-   'NOT_EXECUTED',
+    'a request of it may still arrive, and no revocation of the credentials with which it left is on record'
+  ]
+```
+
+## U1359 — A payment ends before the statements cover it
+
+Mirrors the foundation's control: RB02: "Query same identity; retrieve full statement window and verify record coverage.".
+
+Edits:
+
+- `vr.not_received_lacks: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › the kernel says which one is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'NOT_EXECUTED',
++   undefined
+-   'the complete statements of the account do not cover it',
+-   null
+  ]
+```
+
+## U1360 — The statements end at the moment when nothing could arrive any more
+
+Mirrors the foundation's control: RB02: "Query same identity; retrieve full statement window and verify record coverage.".
+
+Edits:
+
+- `vr.statements_cover: >= p_after /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › the statements are complete from an hour before the payment was made: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: until when
++ actual - expected
+
+  [
+    'NOT_EXECUTED',
+-   'the complete statements of the account do not cover it',
+    'NOT_EXECUTED',
++   'NOT_EXECUTED',
++   'NOT_EXECUTED'
+-   'the complete statements of the account do not cover it'
+  ]
+```
+
+## U1361 — The statements begin at the moment when the payment was made
+
+Mirrors the foundation's control: RB02: "Query same identity; retrieve full statement window and verify record coverage.".
+
+Edits:
+
+- `vr.statements_cover: ELSE i.created_at END /* UNSAFE */, false)`
+
+Probe `tests/postgres/never-arrived.test.ts` › the statements are complete from an hour before the payment was made: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: since when
++ actual - expected
+
+  [
+    'NOT_EXECUTED',
++   'NOT_EXECUTED'
+-   'the complete statements of the account do not cover it'
+  ]
+```
+
+## U1362 — The last statement counts, whatever is missing before it
+
+Mirrors the foundation's control: Reconciliation: "detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `vr.statements_cover: (SELECT max(x.period_to) FROM vr.statement x WHERE x.perimeter_id = i.perimeter_id) /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › the statements are complete from an hour before the payment was made: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: one after the other, whole, and from a processor that leaves nothing out
++ actual - expected
+
+  [
+    'NOT_EXECUTED',
++   'NOT_EXECUTED',
++   'NOT_EXECUTED',
++   'NOT_EXECUTED',
++   'NOT_EXECUTED',
+    'the complete statements of the account do not cover it',
+-   'the complete statements of the account do not cover it',
+-   'the complete statements of the account do not cover it',
+-   'the complete statements of the account do not cover it',
+-   'the complete statements of the account do not cover it'
+```
+
+## U1363 — A payment that the books had lost counts as made when they were rebuilt
+
+Mirrors the foundation's control: Recovery: "After restore, all post-backup receipts are treated as potentially sent.".
+
+Edits:
+
+- `vr.statements_cover: AND /* UNSAFE */ false)`
+
+Probe `tests/postgres/never-arrived.test.ts` › one that never left ends once the statements cover it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'lost ENDED',
++   'after ENDED'
+  ]
+```
+
+## U1364 — A payment ends that the processor had once taken
+
+Mirrors the foundation's control: RB02: "If the original may still execute, preserve the hold and escalate to provider.".
+
+Edits:
+
+- `vr.not_received_lacks: /* UNSAFE */ false`
+
+Probe `tests/postgres/never-arrived.test.ts` › a payment of which the processor has ever said something does not end like that: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'NOT_EXECUTED',
+    'something is known of it at the processor',
+    'something is known of it at the processor',
+-   'something is known of it at the processor',
+    'NOT_EXECUTED'
+  ]
+```
+
+## U1365 — A payment ends although the processor has said that it failed, which may not be its last word
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Taking a generic HTTP 4xx or cancellation acknowledgement as that guarantee".
+
+Edits:
+
+- `vr.not_received_lacks: AND /* UNSAFE */ false)`
+
+Probe `tests/postgres/never-arrived.test.ts` › a payment of which the processor has ever said something does not end like that: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'NOT_EXECUTED',
+    'something is known of it at the processor',
+-   'something is known of it at the processor'
+  ]
+```
+
+## U1366 — A payment ends although a statement or a report speaks of its money
+
+Mirrors the foundation's control: RB02: "If the original may still execute, preserve the hold and escalate to provider.".
+
+Edits:
+
+- `vr.not_received_lacks: /* UNSAFE */ THEN`
+
+Probe `tests/postgres/never-arrived.test.ts` › a payment of which the processor has ever said something does not end like that: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'something is known of it at the processor',
+-   'something is known of it at the processor',
+-   'something is known of it at the processor',
+    'NOT_EXECUTED',
++   'there is a debit of such an amount that nobody has explained',
++   'NOT_EXECUTED'
+  ]
+```
+
+## U1367 — A payment ends beside a debit of its amount that names nobody
+
+Mirrors the foundation's control: RB02: "If the original may still execute, preserve the hold and escalate to provider.".
+
+Edits:
+
+- `vr.not_received_lacks: '{}', true, (vr.statements_complete(i.perimeter_id)).last_from) WHERE /* UNSAFE */ false)`
+
+Probe `tests/postgres/never-arrived.test.ts` › a debit of such an amount that names nobody may be of this payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'there is a debit of such an amount that nobody has explained',
+-   'there is a debit of such an amount that nobody has explained',
+    'NOT_EXECUTED',
++   'NOT_EXECUTED',
++   'NOT_EXECUTED'
+  ]
+```
+
+## U1368 — A payment ends that has arrived in the meantime
+
+Mirrors the foundation's control: RB02: "If the original may still execute, preserve the hold and escalate to provider.".
+
+Edits:
+
+- `vr_api.recognize_not_received: IF i.state NOT IN ('UNKNOWN', /* UNSAFE */ 'ACKNOWLEDGED') THEN`
+
+Probe `tests/postgres/never-arrived.test.ts` › a payment of which the processor has ever said something does not end like that: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /only a payment in doubt ends because it never arrived, and this one is ACKNOWLEDGED/, but the command succeeded: "something is known of it at the processor"
+```
+
+## U1369 — A payment ends without waiting for the evidence that comes at that moment
+
+Mirrors the foundation's control: Execution protocol, T4: "lock order, reservation, related accounts/obligation and recognition key".
+
+Edits:
+
+- `vr_api.recognize_not_received: SELECT b.* INTO STRICT v_book FROM vr.execution_instruction x JOIN vr.book b USING (book_id) WHERE x.instruction_id = p_instruction_id; -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › whoever closes a payment or ends it waits for whoever is at work with it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'NOT_EXECUTED'
+- 'something is known of it at the processor'
+```
+
+## U1370 — A refund that never arrived still counts against its collection
+
+Mirrors the foundation's control: Proof of refunds: "It releases an allocation once after pre-dispatch cancellation or verified no-future-execution closure".
+
+Edits:
+
+- `vr_api.recognize_not_received: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › gives back the money, all that was held for the fee: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+      M200: 1300n,
+      P100: 1300n
+    },
++   '250'
+-   '0'
+  ]
+```
+
+## U1371 — What was held for the fee of a payment that never arrived is not given back
+
+Mirrors the foundation's control: Reservations: "terminal no-execution proof releases principal".
+
+Edits:
+
+- `vr_api.recognize_not_received: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › gives back the money, all that was held for the fee: **failed**
+
+```text
+Error [KernelError]: recognize_not_received: VR500 the fee of order <uuid> (consumed 0, released 7, above 0) does not match its journals (0, 0, 0)
+```
+
+## U1372 — The journal does not name the answer on which the end rests
+
+Mirrors the foundation's control: Safe retry and authority table: "Seal old authority and record evidence".
+
+Edits:
+
+- `vr_api.recognize_not_received: p_order => o.order_id, p_evidence_ref => i.instruction_id::text); -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › gives back the money, all that was held for the fee: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   by_the_answer: 1,
+-   by_the_answer: 2,
+    ended: true,
+    fee_consumed: '0',
+    fee_excess: '0',
+    fee_released: '7',
+    fee_state: 'RESOLVED',
+```
+
+## U1373 — Nobody asks the processor about a payment whose request may still arrive
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.not_found_through: RETURN NULL; -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › the kernel says which one is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'a request of it may still arrive, and no revocation of the credentials with which it left is on record',
++   null
+-   'fake-processor/v1/test-pack'
+  ]
+```
+
+## U1374 — The answer that only the credentials are missing is asked for again and again
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.not_found_through: RETURN i.integration; -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › the kernel says which one is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'a request of it may still arrive, and no revocation of the credentials with which it left is on record',
++   'fake-processor/v1/test-pack'
+-   null
+  ]
+```
+
+## U1375 — The worker is told that an answer counts before the statements cover the payment
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.not_found_through: RETURN i.integration; -- UNSAFE`
+
+Probe `tests/postgres/never-arrived.test.ts` › the kernel says which one is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'the processor was not asked about it since',
++   'fake-processor/v1/test-pack'
+-   null
+  ]
+```
+
+## U1376 — The worker is not told that the answer of the processor counts
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.open_questions_of_book: NULL::text /* UNSAFE */ AS through`
+
+Probe `tests/postgres/never-arrived.test.ts` › one that the processor refuses goes out again while it takes the same request once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'refused ENDED',
+-   'both WAITS: a request of it may still arrive'
+- ]
+```
+
+## U1377 — Nobody is told to revoke the credentials
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_payments: 'UNKNOWN_RESULT', /* UNSAFE */ false,`
+
+Probe `tests/postgres/never-arrived.test.ts` › one that the processor refuses goes out again while it takes the same request once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'NOT_EXECUTED, PENDING: NEW_PAYMENT, and may pay again',
++   'operations QUERY_RESULT'
+-   'provisioning REVOKE'
+  ]
+```
+
+## U1378 — Somebody is told to revoke the credentials before the processor was asked
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.awaits_revocation: /* UNSAFE */`
+
+Probe `tests/postgres/never-arrived.test.ts` › one that the processor refuses goes out again while it takes the same request once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: maybe the processor knows it
++ actual - expected
+
++ 'provisioning REVOKE'
+- 'operations QUERY_RESULT'
+```
+
+## U1379 — A merchant login reads who put a revocation on record
+
+Mirrors the foundation's control: Corrections: "Person identity is distinct from login … Identity mapping is private".
+
+Edits:
+
+- `GRANT SELECT ON vr.revocation TO vr_rt_api`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a merchant login can read
++ actual - expected
+
++ [
++   'revocation: t_provisioning_<id>'
++ ]
+- []
+```
+
+## U1380 — A merchant login reads which login recorded the answer of the processor
+
+Mirrors the foundation's control: Corrections: "Person identity is distinct from login … Identity mapping is private".
+
+Edits:
+
+- `GRANT SELECT ON vr.not_found TO vr_rt_api`
+
+Probe `tests/postgres/identities.test.ts` › nothing a merchant or service login can read names a login or a person: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: identities a merchant login can read
++ actual - expected
+
++ [
++   'not_found: t_evidence_<id>'
++ ]
+- []
+```
+
+## U1381 — Every merchant reads of the revoked credentials of another one
+
+Edits:
+
+- `policy tenant_scope on vr.revocation: USING (true)`
+
+Probe `tests/postgres/never-arrived.test.ts` › each command belongs to one login, and to payments of its own merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: vr.revocation api
++ actual - expected
+
+  [
+    1,
++   1
+-   0
+  ]
+```
+
+## U1382 — Every merchant reads what the processor said of the payments of another one
+
+Edits:
+
+- `policy tenant_scope on vr.not_found: USING (true)`
+
+Probe `tests/postgres/never-arrived.test.ts` › each command belongs to one login, and to payments of its own merchant: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: vr.not_found api
++ actual - expected
+
+  [
+    1,
++   1
+-   0
+  ]
+```
+
+## U1383 — A key under which a request has left is said to have none
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `modules/execution/sender.ts: keys.map((x) => x.key) /* UNSAFE */`
+
+Probe `tests/unit/sender.test.ts` › every key under which nothing can arrive, and whether there is another one: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    said: {
+      instruction_id: 'p',
+      sent: false,
+      state: 'UNKNOWN'
+...
+          'a',
++         'b'
+        ],
+        true
+```
+
+## U1384 — A payment without a key in the notes is said to have nothing on its way
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `modules/execution/sender.ts: /* UNSAFE */ keys.some((x) => x.arrives)`
+
+Probe `tests/unit/sender.test.ts` › every key under which nothing can arrive, and whether there is another one: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    said: {
+      instruction_id: 'p',
+      sent: false,
+      state: 'UNKNOWN'
+...
+        [],
++       false
+-       true
+      ]
+```
+
+## U1385 — A request without an answer counts as one that the processor did not take
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `modules/execution/sender.ts: if (/* UNSAFE */ arrival !== 'ACKNOWLEDGED') await store.notTaken(`
+
+Probe `tests/postgres/never-arrived.test.ts` › a request without an answer may arrive after days: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
++   comes: false
+-   comes: true
+  }
+```
+
+## U1386 — That the processor did not take a request is not written down
+
+Mirrors the foundation's control: Reservations: "terminal no-execution proof releases principal".
+
+Edits:
+
+- `modules/execution/sender.ts: // UNSAFE: not written down`
+
+Probe `tests/postgres/never-arrived.test.ts` › one that the processor refuses goes out again while it takes the same request once: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    both: true,
++   refused: true
+-   refused: false
+  }
+```
+
+## U1387 — A sender goes on with a payment that is closed in the notes
+
+Mirrors the foundation's control: Safe retry and authority table: "Seal old authority and record evidence".
+
+Edits:
+
+- `modules/execution/sender.ts: if (/* UNSAFE */ false && last?.closed) return {`
+
+Probe `tests/postgres/never-arrived.test.ts` › what was closed stays closed on the books of before: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   undefined,
+-   {
+-     code: 'VR412',
+-     message: 'the sends of this payment are closed: nothing of it leaves'
+-   },
+    'VR412'
+  ]
+```
+
+## U1388 — A payment that was closed before the restore is not in doubt on the books of before
+
+Mirrors the foundation's control: Recovery: "After restore, all post-backup receipts are treated as potentially sent.".
+
+Edits:
+
+- `modules/execution/sender.ts: /* UNSAFE */ last?.left`
+
+Probe `tests/postgres/never-arrived.test.ts` › what was closed stays closed on the books of before: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+      code: 'VR412',
+      message: 'the sends of this payment are closed: nothing of it leaves'
+    },
++   'DISPATCH_COMMITTED'
+-   'UNKNOWN'
+  ]
+```
+
+## U1389 — The worker says that it asked after it had the answer
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `modules/execution/evidence.ts: adapter.integration, /* UNSAFE */ new Date().toISOString(), answer.raw_hash`
+
+Probe `tests/unit/evidence-worker.test.ts` › that the processor does not know a payment goes to the kernel if it asked for that: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'record_not_found',
+      'p',
+      'lost',
+      'p/v1/t',
++     '<time>',
+-     'before',
+      'hash of lost'
+    ],
+```
+
+## U1390 — The worker tells the kernel what another adapter does not find
+
+Mirrors the foundation's control: Integration boundary: "Existing orders retain their tuple.".
+
+Edits:
+
+- `modules/execution/evidence.ts: q.not_found_through !== null /* UNSAFE */`
+
+Probe `tests/unit/evidence-worker.test.ts` › that the processor does not know a payment goes to the kernel if it asked for that: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    [
+      'record_not_found',
+      'p',
+      'lost',
+...
+    ],
++   [
++     'record_not_found',
++     'p',
+```
+
+## U1391 — Any answer 404 says that the processor does not know the payment
+
+Mirrors the foundation's control: Safe retry and authority table: "UNKNOWN is a hard denial of any operation relying on that guarantee.".
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: if (/* UNSAFE */ status === 404)`
+
+Probe `tests/contract/adapter.test.ts` › COMPLETED and FAILED are the only ends of a payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Missing expected rejection: {"status":404,"body":"{\"error\":\"NOT_FOUND\"}"}
+```
+
+## U1392 — Any word of the processor but a yes says that it did not take the request
+
+Mirrors the foundation's control: Execution protocol, a hard race: "Because an old request can arrive late, alternate execution requires **external no-execution/terminal guarantees**, not only local lease revocation.".
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: return /* UNSAFE */ 'NOT_TAKEN';`
+
+Probe `tests/contract/adapter.test.ts` › word about this payment acknowledges it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: 202 {"payoutId":"vr-<uuid>","status":"QUEUED"}
++ actual - expected
+
++ 'NOT_TAKEN'
+- 'UNKNOWN'
+```
+
+## U1393 — A refusal that comes with an error counts as the word of the processor
+
+Mirrors the foundation's control: Safe retry and authority table, forbidden: "Taking a generic HTTP 4xx or cancellation acknowledgement as that guarantee".
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: const said = a.status === 200 || a.status === 202 || /* UNSAFE */ a.body.includes('REJECTED') ? parse(a.body) : null;`
+
+Probe `tests/contract/adapter.test.ts` › word about this payment acknowledges it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: 400 {"payoutId":"vr-<uuid>","status":"REJECTED"}
++ actual - expected
+
++ 'NOT_TAKEN'
+- 'UNKNOWN'
 ```

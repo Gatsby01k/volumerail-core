@@ -43,11 +43,11 @@ export interface PlayerRequest {
 }
 
 /**
- * Whether the processor took a request: ACKNOWLEDGED only by its own word. An error, a refusal or silence is
- * UNKNOWN. None of them proves that the payment was not executed, or that the player was not asked: that is evidence,
- * and comes separately.
+ * Whether the processor took a request: ACKNOWLEDGED and NOT_TAKEN only by its own word about this one. An error, or
+ * silence, is UNKNOWN: it may have arrived, or may still arrive. None of them proves that the payment was not executed, or
+ * that the player was not asked, because the same request may have been sent before: that is evidence, and comes separately.
  */
-export type Arrival = 'ACKNOWLEDGED' | 'UNKNOWN';
+export type Arrival = 'ACKNOWLEDGED' | 'NOT_TAKEN' | 'UNKNOWN';
 
 export type Assertion = 'PREFUND_RECEIPT' | 'COLLECTION_CREDIT' | 'COLLECTION_RELEASE' | 'COLLECTION_FEE' | 'EXECUTED'
   | 'NO_EXECUTION' | 'FEE' | 'BANK_CREDIT' | 'EXECUTION_REVERSAL' | 'SETTLEMENT_REVERSAL';
@@ -104,11 +104,10 @@ export interface StatementExport {
   observations: Observation[];
 }
 
-export interface Answer {
-  /** Whether the processor knows what it was asked about. That it does not proves nothing: a request may still be on its way. */
-  found: boolean;
-  observations: Observation[];
-}
+/** What the processor says of what it was asked about, or its own word that it does not know it, with the SHA-256 of that answer. By
+ *  itself this proves nothing, because a request may still be on its way, but it can end a payment (0079). So whatever is neither
+ *  of the two is no answer, and the adapter throws: an error, a word that it does not know, or something about another payment. */
+export type Answer = { found: true; observations: Observation[] } | { found: false; raw_hash: string };
 
 /** What an adapter throws when it cannot say something to its processor: why, for a person, and without names or numbers. Anything else that
  *  goes wrong is no reason: then nobody knows yet whether it can leave. */
@@ -129,13 +128,13 @@ export interface Adapter {
   askPlayer(request: PlayerRequest): Promise<Arrival>;
   /** What a callback says. Nothing, if it says nothing that the kernel has a word for. */
   received(headers: Readonly<Record<string, string>>, body: string): Observation[];
-  /** What the processor answers about a payment. No evidence while the payment has not ended, and none if it is not found. */
+  /** What the processor answers about a payment. No evidence while the payment has not ended. */
   query(providerExecutionId: string): Promise<Answer>;
   /** What the processor answers about a credit of a payer, by its reference: that the money can be used, and what was taken for
-   *  it. No evidence while the money cannot be used, and none if the credit is not found. */
+   *  it. No evidence while the money cannot be used. */
   queryCollection(movementRef: string): Promise<Answer>;
   /** What the processor answers about a request to a player: the credit of the payment, or that none will come. No evidence while the
-   *  player may still pay, and none if it is not found. */
+   *  player may still pay. */
   queryRequest(providerExecutionId: string): Promise<Answer>;
   /** The export of a period, whole or not at all. */
   statement(from: string, to: string): Promise<StatementExport>;

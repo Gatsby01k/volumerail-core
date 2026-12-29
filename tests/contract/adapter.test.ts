@@ -20,6 +20,12 @@ function adapter(answer: (r: HttpRequest) => HttpAnswer = () => assert.fail('not
   return { a, requests };
 }
 const says = (status: number, body: unknown): HttpAnswer => ({ status, body: typeof body === 'string' ? body : JSON.stringify(body) });
+/** What is neither the processor's word about this one, nor that it does not know it: an address that does not exist, an error, something on the
+ *  way, and an answer about another one. */
+const UNCLEAR = (about: object, name: string, end: string): HttpAnswer[] => [
+  says(404, { error: 'NOT_FOUND' }), says(404, ''), says(404, { ...about, status: end }), says(404, { [name]: 'another', status: 'NOT_FOUND' }),
+  says(500, ''), says(500, { ...about, status: 'NOT_FOUND' }), says(503, { ...about, status: end }), says(200, { ...about, [name]: 'another', status: end }),
+  says(200, '[]'), says(200, '<html></html>')];
 
 const payment = (o: Partial<Instruction> = {}): Instruction => ({
   instruction_id: randomUUID(), provider_execution_id: `vr-${randomUUID()}`, perimeter_id: randomUUID(),
@@ -69,6 +75,12 @@ describe('the adapter of the fake processor', () => {
     for (const [status, body, arrival] of [
       [202, { payoutId: mine, status: 'ACCEPTED' }, 'ACKNOWLEDGED'],
       [200, { payoutId: mine, status: 'DUPLICATE_IGNORED' }, 'ACKNOWLEDGED'],
+      // It does not take this one, and says so itself. Nothing else means that: the request may arrive after an error.
+      [200, { payoutId: mine, status: 'REJECTED' }, 'NOT_TAKEN'],
+      [200, { payoutId: randomUUID(), status: 'REJECTED' }, 'UNKNOWN'],
+      [200, { status: 'REJECTED' }, 'UNKNOWN'],
+      [400, { payoutId: mine, status: 'REJECTED' }, 'UNKNOWN'],
+      [503, { payoutId: mine, status: 'REJECTED' }, 'UNKNOWN'],
       [202, { payoutId: `vr-${randomUUID()}`, status: 'ACCEPTED' }, 'UNKNOWN'],
       [202, { status: 'ACCEPTED' }, 'UNKNOWN'],
       [202, { payoutId: mine, status: 'QUEUED' }, 'UNKNOWN'],
@@ -130,6 +142,8 @@ describe('the adapter of the fake processor', () => {
     for (const [status, body, arrival] of [
       [202, { requestId: mine, status: 'ACCEPTED' }, 'ACKNOWLEDGED'],
       [200, { requestId: mine, status: 'DUPLICATE_IGNORED' }, 'ACKNOWLEDGED'],
+      [200, { requestId: mine, status: 'REJECTED' }, 'NOT_TAKEN'],
+      [400, { requestId: mine, status: 'REJECTED' }, 'UNKNOWN'],
       [202, { requestId: randomUUID(), status: 'ACCEPTED' }, 'UNKNOWN'],
       [202, { payoutId: mine, status: 'ACCEPTED' }, 'UNKNOWN'],
       [202, { requestId: mine, status: 'DECLINED' }, 'UNKNOWN'],
@@ -145,7 +159,7 @@ describe('the adapter of the fake processor', () => {
     const about = { payoutId: mine, account: 'wallet-1', currency: 'GHS', amount: '10.00', movementId: 'm-1' };
     const asked = async (answer: HttpAnswer) => {
       const r = await adapter(() => answer).a.query(mine);
-      return [r.found, ...r.observations.map((o) => [o.assertion, o.amount, o.movement_ref, o.provider_execution_id])];
+      return r.found ? [true, ...r.observations.map((o) => [o.assertion, o.amount, o.movement_ref, o.provider_execution_id])] : [false, r.raw_hash];
     };
     for (const status of ['ACCEPTED', 'SENT', 'CANCELLED', 'REVERSED', 'completed', 'FAILED ', '', null, undefined]) {
       assert.deepEqual(await asked(says(200, { ...about, status })), [true], String(status));
@@ -154,9 +168,10 @@ describe('the adapter of the fake processor', () => {
       [true, ['EXECUTED', '1000', 'm-1', mine], ['FEE', '30', 'm-2', mine]]);
     assert.deepEqual(await asked(says(200, { ...about, status: 'FAILED', fee: '0.00' })),
       [true, ['NO_EXECUTION', null, null, mine], ['FEE', '0', null, mine]]);
-    for (const answer of [says(404, { error: 'NOT_FOUND' }), says(404, { ...about, status: 'FAILED' }), says(500, ''),
-                          says(200, { ...about, payoutId: 'vr-another', status: 'FAILED' }), says(200, '[]')]) {
-      assert.deepEqual(await asked(answer), [false], JSON.stringify(answer));
+    const unknown = says(404, { payoutId: mine, status: 'NOT_FOUND' });
+    assert.deepEqual(await asked(unknown), [false, sha(unknown.body)]);
+    for (const answer of UNCLEAR(about, 'payoutId', 'FAILED')) {
+      await assert.rejects(asked(answer), /said nothing about what it was asked/, JSON.stringify(answer));
     }
     // What says that it ended and lacks what belongs to it is not half believed.
     await assert.rejects(asked(says(200, { ...about, status: 'COMPLETED', movementId: undefined })), /left out a field/);
@@ -171,7 +186,7 @@ describe('the adapter of the fake processor', () => {
       const facts = (o: Observation) => [o.assertion, o.amount, o.movement_ref, o.provider_execution_id, o.payer_ref];
       const asked = async (answer: HttpAnswer) => {
         const r = await adapter(() => answer).a.queryRequest(mine);
-        return [r.found, ...r.observations.map(facts)];
+        return r.found ? [true, ...r.observations.map(facts)] : [false, r.raw_hash];
       };
       for (const status of ['WAITING', 'paid', 'DECLINED ', 'CANCELLED', '', null, undefined]) {
         assert.deepEqual(await asked(says(200, { ...about, status })), [true], String(status));
@@ -180,9 +195,10 @@ describe('the adapter of the fake processor', () => {
       for (const status of ['DECLINED', 'EXPIRED']) {
         assert.deepEqual(await asked(says(200, { ...about, status })), [true, ['NO_EXECUTION', null, null, mine, null]], status);
       }
-      for (const answer of [says(404, { error: 'NOT_FOUND' }), says(404, { ...about, status: 'DECLINED' }), says(500, ''),
-                            says(200, { ...about, requestId: randomUUID(), status: 'DECLINED' }), says(200, '[]')]) {
-        assert.deepEqual(await asked(answer), [false], JSON.stringify(answer));
+      const unknown = says(404, { requestId: mine, status: 'NOT_FOUND' });
+      assert.deepEqual(await asked(unknown), [false, sha(unknown.body)]);
+      for (const answer of UNCLEAR(about, 'requestId', 'DECLINED')) {
+        await assert.rejects(asked(answer), /said nothing about what it was asked/, JSON.stringify(answer));
       }
       await assert.rejects(asked(says(200, { ...about, status: 'PAID' })), /left out a field/);
       await assert.rejects(asked(says(200, { ...about, status: 'DECLINED', currency: 'KES' })), /in another currency/);
@@ -205,16 +221,18 @@ describe('the adapter of the fake processor', () => {
     const about = { movementId: 'm-1', account: 'wallet-1', currency: 'GHS', amount: '10.00', fee: '0.30', feeMovementId: 'm-2' };
     const asked = async (answer: HttpAnswer) => {
       const r = await adapter(() => answer).a.queryCollection('m-1');
-      return [r.found, ...r.observations.map((o) => [o.source, o.assertion, o.amount, o.movement_ref, o.related_movement_ref])];
+      return r.found ? [true, ...r.observations.map((o) => [o.source, o.assertion, o.amount, o.movement_ref, o.related_movement_ref])]
+        : [false, r.raw_hash];
     };
     for (const status of ['PENDING', 'CREDITED', 'released', 'RELEASED ', '', null, undefined]) {
       assert.deepEqual(await asked(says(200, { ...about, status })), [true], String(status));
     }
     assert.deepEqual(await asked(says(200, { ...about, status: 'RELEASED' })),
       [true, ['STATUS_QUERY', 'COLLECTION_FEE', '30', 'm-2', 'm-1'], ['STATUS_QUERY', 'COLLECTION_RELEASE', '1000', null, 'm-1']]);
-    for (const answer of [says(404, { error: 'NOT_FOUND' }), says(404, { ...about, status: 'RELEASED' }), says(500, ''),
-                          says(200, { ...about, movementId: 'm-9', status: 'RELEASED' }), says(200, '[]')]) {
-      assert.deepEqual(await asked(answer), [false], JSON.stringify(answer));
+    const unknown = says(404, { movementId: 'm-1', status: 'NOT_FOUND' });
+    assert.deepEqual(await asked(unknown), [false, sha(unknown.body)]);
+    for (const answer of UNCLEAR(about, 'movementId', 'RELEASED')) {
+      await assert.rejects(asked(answer), /said nothing about what it was asked/, JSON.stringify(answer));
     }
     await assert.rejects(asked(says(200, { ...about, status: 'RELEASED', feeMovementId: undefined })), /left out a field/);
     await assert.rejects(asked(says(200, { ...about, status: 'RELEASED', currency: 'KES' })), /in another currency/);

@@ -5014,7 +5014,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U216 — An expired reconstruction is approved
@@ -5070,7 +5070,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U220 — A decided reconstruction is approved
@@ -12230,7 +12230,7 @@ Edits:
 Probe `tests/postgres/integrations.test.ts` › the receipt names it, the digest proves it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /nothing is recorded of the integration fake-processor\/v2\/test-pack/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /nothing is recorded of the integration fake-processor\/v2\/test-pack/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U599 — Whoever resumes does not see what the restore knows of the processor

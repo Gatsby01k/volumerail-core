@@ -342,9 +342,12 @@ async function readTooMuch(m: Merchant, command: Command, t: { diagnostic: (mess
   return read.filter(([, n]) => n > most).map(([table]) => table).sort();
 }
 
+/** What counts here is how much is read, and not how long that takes: on a computer that has other work it took more than two minutes. */
+const LONG = { timeout: 300_000 };
+
 describe('what a command reads', () => {
   test('does not grow with what the merchant has done before, nor with what others have: at most a thousand rows of a table, '
-     + 'next to one merchant with many thousands', { timeout: 120_000 }, async (t) => {
+     + 'next to one merchant with many thousands', LONG, async (t) => {
     const name = await copyDatabase('vr_reads');
     const db = adminFor(name);
 
@@ -389,7 +392,7 @@ describe('what a command reads', () => {
     }
   });
 
-  test('a comparison reads its own period, and a payment the statements around it, after fifteen hundred others', { timeout: 120_000 }, async (t) => {
+  test('a comparison reads its own period, and a payment the statements around it, after fifteen hundred others', LONG, async (t) => {
     const name = await copyDatabase('vr_reads');
     const db = adminFor(name);
     const outcome = (r: Compared) => [r.state, r.gaps, r.breaks];
@@ -499,7 +502,7 @@ describe('what a command reads', () => {
     }
   });
 
-  test('a line is looked up among those of its merchant, also if five hundred others have one of the same name', { timeout: 120_000 }, async (t) => {
+  test('a line is looked up among those of its merchant, also if five hundred others have one of the same name', LONG, async (t) => {
     const name = await copyDatabase('vr_reads');
     const db = adminFor(name);
     const begun = await moment(db);
@@ -543,7 +546,7 @@ describe('what a command reads', () => {
     }
   });
 
-  test('nor in a new database, for a session that made its plans when the tables were empty', { timeout: 120_000 }, async (t) => {
+  test('nor in a new database, for a session that made its plans when the tables were empty', LONG, async (t) => {
     const name = await databaseAt('vr_new');
     const db = adminFor(name);
     // Nobody looks at the tables in the meantime, as in the first minute of a database.

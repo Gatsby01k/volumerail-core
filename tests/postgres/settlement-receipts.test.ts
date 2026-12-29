@@ -5,6 +5,7 @@
 //     people reconstruct such a batch (0036): batch-reconstruction.test.ts.
 //   - A receipt the restored book cannot pay for yet is counted and freezes the book until it is presented again.
 //   - While the inventory is open finance does not cancel a restored batch: it may have settled.
+//   - If nobody declares the recovery, operations can commit the restored batch once more. That is the same settlement (0076).
 //
 // Receipts are controlled test inputs that stand in for the independent store, as in recovery.test.ts.
 
@@ -251,6 +252,40 @@ describe('receipts of settlements in a recovery', () => {
     // One receipt and one incident, however often it was presented.
     assert.deepEqual(await incidents(db, w.book), [{ kind: 'RECOVERY_UNFUNDED', amount: '1100' }]);
     assert.equal(await scalar('SELECT count(*)::int FROM vr.recovery_receipt WHERE batch_id = $1', [a.proposal_id], db), 1);
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('a settlement that operations commits once more, after a restore that nobody declared, is the same one: the bank '
+     + 'evidence finds its lines, and a later recovery finds it recorded', async () => {
+    const primary = await copyDatabase('vr_primary');
+    const w = await merchantWorld({ database: primary });
+    const f = await financeFor(w.tenant, primary);
+    await prefund(w, '10000');
+    const d = await approveDestination(w, f);
+    const a = await approved(w, f, d.destination_id, ['600', '400']);
+    const backup = await copyDatabase('vr_backup', primary);
+    await commit(w, a);
+    const receipt = await settlementReceipt(adminFor(primary), a.proposal_id);
+    const lost = await settlement(adminFor(primary), a.proposal_id);
+    await dropDatabase(primary);
+
+    // Nobody begins a recovery. The batch is approved, as it was before its commit, and operations commits it.
+    const db = adminFor(backup);
+    const r = await worldIn(w, backup);
+    assert.equal(await batchState(db, a), 'APPROVED');
+    await commit(r, a);
+    assert.deepEqual(await settlement(db, a.proposal_id), lost);
+    const credit = await observe(r, { source: 'BANK', assertion: 'BANK_CREDIT', amount: '600', movementRef: `bank-${uid()}` });
+    const { receipt_id } = await r.recon.call<{ receipt_id: string }>('register_bank_receipt', [credit]);
+    await r.recon.call('allocate_receipt', [receipt_id, receipt.p_obligation_ids[0], '600', `alloc-${uid()}`]);
+
+    // The restore is noticed later. The receipt says what the books hold already, and nothing stops.
+    const prov = await provisioner(backup);
+    const recovery = await beginRecovery(prov);
+    const found = await present(r, receipt);
+    assert.deepEqual([found.outcome, found.total, found.book_frozen], ['ALREADY_RECORDED', '1000', false]);
+    assert.deepEqual((await completeInventory(prov, recovery, 1)).outcomes, { ALREADY_RECORDED: 1 });
+    assert.deepEqual(await nonZero(w.book, db), { P100: 9000n, P140: 400n, M200: 9000n, M240: 400n });
     await assertBookIntegrity(w.book, db);
   });
 

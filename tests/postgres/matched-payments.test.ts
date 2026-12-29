@@ -352,6 +352,43 @@ describe('two people say which request a payment answers', { concurrency: 8 }, (
     await assertBookIntegrity(w.book);
   });
 
+  test('two people give a payment to another request while the merchant repeats the one that the processor names: what they said stands', async () => {
+    const { w, f } = await world();
+    const ref = `request-${uid()}`;
+    // A restore has lost this request (0076). The processor knows its name, and these books do not.
+    const names = await scalar<string>(`SELECT vr.lasting_name('request at the processor', $1, $2)`, [w.tenant, ref]);
+    const other = await asked(w);
+    const { collection_id: c, intent_id: before } = await w.recon.call<Paid>('recognize_collection', [await says(w, { payer: other.payer, names })]);
+    const p = await proposeMatch(f.makerA, c, other.intent_id);
+    const checker = await stopsAtCommit('finance', w.tenant, f.personB);
+    const matched = approveMatch(checker.k, p);
+    await checker.atCommit;
+    const repeated = askPlayer(w, { ref, payer: other.payer });
+    await waitsForLock(w.api);
+    checker.release();
+    const [x] = await Promise.all([repeated, matched]);
+    assert.deepEqual([before, x.provider_execution_id, x.state, await status(w, x), await brief(w, other)],
+                     [null, names, 'ACCEPTED', 'ACCEPTED', ['PAID', '100', [], 'NONE']]);
+    await assertBookIntegrity(w.book);
+
+    // What the processor says of it next is news to these books, and waits until two people have taken back what they said.
+    const message = await says(w, { payer: other.payer, names, movementRef: await movementOf(c) });
+    assert.equal(await scalar('SELECT state FROM vr.inbox WHERE observation_id = $1', [message]), 'OPEN');
+    await rejectsWith(w.recon.call('recognize_collection', [message]), 'VR409', /already recorded as the payment of another request/);
+    await match(f, c, null);
+    const again = await stopsAtCommit('finance', w.tenant, f.personB);
+    const rematched = approveMatch(again.k, await proposeMatch(f.makerA, c, other.intent_id));
+    await again.atCommit;
+    const refused = rejectsWith(w.recon.call('recognize_collection', [message]), 'VR409', /already recorded as the payment of another request/);
+    await waitsForLock(w.recon);
+    again.release();
+    await Promise.all([rematched, refused]);
+    await match(f, c, null);
+    await w.recon.call('recognize_collection', [message]);
+    assert.deepEqual([await brief(w, x), await status(w, other)], [['PAID', '100', [], 'NONE'], 'UNKNOWN']);
+    await assertBookIntegrity(w.book);
+  });
+
   test('that nobody says it is told as everything else that waits too long: once, and again when the second person has to act', async () => {
     const { w, f } = await world();
     const announce = async (review: number) =>

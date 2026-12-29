@@ -54,6 +54,18 @@ describe('a merchant asks a player for a payment', { concurrency: 6 }, () => {
     await assertBookIntegrity(w.book);
   });
 
+  test('the names of a request follow from the merchant and its reference, and no two requests share one', async () => {
+    const [w, other] = [await merchantWorld(), await merchantWorld()];
+    const [x, theirs, next] = [await askPlayer(w, { ref: 'order 1' }), await askPlayer(other, { ref: 'order 1' }), await askPlayer(w, { ref: 'order 2' })];
+    // A payout may have the same reference, and has names of its own.
+    await prefund(w, '1000');
+    const p = await payout(w, { amount: '10', merchantRef: 'order 1' });
+    const names = [...[x, theirs, next].flatMap((a) => [a.intent_id, a.provider_execution_id]), p.order_id, p.instruction_id, p.provider_execution_id];
+    assert.equal(new Set(names).size, 9);
+    assert.deepEqual(names.filter((n) => !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(n)), [], 'processors ask for this form');
+    await rejectsWith(askPlayer(w, { ref: 'order 1' }), 'VR409', /already used for another request to a player/);
+  });
+
   test('the same request twice at the same time is one request', async () => {
     const w = await merchantWorld();
     const same = { amount: '500', payer: sha(`payer-${uid()}`), ref: `pay-${uid()}`, key: `idem-${uid()}` };

@@ -7,6 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import type pg from 'pg';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
 import type { Observation } from '../../modules/execution/adapter.ts';
 import { EvidenceWorker } from '../../modules/execution/evidence.ts';
@@ -16,8 +17,8 @@ import { answers, certify, fakeSandbox } from '../contract/certification.ts';
 import type { Course, Guarantee } from '../contract/fake-processor.ts';
 import {
   adminFor, approveResume, assertBookIntegrity, copyDatabase, dropDatabase, financeFor, GUARANTEES,
-  integrate, openEvidence, proposeResume, provisioner, rejectsWith, resume, scalar, uid, worldIn, timeOver, type Asked, type IntentTold,
-  type OpenQuestions, type RequestWork,
+  integrate, openEvidence, proposeResume, provisioner, rejectsWith, resume, scalar, uid, worldIn, timeOver, type Accepted, type Asked,
+  type IntentTold, type OpenQuestions, type RequestWork,
 } from './harness.ts';
 import {
   agrees, ask, asks, died, dispatched, hear, link, mulberry32, outcomes, pay, said, statement, unless, wants, workerOf, type Link,
@@ -352,6 +353,77 @@ describe('a database that is restored from before a player was asked', () => {
       await agrees(r);
     });
   }
+
+  /** Five requests are lost with the database, and the merchant repeats them. Before that the new books may have heard of the money. */
+  const askedAgain = async (heard: 'nothing' | 'a statement' | 'the processor'): Promise<void> => {
+    const primary = await copyDatabase('vr_primary');
+    const c = await link({ database: primary });
+    const backup = await copyDatabase('vr_backup', primary);
+    const name = (what: string) => ({ player: `player-${what}-${uid()}`, ref: `request-${what}-${uid()}`, key: `idem-${uid()}` });
+    const [one, two, three, four, five] = [name('pays'), name('refuses'), name('less'), name('unsent'), name('forgotten')];
+    const [pays, refuses, less, unsent, forgotten] = [
+      await wants(c, '1000', one), await wants(c, '2000', two), await wants(c, '3000', three), await wants(c, '4000', four), await wants(c, '5000', five)];
+    c.processor.courses.push({}, { payment: 'rejected' });
+    for (const x of [pays, refuses, less, forgotten]) await asks(c, x);
+    const messages = said(c);
+    if (heard !== 'the processor') await c.worker.take(messages); // and with the database everything that was heard is lost
+    const deposits = async (db: pg.Pool) => (await db.query<{ movement_ref: string; collection_id: string }>(
+      'SELECT movement_ref, collection_id FROM vr.collection WHERE perimeter_id = $1', [c.w.perimeter])).rows;
+    const before = await deposits(adminFor(primary));
+    assert.equal(before.length, heard === 'the processor' ? 0 : 3);
+    await dropDatabase(primary);
+
+    const w = await worldIn(c.w, backup);
+    const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    c.forget(forgotten.intent_id, forgotten.provider_execution_id); // what the gateway had written down of this one is lost as well
+    if (heard === 'the processor') await r.worker.take(messages); // they name requests that these books do not know
+    if (heard === 'a statement') await statement(r); // its lines name no request
+    // The merchant's program missed the answers. It repeats a request as it was, with a key of its own, or for another amount.
+    const again = [
+      await wants(r, '1000', one), await wants(r, '2000', { ...two, key: `idem-${uid()}` }), await wants(r, '3500', three),
+      await wants(r, '4000', four), await wants(r, '5000', five)];
+    const known = heard === 'the processor';
+    assert.deepEqual(again.map((x) => x.state), known ? ['PAID', 'ACCEPTED', 'PAID', 'ACCEPTED', 'PAID'] : again.map(() => 'ACCEPTED'),
+      'a request is paid at once if the books hold its payment already');
+    await assertBookIntegrity(w.book, r.db);
+    const sent: unknown[] = [];
+    for (const x of again) if (x.state === 'ACCEPTED') sent.push(await asks(r, x).then((a) => [a.state, a.sent]));
+    const times = ({ player }: { player: string }): number =>
+      [...c.processor.requests.values()].filter((x) => x.payer === player).flatMap((x) => c.processor.credits(x.id)).length;
+    assert.deepEqual([one, two, three, four, five].map(times), [1, 0, 1, 1, 1], 'nobody has paid twice');
+    assert.deepEqual([sent, again.map((x) => arrived(c, x))], known
+      ? [[['UNKNOWN', false], ['ACKNOWLEDGED', true]], [1, 1, 1, 1, 1]]
+      : [[['UNKNOWN', false], ['UNKNOWN', false], ['UNKNOWN', false], ['ACKNOWLEDGED', true], ['UNKNOWN', true]], [1, 1, 1, 1, 2]],
+      'the notes know of the first three, and the processor of the last one');
+
+    await ask(r);
+    const now = await Promise.all(again.map((x) => told(r, x)));
+    assert.deepEqual(now.map((x) => [x.status, x.received, x.differs, x.next_action]), [
+      ['PAID', '1000', [], 'NONE'], ['NOT_PAID', '0', [], 'ASK_AGAIN'], ['PAID', '3000', ['AMOUNT'], 'CHECK_PAYMENT'], ['PAID', '4000', [], 'NONE'],
+      ['PAID', '5000', [], 'NONE']]);
+    assert.deepEqual(again.map((x) => [x.intent_id, x.provider_execution_id]),
+                     [pays, refuses, less, unsent, forgotten].map((x) => [x.intent_id, x.provider_execution_id]));
+    await statement(r);
+    await ask(r);
+    assert.deepEqual([(await statement(r)).compared.state, await openEvidence(w, r.db), c.processor.balance], ['MATCHED', [], 13_000n]);
+    const after = await deposits(r.db);
+    for (const x of before) assert.deepEqual(after.filter((y) => y.movement_ref === x.movement_ref), [x], 'a payment is another one after the restore');
+    await agrees(r);
+    // What the merchant has written down of a payment holds: it gives one back that it knows from before.
+    for (const x of before.slice(0, 1)) {
+      const refund = [`idem-${uid()}`, `refund-${uid()}`, x.collection_id, '1', '0'];
+      assert.equal((await r.w.api.call<Accepted>('accept_refund', refund)).state, 'RESERVED');
+    }
+  };
+
+  test('the merchant asks again for what the backup does not have: each request has the names of before, and nobody is asked twice', () =>
+    askedAgain('nothing'));
+
+  test('a statement shows the money before the merchant asks again: the payments find their requests, and nobody is asked twice', () =>
+    askedAgain('a statement'));
+
+  test('the processor names the payments before the merchant asks again: what the books hold is paid at once, and nobody is asked for it', () =>
+    askedAgain('the processor'));
 });
 
 /** One run. The processor keeps its word, and everything between it and the kernel goes wrong at random. */

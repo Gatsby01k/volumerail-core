@@ -1740,15 +1740,15 @@ export interface IntentTold {
   differs: string[]; may_still_arrive: boolean; next_action: string; next_action_by: string | null;
 }
 /** Which request every payment of an account answers (0075): the one that the processor names for it, or else the one that two people named last.
- *  A payment waits for them only if nobody has said it yet, and each one waits whose payer was asked before it came and is not known to have
- *  paid. */
+ *  Their word also stands if the books did not know the request yet when the processor named it (0076). A payment waits for them only if nobody has said
+ *  it yet, and each one waits whose payer was asked before it came and is not known to have paid. */
 export async function assertMatches(book: string, db: pg.Pool = admin): Promise<void> {
   if (!await canMatch(db)) return;
   const { rows } = await db.query<{ wrong: string }>(`
-    WITH named AS (SELECT DISTINCT o.perimeter_id, o.movement_ref, i.intent_id
+    WITH named AS (SELECT o.perimeter_id, o.movement_ref, i.intent_id, bool_or(coalesce(x.tried_at, o.received_at) >= i.created_at) AS known
                      FROM vr.book b JOIN vr.observation o USING (perimeter_id) JOIN vr.inbox x USING (observation_id)
                      JOIN vr.collection_intent i ON i.perimeter_id = o.perimeter_id AND i.provider_execution_id = o.provider_execution_id
-                    WHERE b.book_id = $1 AND o.assertion = 'COLLECTION_CREDIT' AND x.state = 'DONE'),
+                    WHERE b.book_id = $1 AND o.assertion = 'COLLECTION_CREDIT' AND x.state = 'DONE' GROUP BY 1, 2, 3),
          said AS (SELECT DISTINCT ON (k.collection_id) k.collection_id, k.intent_id
                     FROM vr.collection_match k JOIN vr.collection c USING (collection_id) WHERE c.book_id = $1
                    ORDER BY k.collection_id, k.db_seq DESC),
@@ -1761,7 +1761,8 @@ export async function assertMatches(book: string, db: pg.Pool = admin): Promise<
       FROM vr.collection c JOIN vr.external_movement m USING (perimeter_id, movement_ref) JOIN vr.observation f ON f.observation_id = m.first_observation_id
       LEFT JOIN named n ON n.perimeter_id = c.perimeter_id AND n.movement_ref = c.movement_ref LEFT JOIN said s ON s.collection_id = c.collection_id,
            LATERAL (SELECT CASE
-             WHEN c.intent_id IS DISTINCT FROM coalesce(n.intent_id, s.intent_id) THEN 'a payment does not answer the request that was said last'
+             WHEN c.intent_id IS DISTINCT FROM coalesce(CASE WHEN n.known OR s.collection_id IS NULL THEN n.intent_id END, s.intent_id)
+               THEN 'a payment does not answer the request that was said last'
              WHEN c.may_answer AND s.collection_id IS NOT NULL THEN 'a payment still waits for two people who have decided on it'
              WHEN NOT c.may_answer AND c.intent_id IS NULL AND s.collection_id IS NULL AND EXISTS (
                     SELECT 1 FROM asked a WHERE a.perimeter_id = c.perimeter_id AND a.payer_ref = c.payer_ref AND a.at <= f.received_at
@@ -1785,11 +1786,13 @@ export async function assertIntents(book: string, db: pg.Pool = admin): Promise<
              to_jsonb(i) ->> 'closed_at' IS NOT NULL AS closed, -- since 0074
              (SELECT coalesce(jsonb_agg(jsonb_build_array(p.collection_id, p.amount::text) ORDER BY p.created_at, p.collection_id), '[]')
                 FROM vr.collection p WHERE p.perimeter_id = i.perimeter_id AND (p.movement_ref = ANY (e.credits) ${await canMatch(db) ? `
+                 OR p.movement_ref = ANY (e.early) AND NOT EXISTS (SELECT 1 FROM vr.collection_match k WHERE k.collection_id = p.collection_id)
                  OR i.intent_id = (SELECT k.intent_id FROM vr.collection_match k WHERE k.collection_id = p.collection_id
                                     ORDER BY k.db_seq DESC LIMIT 1)` : ''})) AS paid
         FROM vr.book b JOIN vr.collection_intent i USING (perimeter_id), LATERAL (
-             SELECT coalesce(array_agg(o.assertion), '{}') AS assertions, array_agg(o.movement_ref) AS credits
-               FROM vr.observation o JOIN vr.inbox x USING (observation_id)
+             SELECT coalesce(array_agg(o.assertion), '{}') AS assertions, array_agg(o.movement_ref) FILTER (WHERE d.at >= i.created_at) AS credits,
+                    array_agg(o.movement_ref) FILTER (WHERE d.at < i.created_at) AS early -- before the merchant asked for it here (0076)
+               FROM vr.observation o JOIN vr.inbox x USING (observation_id), LATERAL (SELECT coalesce(x.tried_at, o.received_at) AS at) d
               WHERE o.perimeter_id = i.perimeter_id AND o.provider_execution_id = i.provider_execution_id AND x.state = 'DONE') e
        WHERE b.book_id = $1 ORDER BY i.created_at DESC, i.intent_id LIMIT 5`, [book]);
     for (const x of rows) {

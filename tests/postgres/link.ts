@@ -51,6 +51,8 @@ export interface Link {
   asked: Map<string, string>;
   /** Who the players are, by the digest that stands for each. */
   players: Map<string, string>;
+  /** What the sender had written down of a payment or a request, and of its sends under this name, is lost. */
+  forget(id: string, name: string): void;
 }
 
 /** A merchant's account at a processor that breaks these guarantees, with these answers recorded about it. One that `setsAside` takes the
@@ -80,7 +82,12 @@ export async function link(o: { breaks?: Guarantee[]; setsAside?: boolean; answe
       return processor.request(r);
     },
   }, { account, asset: 'FIAT:GHS', keys: new Map(processor.keys), players });
-  return { w, db, processor, adapter, notes, early, asked, players, worker: workerOf(w, account) };
+  const forget = (id: string, name: string): void => {
+    notes.keys.delete(id);
+    notes.receipts.delete(id);
+    left.delete(name);
+  };
+  return { w, db, processor, adapter, notes, early, asked, players, forget, worker: workerOf(w, account) };
 }
 export const workerOf = (w: MerchantWorld, account: string): EvidenceWorker =>
   new EvidenceWorker(w.evidence, w.recon, { perimeter_id: w.perimeter, account_ref: account });
@@ -121,10 +128,10 @@ const inTime = async <T>(c: Link, sent: Promise<T>): Promise<T> => {
 export const dispatched = (c: Link, p: Accepted, after?: After): Promise<Sent> =>
   inTime(c, send(c.w.gateway, c.adapter, notesOf(c, after), p.instruction_id, { after }));
 /** The merchant asks a player, whom the adapter knows. */
-export const wants = async (c: Link, amount: string, o: { player?: string; seconds?: number } = {}): Promise<Asked> => {
+export const wants = async (c: Link, amount: string, o: { player?: string; seconds?: number; ref?: string; key?: string } = {}): Promise<Asked> => {
   const player = o.player ?? `player-${uid()}`;
   c.players.set(sha(player), player);
-  const x = await askPlayer(c.w, { amount, payer: sha(player), seconds: o.seconds });
+  const x = await askPlayer(c.w, { amount, payer: sha(player), seconds: o.seconds, ref: o.ref, key: o.key });
   c.asked.set(x.provider_execution_id, x.intent_id);
   return x;
 };

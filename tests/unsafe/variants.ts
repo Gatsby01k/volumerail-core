@@ -1002,6 +1002,14 @@ const NOT_SENT_IN_TIME = { file: T.players, test: 'a sender dies before it has a
 const TIME_ENDS = { file: T.players, test: 'time ends a request that nobody has sent' };
 const BY_ITS_NAME = { file: T.worker, test: 'each question goes to the processor under the name that it knows' };
 const ENDS_OF_A_REQUEST = { file: T.adapter, test: 'PAID, DECLINED and EXPIRED are the only ends of a request to a player' };
+// The names of a payment and of a request follow from the merchant's reference (0076).
+const NAMES_OF_REQUEST = `VALUES (vr.lasting_name('request', c.tenant_id, p_merchant_ref), v_name,`;
+const ASKED_AGAIN_AFTER_RESTORE = { file: T.players, test: 'the merchant asks again for what the backup does not have' };
+const PAID_BEFORE_ASKED_AGAIN = { file: T.players, test: 'the processor names the payments before the merchant asks again' };
+const PAYOUT_ASKED_AGAIN = { file: T.processor, test: 'the merchant repeats what the backup lacks: each payout has the names of before' };
+const GIVEN_AWAY_MEANWHILE = { file: T.matched, test: 'two people give a payment to another request while the merchant repeats the one' };
+const NO_NEW_IDENTITY = 'Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within '
+  + 'verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount".';
 const NAMES_THE_PLAYER = { file: T.adapter, test: 'a request to a player names the player and until when' };
 const NOT_FOR_THIS_ONE = { file: T.adapter, test: 'a payment that was written for another integration or in another currency does not leave' };
 // What players were asked for is listed, found and counted by day (0073).
@@ -16877,6 +16885,173 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: MANUAL_MATCH,
     edits: [{ kind: 'function', fn: 'vr.assert_matched()', find: 'ORDER BY y.db_seq DESC', replace: 'ORDER BY y.matched_at DESC /* UNSAFE */' }],
     probes: [{ file: T.matched, test: 'a payment moves from one request to another' }],
+    expect: 'killed',
+  },
+  // What a merchant asks for keeps its names through a restore (0076).
+  {
+    id: 'U1251',
+    title: 'A request to a player gets other names after a restore',
+    property: 'Nobody is asked twice for one payment, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION, find: NAMES_OF_REQUEST,
+      replace: 'VALUES (gen_random_uuid(), gen_random_uuid(), /* UNSAFE: the names of 0071 */',
+    }],
+    probes: [ASKED_AGAIN_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1252',
+    title: 'After a restore the processor knows a request to a player under another name than these books',
+    property: 'Nobody is asked twice for one payment, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION, find: NAMES_OF_REQUEST,
+      replace: `VALUES (vr.lasting_name('request', c.tenant_id, p_merchant_ref), gen_random_uuid(), /* UNSAFE */`,
+    }],
+    probes: [ASKED_AGAIN_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1253',
+    title: 'The names of a request follow from the key of the call and not from the reference',
+    property: 'Nobody is asked twice for one payment, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION, find: NAMES_OF_REQUEST,
+      replace: `VALUES (vr.lasting_name('request', c.tenant_id, p_idem_key), /* UNSAFE */
+            vr.lasting_name('request at the processor', c.tenant_id, p_idem_key),`,
+    }],
+    probes: [ASKED_AGAIN_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1254',
+    title: 'Two merchants with the same reference share the names of a request',
+    property: 'What one merchant does says nothing of another one and stops nothing there',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: 'vr.lasting_name(text,uuid,text)',
+      find: 'vr.digest(jsonb_build_array(p_what, p_tenant, p_merchant_ref))', replace: 'vr.digest(jsonb_build_array(p_what, p_merchant_ref)) /* UNSAFE */',
+    }],
+    probes: [{ file: T.intents, test: 'the names of a request follow from the merchant and its reference' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1255',
+    title: 'A player is asked for a payment that the books hold already',
+    property: 'Nobody is asked twice for one payment, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION, find: `AND n.state = 'DONE' AND z.intent_id IS NULL`, replace: `AND n.state = 'DONE' AND false /* UNSAFE */`,
+    }],
+    probes: [PAID_BEFORE_ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1256',
+    title: 'The merchant is told that a request waits to be sent, and it is paid',
+    property: 'The merchant is told what the books know',
+    foundation: EXPIRED_SCREEN,
+    edits: [{ kind: 'function', fn: ACCEPT_COLLECTION, find: `x.state := 'PAID';`, replace: 'NULL; /* UNSAFE */' }],
+    probes: [PAID_BEFORE_ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1257',
+    title: 'A payment gets its request while two people give it to another one',
+    property: 'What two people have said, no message changes unnoticed',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: ANSWERS_INTENT, find: 'v_answers := (vr.lock_collection(o.tenant_id, p_collection)).intent_id;', replace: 'NULL; /* UNSAFE */',
+    }],
+    probes: [GIVEN_AWAY_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1258',
+    title: 'The merchant cannot repeat a request while two people give its payment to another one',
+    property: 'What two people decide about one request stops no other',
+    foundation: SAFE_ALLOCATION,
+    edits: [{ kind: 'function', fn: ACCEPT_COLLECTION, find: 'IF v_told THEN', replace: 'IF false /* UNSAFE */ THEN' }],
+    probes: [GIVEN_AWAY_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1259',
+    title: 'A payout gets other names after a restore',
+    property: 'Nobody is paid twice, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: CREATE_ORDER,
+      find: `vr.lasting_name('instruction', p_tenant, p_merchant_ref),
+                              vr.lasting_name('payment at the processor', p_tenant, p_merchant_ref), p_direction,`,
+      replace: 'gen_random_uuid(), gen_random_uuid(), p_direction, /* UNSAFE: the names of 0003 */',
+    }],
+    probes: [PAYOUT_ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1260',
+    title: 'After a restore the processor knows a payout under another name than these books',
+    property: 'Nobody is paid twice, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: CREATE_ORDER, find: `vr.lasting_name('payment at the processor', p_tenant, p_merchant_ref)`,
+      replace: 'gen_random_uuid() /* UNSAFE */',
+    }],
+    probes: [PAYOUT_ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1261',
+    title: 'What the processor says against two people counts as known when it arrives',
+    property: 'Whoever contradicts the books waits until somebody has looked into it, whatever a restore has lost',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: 'vr.books_say_so(vr.observation)', find: 'AND z.intent_id IS DISTINCT FROM i.intent_id',
+      replace: 'AND false /* UNSAFE */',
+    }],
+    probes: [{ file: T.matched, test: 'two people give a payment to another request while the merchant repeats' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1262',
+    title: 'After a restore the name of a debit does not find the payment that the merchant repeated',
+    property: 'Whoever has a name of a payment finds it, whatever a restore has lost',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE y.perimeter_id = m.perimeter_id AND y.provider_execution_id = m.payment OFFSET 0`,
+      replace: `WHERE y.instruction_id = (SELECT e.instruction_id FROM vr.external_movement e /* UNSAFE */
+                                         WHERE e.perimeter_id = m.perimeter_id AND e.movement_ref = p_name) OFFSET 0`,
+    }],
+    probes: [{ file: T.processor, test: 'the books heard of the debit before the merchant repeats the payout' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1263',
+    title: 'The lines of a settlement get other names when it is committed once more after a restore',
+    property: 'What leaves the account keeps its name, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: COMMIT_SETTLEMENT, find: `vr.lasting_name('settlement line', c.tenant_id, b.batch_id || ':' || i)`,
+      replace: 'gen_random_uuid() /* UNSAFE: the names of 0024 */',
+    }],
+    probes: [{ file: T.settlementReceipts, test: 'a settlement that operations commits once more, after a restore that nobody declared' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1264',
+    title: 'After a restore the merchant is told of a payment of a player as of another one',
+    property: 'What a merchant was told of has the same name after a restore',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_COLLECTION,
+      find: `vr.lasting_name('payment of a player', o.tenant_id, o.perimeter_id || ':' || o.movement_ref)`,
+      replace: 'gen_random_uuid() /* UNSAFE: the names of 0003 */',
+    }],
+    probes: [ASKED_AGAIN_AFTER_RESTORE],
     expect: 'killed',
   },
 ];

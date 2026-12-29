@@ -1,10 +1,10 @@
 {
-  "$comment": "What a merchant asks a player for, and what vr_api.collection_intent_status (migrations 0071 to 0075) answers about it. The request is no money: a payment is what came for it, and contracts/merchant-lists.json says what is told of one. Amounts are strings of minor units and times are UTC; what is not known is null. An answer is of one moment, and after a restore there is none before the merchant has resumed (VR423).",
-  "version": "p0-2026-12-29.8",
+  "$comment": "What a merchant asks a player for, and what vr_api.collection_intent_status (migrations 0071 to 0076) answers about it. The request is no money: a payment is what came for it, and contracts/merchant-lists.json says what is told of one. Amounts are strings of minor units and times are UTC; what is not known is null. An answer is of one moment, and after a restore there is none before the merchant has resumed (VR423).",
+  "version": "p0-2026-12-29.9",
   "request": {
-    "$comment": "What accept_collection takes. The same key with the same request gets the same answer; with another request it is refused (VR409).",
+    "$comment": "What accept_collection takes. The same key with the same request gets the same answer; with another request it is refused (VR409). The answer names the request and its state: ACCEPTED, or PAID if the books hold its payment already, which can only be after a restore (0076).",
     "idem_key": "the caller's key for this call, 8 to 200 characters",
-    "merchant_ref": "the merchant's own name for the request, which no other request of the merchant has",
+    "merchant_ref": "the merchant's own name for the request, which no other request of the merchant has. The kernel's names of it follow from this one, so after a restore the merchant repeats the request under the same reference, and it is the same request to the processor (0076)",
     "book_id": "the account that the money is to come to",
     "amount": "how much, in minor units",
     "method": "the payment method",

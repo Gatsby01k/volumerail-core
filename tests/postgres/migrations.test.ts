@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0075).
+// rows written before them (0030 to 0076).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -1356,6 +1356,29 @@ describe('migrations', () => {
     await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
     assert.equal((await credit(x.provider_execution_id, '250')).intent_id, x.intent_id);
     assert.equal((await w.api.call<IntentTold>('collection_intent_status', [x.intent_id])).status, 'PAID');
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0076 applies over payouts and requests to players: each keeps the names that it had, and whoever repeats the call finds it', async () => {
+    const database = await databaseAt('vr_upgrade', '0075');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const same = { ref: 'order 1', key: `idem-${uid()}`, payer: sha('a player') };
+    const x = await askPlayer(w, same);
+    await prefund(w, '1000');
+    const call = { amount: '10', merchantRef: 'order 1', idemKey: `idem-${uid()}`, beneficiary: await beneficiary(w) };
+    const p = await payout(w, call);
+    const rows = () => Promise.all(['collection_intent', 'payment_order', 'execution_instruction'].map((t) => rowsAsBefore(t, db)));
+    const before = await rows();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0076_same_name_after_a_restore');
+    assert.deepEqual([before.map((t) => t.length), await rows()], [[1, 1, 1], before]);
+    assert.deepEqual(await askPlayer(w, same), { ...x, replayed: true });
+    assert.deepEqual(await payout(w, call), { ...p, replayed: true });
+    await rejectsWith(askPlayer(w, { ...same, key: `idem-${uid()}` }), 'VR409', /already used for another request to a player/);
+    await rejectsWith(payout(w, { ...call, idemKey: `idem-${uid()}` }), 'VR409', /already used by another order/);
+    await askPlayer(w, { ref: 'order 2' });
+    await payout(w, { ...call, merchantRef: 'order 2', idemKey: `idem-${uid()}` });
     await assertBookIntegrity(w.book, db);
   });
 

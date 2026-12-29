@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1183 killed, 67 held, 1250 in total.**
+**Result: every variant behaved as expected — 1197 killed, 67 held, 1264 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1265,6 +1265,20 @@ These variants show that these particular defects are detected. They do not show
 | U1248 | What waits for two people is looked for among all payments of the account | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
 | U1249 | What a payer was asked for is looked for among all requests of the account | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
 | U1250 | Which of two matches of a payment is the last one, the clock decides | What two people have said last counts | KILLED | **KILLED** |
+| U1251 | A request to a player gets other names after a restore | Nobody is asked twice for one payment, whatever a restore has lost | KILLED | **KILLED** |
+| U1252 | After a restore the processor knows a request to a player under another name than these books | Nobody is asked twice for one payment, whatever a restore has lost | KILLED | **KILLED** |
+| U1253 | The names of a request follow from the key of the call and not from the reference | Nobody is asked twice for one payment, whatever a restore has lost | KILLED | **KILLED** |
+| U1254 | Two merchants with the same reference share the names of a request | What one merchant does says nothing of another one and stops nothing there | KILLED | **KILLED** |
+| U1255 | A player is asked for a payment that the books hold already | Nobody is asked twice for one payment, whatever a restore has lost | KILLED | **KILLED** |
+| U1256 | The merchant is told that a request waits to be sent, and it is paid | The merchant is told what the books know | KILLED | **KILLED** |
+| U1257 | A payment gets its request while two people give it to another one | What two people have said, no message changes unnoticed | KILLED | **KILLED** |
+| U1258 | The merchant cannot repeat a request while two people give its payment to another one | What two people decide about one request stops no other | KILLED | **KILLED** |
+| U1259 | A payout gets other names after a restore | Nobody is paid twice, whatever a restore has lost | KILLED | **KILLED** |
+| U1260 | After a restore the processor knows a payout under another name than these books | Nobody is paid twice, whatever a restore has lost | KILLED | **KILLED** |
+| U1261 | What the processor says against two people counts as known when it arrives | Whoever contradicts the books waits until somebody has looked into it, whatever a restore has lost | KILLED | **KILLED** |
+| U1262 | After a restore the name of a debit does not find the payment that the merchant repeated | Whoever has a name of a payment finds it, whatever a restore has lost | KILLED | **KILLED** |
+| U1263 | The lines of a settlement get other names when it is committed once more after a restore | What leaves the account keeps its name, whatever a restore has lost | KILLED | **KILLED** |
+| U1264 | After a restore the merchant is told of a payment of a player as of another one | What a merchant was told of has the same name after a restore | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -23305,8 +23319,7 @@ AssertionError [ERR_ASSERTION]: whoever asks about one request, or about the new
     3,
 +   [
 +     'merchant_payments collection',
-+     'collection_intent_status collection',
-+     'recognize_collection collection'
++     'collection_intent_status collection'
 +   ]
 -   []
   ]
@@ -25765,4 +25778,293 @@ Probe `tests/postgres/matched-payments.test.ts` › a payment moves from one req
 
 ```text
 Error [KernelError]: approve_collection_match: VR500 a payment changes its request only as two people have matched it
+```
+
+## U1251 — A request to a player gets other names after a restore
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.accept_collection: VALUES (gen_random_uuid(), gen_random_uuid(), /* UNSAFE: the names of 0071 */`
+
+Probe `tests/postgres/asking-players.test.ts` › the merchant asks again for what the backup does not have: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has paid twice
++ actual - expected
+
+  [
++   2,
+    1,
++   2,
+-   0,
+    1,
++   2
+-   1,
+-   1
+  ]
+```
+
+## U1252 — After a restore the processor knows a request to a player under another name than these books
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.accept_collection: VALUES (vr.lasting_name('request', c.tenant_id, p_merchant_ref), gen_random_uuid(), /* UNSAFE */`
+
+Probe `tests/postgres/asking-players.test.ts` › the merchant asks again for what the backup does not have: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has paid twice
++ actual - expected
+
+  [
+    1,
+    0,
+    1,
+    1,
++   2
+-   1
+  ]
+```
+
+## U1253 — The names of a request follow from the key of the call and not from the reference
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.accept_collection: VALUES (vr.lasting_name('request', c.tenant_id, p_idem_key), /* UNSAFE */`
+
+Probe `tests/postgres/asking-players.test.ts` › the merchant asks again for what the backup does not have: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has paid twice
++ actual - expected
+
+  [
+    1,
+-   0,
+    1,
+    1,
+    1,
++   1
+  ]
+```
+
+## U1254 — Two merchants with the same reference share the names of a request
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr.lasting_name: vr.digest(jsonb_build_array(p_what, p_merchant_ref)) /* UNSAFE */`
+
+Probe `tests/postgres/collection-intents.test.ts` › the names of a request follow from the merchant and its reference: **failed**
+
+```text
+Error [KernelError]: accept_collection: VR409 merchant reference order 1 was already used for another request to a player
+```
+
+## U1255 — A player is asked for a payment that the books hold already
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.accept_collection: AND n.state = 'DONE' AND false /* UNSAFE */`
+
+Probe `tests/postgres/asking-players.test.ts` › the processor names the payments before the merchant asks again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a request is paid at once if the books hold its payment already
++ actual - expected
+
+  [
+-   'PAID',
+    'ACCEPTED',
+-   'PAID',
+    'ACCEPTED',
++   'ACCEPTED',
++   'ACCEPTED',
++   'ACCEPTED'
+-   'PAID'
+  ]
+```
+
+## U1256 — The merchant is told that a request waits to be sent, and it is paid
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr_api.accept_collection: NULL; /* UNSAFE */`
+
+Probe `tests/postgres/asking-players.test.ts` › the processor names the payments before the merchant asks again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a request is paid at once if the books hold its payment already
++ actual - expected
+
+  [
+-   'PAID',
+    'ACCEPTED',
+-   'PAID',
+    'ACCEPTED',
++   'ACCEPTED',
++   'ACCEPTED',
++   'ACCEPTED'
+-   'PAID'
+  ]
+```
+
+## U1257 — A payment gets its request while two people give it to another one
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.answers_intent: NULL; /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people give a payment to another request while the merchant repeats the one: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded as the payment of another request/, got VR500: recognize_collection: VR500 a payment changes its request only as two people have matched it
+```
+
+## U1258 — The merchant cannot repeat a request while two people give its payment to another one
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr_api.accept_collection: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people give a payment to another request while the merchant repeats the one: **failed**
+
+```text
+Error [KernelError]: accept_collection: VR409 external movement credit-<id> was already recorded as the payment of another request
+```
+
+## U1259 — A payout gets other names after a restore
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr.create_order: gen_random_uuid(), gen_random_uuid(), p_direction, /* UNSAFE: the names of 0003 */`
+
+Probe `tests/postgres/processor.test.ts` › the merchant repeats what the backup lacks: each payout has the names of before: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: somebody was paid twice
+
+6200n !== 7900n
+```
+
+## U1260 — After a restore the processor knows a payout under another name than these books
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr.create_order: gen_random_uuid() /* UNSAFE */`
+
+Probe `tests/postgres/processor.test.ts` › the merchant repeats what the backup lacks: each payout has the names of before: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: somebody was paid twice
+
+7200n !== 7900n
+```
+
+## U1261 — What the processor says against two people counts as known when it arrives
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.books_say_so: AND false /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people give a payment to another request while the merchant repeats: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+'DONE' !== 'OPEN'
+```
+
+## U1262 — After a restore the name of a debit does not find the payment that the merchant repeated
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.found_by_name: WHERE y.instruction_id = (SELECT e.instruction_id FROM vr.external_movement e /* UNSAFE */`
+
+Probe `tests/postgres/processor.test.ts` › the books heard of the debit before the merchant repeats the payout: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a name does not find what has it
++ actual - expected
+
+  {
+    extra: [],
++   missing: [
++     'MOVEMENT <uuid>'
++   ]
+-   missing: []
+  }
+```
+
+## U1263 — The lines of a settlement get other names when it is committed once more after a restore
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.commit_settlement: gen_random_uuid() /* UNSAFE: the names of 0024 */`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a settlement that operations commits once more, after a restore that nobody declared: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    batch: {
+      committed: true,
+      discharged_total: '0',
+      state: 'COMMITTED',
+...
+    journals: [
++     'J13 settlement:<uuid> <hex>',
++     'J13 settlement:<uuid> <hex>'
+-     'J13 settlement:<uuid> <hex>',
+```
+
+## U1264 — After a restore the merchant is told of a payment of a player as of another one
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.recognize_collection: gen_random_uuid() /* UNSAFE: the names of 0003 */`
+
+Probe `tests/postgres/asking-players.test.ts` › the merchant asks again for what the backup does not have: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a payment is another one after the restore
++ actual - expected
+
+  [
+    {
++     collection_id: '<uuid>',
+-     collection_id: '<uuid>',
+      movement_ref: 'm-<id>'
+    }
+  ]
 ```

@@ -13,20 +13,17 @@ import { EvidenceWorker } from '../../modules/execution/evidence.ts';
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveMatch, approveReconstruction, approveResume, approveUnfreeze,
-  askAll,
-  askPlayer, assertBookIntegrity, assertGatewayWork, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount, collectionFee,
-  collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement, dispatch,
-  dispatchReceipt, dropDatabase, dropScratch, executed, executedPayout, exportStatement, fee, feeStatement, FIGURES, financeFor, IDENTITY_COLUMNS_SQL,
-  integrate, integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nameless, nonZero, notExecuted, notificationChannel, observe, orderFacts,
-  orderState,
-  orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection,
-  proposeCorrection, proposeCreditNote, proposeDestination, proposeFeeCorrection, proposeLimits, proposeMatch, proposePaymentReversal,
-  proposeReconstruction,
-  proposeResume, proposeReturn, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, reportSettlementReturn,
-  REQUEST_FIGURES, returnedAmount, returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES, settlementReceipt, settleTo, sha, sleep, state, timeOver,
-  uid, uuid, worldIn, type Accepted, type Asked, type BookFigures, type BookOfWork, type Collected, type ExportInput, type FeeProposal, type Figures,
-  type IntentTold, type LateWork, type MerchantWorld, type ObservationInput, type Page, type Proposed, type RecordedFee, type RequestFigures,
-  type StatementLine,
+  askAll, askPlayer, assertBookIntegrity, assertGatewayWork, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount, collectionFee,
+  collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement, dispatch, dispatchReceipt,
+  dropDatabase, dropScratch, executed, executedPayout, exportStatement, fee, feeStatement, FIGURES, financeFor, IDENTITY_COLUMNS_SQL, integrate,
+  integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nameless, nonZero, notExecuted, notificationChannel, observe, openEvidence,
+  orderFacts, orderState, orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch, proposeBatchReconstruction,
+  proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination, proposeFeeCorrection, proposeLimits, proposeMatch,
+  proposePaymentReversal, proposeReconstruction, proposeResume, proposeReturn, proposeReversal, proposeUnfreeze, provisioner, rejectsWith,
+  releaseEvidence, reportReturn, reportSettlementReturn, REQUEST_FIGURES, returnedAmount, returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES,
+  settlementReceipt, settleTo, sha, sleep, state, timeOver, uid, uuid, worldIn, type Accepted, type Asked, type BookFigures, type BookOfWork,
+  type Collected, type ExportInput, type FeeProposal, type Figures, type IntentTold, type LateWork, type MerchantWorld, type ObservationInput, type Page,
+  type Proposed, type RecordedFee, type RequestFigures, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -228,8 +225,8 @@ describe('migrations', () => {
       [channel.channel_id]);
   });
 
-  test('0035 applies over receipts presented before it: an order that one found missing is reconstructed from it, and one '
-     + 'whose debit was booked as an unexplained one before it is not', async () => {
+  test('0035 applies over receipts presented before it: an order that one found missing is reconstructed from it, also one '
+     + 'whose debit was booked as an unexplained one before it, since 0078 takes that debit back', async () => {
     const primary = await databaseAt('vr_upgrade', '0034');
     const w = await merchantWorld({ database: primary });
     await prefund(w, '1000');
@@ -254,15 +251,19 @@ describe('migrations', () => {
     assert.equal((await executed(r, lost[1]!.provider_execution_id, '200')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
 
     assert.equal((await migrate({ ...migrator, database: backup })).applied[0], '0035_order_reconstruction');
+    await integrateHolders(backup); // the debit was reported by a callback, and since 0048 it is asked whether such a report is final
     const f = await financeFor(w.tenant, backup);
     // The payload that the kernel of 0034 sent is the one that 0035 builds from the same facts.
     await approveReconstruction(f.checkerB, await proposeReconstruction(f.makerA, found[0]!.receipt_id, kept[0]!.facts));
     assert.deepEqual(await orderStates(db, lost[0]!.order_id), { order: 'UNKNOWN', instruction: 'UNKNOWN', principal: 'IN_FLIGHT' });
-    await rejectsWith(proposeReconstruction(f.makerA, found[1]!.receipt_id, kept[1]!.facts), 'VR412',
-      /already booked as an unexplained one; its reconstruction would count it twice/);
     // The first is in flight, and the second's debit is held as an exception while the merchant's claim survives.
     assert.deepEqual(await nonZero(w.book, db),
       { P100: 698n, P120: 2n, P130: 100n, M200: 898n, M220: 2n, M230: 100n, X900: 200n });
+    const second = await approveReconstruction(f.checkerB, await proposeReconstruction(f.makerA, found[1]!.receipt_id, kept[1]!.facts));
+    assert.deepEqual(second.taken_back.map((x) => x.amount), ['200']);
+    assert.deepEqual(await nonZero(w.book, db), { P100: 698n, P120: 2n, P130: 300n, M200: 698n, M220: 2n, M230: 300n });
+    assert.deepEqual([await askAll(r), await openEvidence(r, db)], [['ACTED'], []]);
+    assert.deepEqual(await nonZero(w.book, db), { P100: 698n, P120: 2n, P130: 100n, M200: 698n, M220: 2n, M230: 100n });
     await assertBookIntegrity(w.book, db);
   });
 

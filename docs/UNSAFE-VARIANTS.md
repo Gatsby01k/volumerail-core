@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1236 killed, 67 held, 1303 in total.**
+**Result: every variant behaved as expected — 1253 killed, 67 held, 1320 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1318,6 +1318,23 @@ These variants show that these particular defects are detected. They do not show
 | U1301 | The queue reads all that was lost again for each payment that waits | What a command reads does not grow with what was lost beside it | KILLED | **KILLED** |
 | U1302 | Until the recovery begins, the queue leaves it to the gateway to send what may have left | The queue names a step that somebody can take | KILLED | **KILLED** |
 | U1303 | The notes of one gateway can lift the epoch of all merchants as far as they like | The gateway of one merchant stops nobody else | KILLED | **KILLED** |
+| U1304 | A debit is taken back, and nobody asks about it again | Money that left is in the books, or its evidence is open | KILLED | **KILLED** |
+| U1305 | Of a debit that is taken back only the first message is asked about again | Whichever message proves a debit is heard, also if another one came first | KILLED | **KILLED** |
+| U1306 | What says the same is opened before the debit is taken back, and what came meanwhile is not | Whichever message proves a debit is heard, also if it comes while the debit is taken back | KILLED | **KILLED** |
+| U1307 | A message counts as known although what it repeats is being taken back | Whichever message proves a debit is heard, also if it comes while the debit is taken back | KILLED | **KILLED** |
+| U1308 | Two people lift the stop before the books hold again what was taken back | Money that left and is not in the ledger keeps its perimeter frozen | KILLED | **KILLED** |
+| U1309 | What is disputed again has the key of the journal that was taken back | Money that left is counted once: a journal that was reversed does not count it | KILLED | **KILLED** |
+| U1310 | An order comes back beside a debit of it that two people have corrected | What two people have decided stays, and no debit is counted twice | KILLED | **KILLED** |
+| U1311 | An order comes back beside a debit of it that came back itself | What two people have decided stays, and no debit is counted twice | KILLED | **KILLED** |
+| U1312 | A report that finance has rejected keeps an order from coming back | An account does not stay stopped for a report that nobody could prove | KILLED | **KILLED** |
+| U1313 | What is taken back is available again, and the deficit that it had left stays | What comes back covers the deficit first | KILLED | **KILLED** |
+| U1314 | Only the first of several debits is taken back | A debit is counted once: its order does not come back beside the exception that already holds it | KILLED | **KILLED** |
+| U1315 | Every unexplained debit of the account is taken back for one payment | Only what carries the name of the payment is taken back | KILLED | **KILLED** |
+| U1316 | A debit of the same name through another account is taken back | Only what left through the account of the payment is taken back | KILLED | **KILLED** |
+| U1317 | Whoever writes the tables can remove a debit | A movement never changes, and it goes only if it was taken back | KILLED | **KILLED** |
+| U1318 | Whoever writes the tables can say that a debit was taken back | What was taken back is reversed, belongs to the payment that came back, and somebody asks about it again | KILLED | **KILLED** |
+| U1319 | What takes a debit back has the time of the approval | A linked reversal keeps the time of the event | KILLED | **KILLED** |
+| U1320 | A correction that names a journal that was taken back is approved for the one that holds the debit now | An approval changes only what its two people have seen | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -4955,7 +4972,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U213 — A reconstruction proposed under an older authority epoch is approved
@@ -4969,7 +4986,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /made under authority epoch .*; propose again/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR423 /made under authority epoch .*; propose again/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U214 — The approval of a reconstruction reads the authority epoch without holding it
@@ -5011,7 +5028,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR410 /expired/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR410 /expired/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U217 — A reconstruction is approved under any digest
@@ -5025,7 +5042,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U218 — A reconstruction edited in the store is approved
@@ -5039,7 +5056,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U219 — The digest of a reconstruction leaves out the merchant's reference
@@ -5215,7 +5232,7 @@ AssertionError [ERR_ASSERTION]: expected VR423 /missing from the ledger \(order 
 Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /two people in finance reconstruct the order/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"1512","evidence":[],"incidents":[{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"1500","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_FEE","amount":"12","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_MISSI
+AssertionError [ERR_ASSERTION]: expected VR423 /two people in finance reconstruct the order/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"2312","evidence":[],"incidents":[{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"1500","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_FEE","amount":"12","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTI
 ```
 
 Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
@@ -5264,12 +5281,25 @@ Mirrors the foundation's control: RB05: "Reconcile every affected funding/obliga
 
 Edits:
 
-- `vr.require_missing_order: -- UNSAFE: a debit booked as an exception is counted again by its order`
+- `vr_api.approve_order_reconstruction: -- UNSAFE: a debit booked as an exception is counted again by its order`
 
 Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /already booked as an unexplained one; its reconstruction would count it twice/, but the command succeeded: {"amount":"1500","fee_cap":"20","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","payload_digest":"<hex>"}
+AssertionError [ERR_ASSERTION]: the approval says what it takes back
++ actual - expected
+
++ []
+- [
+-   [
+-     'exec-<id>',
+-     '1500'
+-   ],
+-   [
+-     'fee-<id>',
+-     '12'
+-   ]
+- ]
 ```
 
 ## U231 — A reconstructed refund does not use its original payment's remainder
@@ -5314,7 +5344,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › what the order rested on must be in the ledger again: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /is not released in the ledger/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /is not released in the ledger/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U233 — A reconstructed order gets a new id
@@ -7224,7 +7254,7 @@ Edits:
 Probe `tests/postgres/debit-corrections.test.ts` › another person approves the exact digest, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /corrected after the proposal/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /corrected after the proposal/, got VR412: approve_debit_correction: VR412 the debit was taken back after the proposal, and it is in another journal now; propose again
 ```
 
 ## U356 — A payment stays executed by a debit of another amount
@@ -14295,7 +14325,7 @@ Edits:
 
 - `vr.recorded_as_said: /* UNSAFE: both name the same execution */`
 
-Held: an instruction keeps the name that the processor knows it by, and an order whose debit is booked as an unexplained one is not reconstructed (0036), so what names the same execution names the same payment.
+Held: an instruction keeps the name that the processor knows it by, and what is booked as an unexplained debit is taken back before its order comes back (0078), so what names the same execution names the same payment.
 
 Probe `tests/postgres/held-books.test.ts` › evidence of what is recorded already is answered while the book is held: **passed**
 
@@ -26927,4 +26957,326 @@ Probe `tests/postgres/restored-books.test.ts` › only the gateway of the mercha
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR422 /an epoch that is far ahead of these books/, but the command succeeded: {"lost":1,"known":false,"show_earlier":true,"authority_epoch":"1","control_version":2,"execution_state":"PAUSED"}
+```
+
+## U1304 — A debit is taken back, and nobody asks about it again
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.withdraw_debits: WHERE false; -- UNSAFE: its evidence stays done`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+Error [KernelError]: approve_order_reconstruction: VR500 debit exec-<id> was taken back, and the books do not show how or for which payment
+```
+
+## U1305 — Of a debit that is taken back only the first message is asked about again
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.withdraw_debits: x.observation_id IN (/* UNSAFE */ SELECT w.first_observation_id FROM vr.withdrawn_debit w WHERE w.proposal_id = p_proposal)`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   10,
+    9,
++   9
+  ]
+```
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a report that may still change waits for the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED never tried',
+    'EXECUTED never tried',
+-   'EXECUTED never tried'
+  ]
+```
+
+## U1306 — What says the same is opened before the debit is taken back, and what came meanwhile is not
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.withdraw_debits: UPDATE vr.inbox x SET state = 'OPEN', attempts = 0, tried_at = NULL, code = NULL, message = NULL -- UNSAFE: too early`
+- `vr.withdraw_debits: WHERE false; -- UNSAFE: not once more at the end`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a report that may still change waits for the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED never tried',
+    'EXECUTED never tried',
+-   'EXECUTED never tried'
+  ]
+```
+
+## U1307 — A message counts as known although what it repeats is being taken back
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.follow_observation: v_known := true; -- UNSAFE: the books said so a moment ago`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a report that may still change waits for the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED never tried',
+    'EXECUTED never tried',
+-   'EXECUTED never tried'
+  ]
+```
+
+## U1308 — Two people lift the stop before the books hold again what was taken back
+
+Mirrors the foundation's control: Validation strategy: "Missing order/config, lost receipt history, key loss and cloud restore remain fail-closed pending approved reconstruction and full drill".
+
+Edits:
+
+- `vr.withdraw_debits: SELECT m.tenant_id, j.book_id, 'RECOVERY_PENDING_DEBIT', m.first_observation_id, m.amount WHERE false -- UNSAFE: no incident`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /a debit that waited for its order is not in the ledger yet \(movement /, got VR423: propose_unfreeze: VR423 the kernel was never asked about evidence of this funding perimeter (observations: 10); it stays frozen until recognize_observation has answered
+```
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a report that may still change waits for the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /a debit that waited for its order is not in the ledger yet \(movement exec-<id>\)/, got VR423: propose_unfreeze: VR423 the kernel was never asked about evidence of this funding perimeter (observations: 1); it stays frozen until recognize_observation has answered
+```
+
+## U1309 — What is disputed again has the key of the journal that was taken back
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.external_debit_exception: THEN /* UNSAFE */ '' ELSE '' END;`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    M200: 8353n,
+    M220: 8n,
+    M230: 620n,
++   P100: 8351n,
+-   P100: 8060n,
+    P120: 8n,
+    P130: 620n,
++   X900: 2n
+-   X900: 293n
+  }
+```
+
+## U1310 — An order comes back beside a debit of it that two people have corrected
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.require_missing_order: false /* UNSAFE: whatever was corrected */`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › what two people have decided about it since stays: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /booked as an unexplained one, and it was corrected or came back since \(exec-<id>\): it is not taken back/, got 23505: approve_order_reconstruction: 23505 duplicate key value violates unique constraint "journal_reversed_once"
+```
+
+## U1311 — An order comes back beside a debit of it that came back itself
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.require_missing_order: false /* UNSAFE: whatever came back */`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › what two people have decided about it since stays: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /booked as an unexplained one, and it was corrected or came back since \(exec-<id>\): it is not taken back/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[{"amount":"200","movement_ref":"exec-<id>","reversal_journal_id":"<uuid>"}],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U1312 — A report that finance has rejected keeps an order from coming back
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.require_missing_order: x.debit_journal_id = m.journal_id /* UNSAFE: any report */)`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › what two people have decided about it since stays: **failed**
+
+```text
+Error [KernelError]: approve_order_reconstruction: VR412 a debit of this order was booked as an unexplained one, and it was corrected or came back since (exec-<id>): it is not taken back, and the order beside it would count it twice. A return that is only reported can be rejected first
+```
+
+## U1313 — What is taken back is available again, and the deficit that it had left stays
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.withdraw_debits: v_covers := 0; -- UNSAFE: the deficit is not looked at`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › its money is there for its order again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    M220: 20n,
+    M230: 10500n,
++   P100: 500n,
+    P120: 20n,
+    P130: 10500n,
++   X901: 500n
+  }
+```
+
+## U1314 — Only the first of several debits is taken back
+
+Mirrors the foundation's control: RB05: "Reconcile every affected funding/obligation position".
+
+Edits:
+
+- `vr.withdraw_debits: EXIT; -- UNSAFE: the others stay`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the approval says what it takes back
++ actual - expected
+
+  [
+    [
+      'exec-<id>',
+      '1500'
+    ],
+-   [
+-     'fee-<id>',
+-     '12'
+-   ]
+  ]
+```
+
+## U1315 — Every unexplained debit of the account is taken back for one payment
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.unexplained_debits: /* UNSAFE: whatever its name */`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only what has the name that the receipt gives: **failed**
+
+```text
+Error [KernelError]: approve_order_reconstruction: VR500 debit exec-<id> was taken back, and the books do not show how or for which payment
+```
+
+## U1316 — A debit of the same name through another account is taken back
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.unexplained_debits: /* UNSAFE: through whatever account */`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only what has the name that the receipt gives: **failed**
+
+```text
+Error [KernelError]: approve_order_reconstruction: 23503 insert or update on table "withdrawn_debit" violates foreign key constraint "withdrawn_debit_tenant_id_book_id_order_id_fkey"
+```
+
+## U1317 — Whoever writes the tables can remove a debit
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.guard_movement: IF TG_OP = 'DELETE' OR /* UNSAFE */ EXISTS (`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only what has the name that the receipt gives: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /external_movement is append-only: DELETE is not permitted/, but the command succeeded: {"command":"DELETE","rowCount":1,"rows":[]}
+```
+
+## U1318 — Whoever writes the tables can say that a debit was taken back
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.assert_withdrawn_debit: RETURN NULL; -- UNSAFE: nobody looks at it`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only what has the name that the receipt gives: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /was taken back, and the books do not show how or for which payment/, but the command succeeded: {"command":"COMMIT","rowCount":null,"rows":[]}
+```
+
+## U1319 — What takes a debit back has the time of the approval
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.withdraw_debits: ); -- UNSAFE: now`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only what has the name that the receipt gives: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    later: true,
+    linked: true,
++   same_event: false
+-   same_event: true
+  }
+```
+
+## U1320 — A correction that names a journal that was taken back is approved for the one that holds the debit now
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr_api.approve_debit_correction: IF false THEN -- UNSAFE: whatever holds it now`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a correction of it that was proposed before: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /taken back after the proposal, and it is in another journal now; propose again/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
 ```

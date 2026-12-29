@@ -13,12 +13,12 @@ import { describe, test } from 'node:test';
 import type pg from 'pg';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  adminFor, approveReconstruction, approveResume, approveUnfreeze, askAll, assertBookIntegrity, behindTheTriggers, beneficiary,
-  collect, copyDatabase, dispatch, dispatchReceipt, dropDatabase, executed, fee, financeFor, limitsOf, lowerLimits,
-  merchantWorld, nonZero,
-  notExecuted, observe, openEvidence, orderFacts, orderStates, payout, person, prefund, proposeReconstruction, proposeResume,
-  proposeUnfreeze, provisioner, recognize, rejectsWith, row, scalar, settle, sha, sleep, stopsAtCommit, uid, uuid, waitsForLock,
-  worldIn, type DispatchReceipt, type FinancePair, type MerchantWorld, type OrderFacts, type ReconstructionProposal,
+  adminFor, anotherAccount, approveReconstruction, approveResume, approveUnfreeze, askAll, assertBookIntegrity, behindTheTriggers, beneficiary, collect,
+  compareStatement, copyDatabase, debitStatement, dispatch, dispatchReceipt, dropDatabase, executed, exportStatement, fee, financeFor, integrate,
+  limitsOf, lowerLimits, merchantWorld, nonZero, notExecuted, observe, openEvidence, orderFacts, orderState, orderStates, payout, person, prefund,
+  proposeReconstruction, proposeResume, proposeReturn, proposeUnfreeze, provisioner, recognize, rejectsWith, reportReturn, row, scalar, settle, sha,
+  sleep, stopsAtCommit, uid, uuid, waitsForLock, worldIn, type CorrectedDebit, type DebitProposal, type DispatchReceipt, type Exported, type FinancePair,
+  type MerchantWorld, type OrderFacts, type Proposed, type ReconstructionProposal, type StatementLine,
 } from './harness.ts';
 
 interface Presented { outcome: string; receipt_id: string; book_frozen: boolean; replayed: boolean }
@@ -57,13 +57,13 @@ const recorded = (db: pg.Pool, orderId: string) => row(
 interface Restored {
   database: string; db: pg.Pool; w: MerchantWorld; f: FinancePair; prov: Kernel; epoch: string; recovery: Recovery;
 }
-async function restored(before?: (w: MerchantWorld) => Promise<unknown>): Promise<Restored> {
+async function restored(before?: (w: MerchantWorld, database: string) => Promise<unknown>): Promise<Restored> {
   const database = await copyDatabase('vr_restored');
   const db = adminFor(database);
   const w = await merchantWorld({ database });
   const f = await financeFor(w.tenant, database);
   await prefund(w, '10000');
-  await before?.(w);
+  await before?.(w, database);
   const prov = await provisioner(database);
   const epoch = await scalar('SELECT current_epoch::text FROM vr.authority_epoch', [], db);
   return { database, db, w, f, prov, epoch, recovery: await beginRecovery(prov) };
@@ -73,7 +73,7 @@ async function restored(before?: (w: MerchantWorld) => Promise<unknown>): Promis
 interface Lost { receipt: DispatchReceipt; facts: OrderFacts }
 async function lostOrder(r: Restored, o: {
   amount: string; feeCap?: string; refundOf?: { movementRef: string; payerRef: string }; merchantRef?: string;
-  providerExecutionId?: string;
+  providerExecutionId?: string; integration?: string;
 }): Promise<Lost> {
   const facts: OrderFacts = {
     p_direction: o.refundOf ? 'REFUND' : 'PAYOUT', p_merchant_ref: o.merchantRef ?? `ref-${uid()}`,
@@ -85,14 +85,14 @@ async function lostOrder(r: Restored, o: {
     ...ids, perimeter_id: r.w.perimeter, direction: facts.p_direction, amount: o.amount, fee_cap: facts.p_fee_cap,
     asset_id: r.w.asset, beneficiary_digest: o.refundOf?.payerRef ?? facts.p_beneficiary_digest,
     method: facts.p_method ?? 'ORIGINAL_SOURCE', authorization_epoch: Number(r.epoch),
-    original_movement_ref: facts.p_original_movement_ref,
+    original_movement_ref: facts.p_original_movement_ref, ...(o.integration ? { integration: o.integration } : {}),
   })], r.db);
   return {
     facts,
     receipt: {
       p_receipt_ref: `receipt-${uid()}`, p_perimeter_id: r.w.perimeter, p_order_id: uuid(),
       p_instruction_id: ids.instruction_id, p_provider_execution_id: ids.provider_execution_id, p_amount: o.amount,
-      p_payload_digest: digest, p_authorization_epoch: r.epoch,
+      p_payload_digest: digest, p_authorization_epoch: r.epoch, ...(o.integration ? { p_integration: o.integration } : {}),
     },
   };
 }
@@ -584,25 +584,6 @@ describe('reconstruction of an order the backup lacks', () => {
     assert.deepEqual(await orderStates(db, lost.receipt.p_order_id), { order: 'UNKNOWN', instruction: 'UNKNOWN', principal: 'IN_FLIGHT' });
   });
 
-  test('a debit that was booked as an unexplained one before the recovery is not counted twice: its order does not come back, '
-     + 'and the perimeter stays frozen', async () => {
-    const ids = { paid: uuid(), fee: uuid() };
-    const r = await restored(async (w) => {
-      assert.equal((await executed(w, ids.paid, '1500')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
-      assert.equal((await fee(w, ids.fee, '12')).outcome, 'UNKNOWN_IDENTITY_FEE');
-    });
-    const { db, w, f, prov } = r;
-    const before = await nonZero(w.book, db);
-    for (const provider of [ids.paid, ids.fee]) {
-      const lost = await lostOrder(r, { amount: '1500', feeCap: '20', providerExecutionId: provider });
-      await rejectsWith(proposeReconstruction(f.makerA, await missing(r, lost), lost.facts), 'VR412',
-        /already booked as an unexplained one; its reconstruction would count it twice/);
-    }
-    await completeInventory(prov, r.recovery, 2);
-    await rejectsWith(proposeUnfreeze(w), 'VR423', /two people in finance reconstruct the order/);
-    assert.deepEqual([await orders(db, w.book), await nonZero(w.book, db)], [0, before]);
-  });
-
   test('evidence and an approval at the same time cannot miss each other, nor can two books that take one reference', async () => {
     const r = await restored();
     const { database, db, w, f, prov } = r;
@@ -703,5 +684,322 @@ describe('reconstruction of an order the backup lacks', () => {
     assert.deepEqual([await orders(db, w.book), await orders(db, book)], [4, 1], 'the sixth and the fourth are not back');
     await assertBookIntegrity(w.book, db);
     await assertBookIntegrity(book, db);
+  });
+});
+
+/** What the processor says of a payment: a debit or a fee, and through which channel. */
+type Said = { of: number; assertion: 'EXECUTED' | 'FEE'; amount: string; movementRef: string; source?: 'STATEMENT' };
+
+describe('a debit that is heard before anybody knows that its payment is missing', () => {
+  const movements = async (db: pg.Pool, book: string) => (await db.query<{ x: string }>(
+    `SELECT m.movement_ref || ' ' || m.amount || ' ' || m.classification || ' ' || coalesce(i.order_id::text, 'of no payment') AS x
+       FROM vr.external_movement m JOIN vr.journal j USING (journal_id) LEFT JOIN vr.execution_instruction i USING (instruction_id)
+      WHERE j.book_id = $1 AND m.direction = 'DEBIT' ORDER BY m.movement_ref`, [book])).rows.map((r) => r.x);
+  const kinds = async (db: pg.Pool, book: string, kind: string) => scalar<number>(
+    'SELECT count(*)::int FROM vr.journal WHERE book_id = $1 AND journal_kind = $2', [book, kind], db);
+  const tell = async (w: MerchantWorld, x: Pick<Said, 'amount' | 'movementRef' | 'source'> & { name: string; assertion?: Said['assertion'] }) => {
+    const { name, assertion = 'EXECUTED', ...said } = x;
+    const id = await observe(w, { ...said, assertion, providerExecutionId: name });
+    return { id, answer: (await recognize(w, id)).result?.outcome };
+  };
+  /** Finance puts the payment back; what the approval says of the debits that it took back. */
+  const putBack = async (r: Restored, lost: Lost, receipt: string) =>
+    (await approveReconstruction(r.f.checkerB, await proposeReconstruction(r.f.makerA, receipt, lost.facts))).taken_back;
+
+  test('a debit that was booked as an unexplained one before the recovery is taken back when its order comes back: the books end as if it had '
+     + 'waited, whatever the processor had taken', async () => {
+    const backup = await copyDatabase('vr_backup');
+    const w = await merchantWorld({ database: backup });
+    await prefund(w, '10000');
+    const paid = await collect(w, '1000');
+    const epoch = await scalar('SELECT current_epoch::text FROM vr.authority_epoch', [], adminFor(backup));
+    const from = { w, db: adminFor(backup), epoch } as Restored;
+    const lost = [
+      await lostOrder(from, { amount: '1500', feeCap: '20' }), await lostOrder(from, { amount: '400', feeCap: '5', refundOf: paid }),
+      await lostOrder(from, { amount: '300', feeCap: '3' }), await lostOrder(from, { amount: '200', feeCap: '2' }),
+      await lostOrder(from, { amount: '100', feeCap: '1' }), await lostOrder(from, { amount: '50', feeCap: '4' }),
+      await lostOrder(from, { amount: '70' }),
+    ];
+    const line = (n: string) => `${n}-${uid()}`;
+    const [whole, twice, over] = [line('exec'), line('exec'), line('fee')];
+    const said: Said[] = [
+      { of: 0, assertion: 'EXECUTED', amount: '1500', movementRef: whole },                      // executed, and its fee,
+      { of: 0, assertion: 'FEE', amount: '12', movementRef: line('fee') },
+      { of: 0, assertion: 'EXECUTED', amount: '1500', movementRef: whole, source: 'STATEMENT' }, // told once more by the statement
+      { of: 1, assertion: 'EXECUTED', amount: '400', movementRef: line('exec') },                // a refund, and no word of its fee
+      { of: 2, assertion: 'FEE', amount: '3', movementRef: line('fee') },                        // only a fee
+      { of: 3, assertion: 'EXECUTED', amount: '190', movementRef: line('exec') },                // another amount than was sent
+      { of: 4, assertion: 'EXECUTED', amount: '100', movementRef: twice },                       // executed, and debited once more
+      { of: 4, assertion: 'EXECUTED', amount: '100', movementRef: line('exec') },
+      { of: 5, assertion: 'FEE', amount: '6', movementRef: over },                               // a fee above its cap, and another one
+      { of: 5, assertion: 'FEE', amount: '1', movementRef: line('fee') },
+    ];
+    const names = lost.map((l) => l.receipt.p_provider_execution_id);
+    // Two copies of the same books. In one the processor's word comes before anybody has noticed that they are old, in the other after that.
+    const books = [];
+    for (const early of [true, false]) {
+      const database = await copyDatabase(early ? 'vr_early' : 'vr_late', backup);
+      const db = adminFor(database);
+      const mine = await worldIn(w, database);
+      const prov = await provisioner(database);
+      const hear = async () => { const x = []; for (const s of said) x.push((await tell(mine, { ...s, name: names[s.of]! })).answer); return x; };
+      const heard = early ? await hear() : [];
+      if (early) {
+        assert.deepEqual([heard.filter((x) => x === 'UNKNOWN_IDENTITY_DEBIT').length, heard.filter((x) => x === 'UNKNOWN_IDENTITY_FEE').length, heard[2]],
+          [5, 4, 'ALREADY_RECORDED']);
+        assert.deepEqual(await nonZero(w.book, db), { P100: 8688n, M200: 11000n, X900: 2312n }, 'money that left, and nobody here knows why');
+      }
+      const r: Restored = { database, db, w: mine, prov, epoch, f: await financeFor(w.tenant, database), recovery: await beginRecovery(prov) };
+      if (!early) assert.deepEqual(await hear(), said.map(() => 'PENDING_RECONSTRUCTION'));
+      const receipts = [];
+      for (const l of lost) receipts.push(await missing(r, l));
+      await completeInventory(prov, r.recovery, lost.length);
+      await approveResume(r.f.checkerB, await proposeResume(mine));
+      await rejectsWith(proposeUnfreeze(mine), 'VR423', /two people in finance reconstruct the order/);
+      for (const [n, l] of lost.entries()) {
+        const mineOnly = [...new Map(said.filter((s) => s.of === n).map((s) => [s.movementRef, s.amount]))];
+        const back = await putBack(r, l, receipts[n]!);
+        assert.deepEqual(back.map((x) => [x.movement_ref, x.amount]), early ? mineOnly : [], 'the approval says what it takes back');
+        for (const x of back) assert.equal(await scalar('SELECT journal_kind FROM vr.journal WHERE journal_id = $1', [x.reversal_journal_id], db), 'X04');
+      }
+      // Nothing is counted twice, and nobody lifts the stop before the books hold each of them again.
+      assert.deepEqual([await nonZero(w.book, db), await movements(db, w.book)],
+        [{ P100: 8345n, P120: 35n, P130: 2620n, M200: 8345n, M220: 35n, M230: 2620n }, []]);
+      assert.deepEqual([(await openEvidence(mine, db)).length, await kinds(db, w.book, 'X04')], [said.length, early ? 9 : 0]);
+      await rejectsWith(proposeUnfreeze(mine), 'VR423', /a debit that waited for its order is not in the ledger yet \(movement /);
+      assert.deepEqual(await askAll(mine), said.map(() => 'ACTED'));
+      assert.deepEqual(await openEvidence(mine, db), []);
+      const merchant = [];
+      const untimed = (x: unknown) => JSON.stringify(x).replace(/"\d{4}-\d\d-\d\dT[^"]*"/g, '"<time>"')
+        .replace(/"age_seconds":\d+/g, '"age_seconds":"<age>"');
+      for (const l of lost) {
+        // What stays on record is told by reference: in one copy also that nobody knew the debit at first.
+        const { exception_refs, ...told } = await mine.api.call<Record<string, unknown>>('payment_status', [l.receipt.p_order_id]);
+        assert.equal((exception_refs as string[]).length > 0, l !== lost.at(-1));
+        merchant.push(untimed(told));
+      }
+      const days = await row<{ from: string; to: string }>('SELECT (vr.utc_day(now()) - 1)::text AS "from", vr.utc_day(now())::text AS "to"', [], db);
+      for (const question of ['merchant_fees', 'payment_figures'] as const) merchant.push(untimed(await mine.api.call(question, [days.from, days.to])));
+      merchant.push(untimed(await mine.api.call('merchant_position', [])));
+      books.push({
+        balances: await nonZero(w.book, db), movements: await movements(db, w.book), refunded: await refunded(db, paid.movementRef), merchant,
+        disputed: (await db.query<{ x: string }>(`SELECT kind || ' ' || amount || ' ' || order_id AS x FROM vr.financial_incident
+          WHERE book_id = $1 AND order_id IS NOT NULL ORDER BY 1`, [w.book])).rows.map((x) => x.x),
+        // A debit that is disputed again has a journal of its own, and its key says from which message.
+        orders: JSON.parse(JSON.stringify(await Promise.all(lost.map((l) => recorded(db, l.receipt.p_order_id))))
+          .replace(new RegExp(`(exception:${w.perimeter}:[a-z]+-[0-9a-f]{12}):[0-9a-f-]{36}`, 'g'), '$1')) as unknown,
+      });
+      await approveUnfreeze(r.f.checkerB, await proposeUnfreeze(mine));
+      await payout(mine, { amount: '100' });
+      await assertBookIntegrity(w.book, db);
+    }
+    assert.deepEqual(books[0]!.balances, { P100: 8060n, P120: 8n, P130: 620n, M200: 8353n, M220: 8n, M230: 620n, X900: 293n });
+    assert.deepEqual(books[0], books[1], 'both know the same, and it does not matter when they heard it');
+  });
+
+  test('its money is there for its order again, after the deficit that it had left; and if that order was paid from a credit that the books lack, '
+     + 'nothing is taken back before they have it', async () => {
+    const [name, movementRef] = [uuid(), `exec-${uid()}`];
+    const r = await restored((w) => tell(w, { name, amount: '10500', movementRef }));
+    const { db, w, f } = r;
+    assert.deepEqual(await nonZero(w.book, db), { M200: 10000n, X900: 10500n, X901: 500n });
+    const lost = await lostOrder(r, { amount: '10500', feeCap: '20', providerExecutionId: name });
+    const proposal = await proposeReconstruction(f.makerA, await missing(r, lost), lost.facts);
+    const held = async () => [await nonZero(w.book, db), await movements(db, w.book), await kinds(db, w.book, 'X04'), await openEvidence(w, db)];
+    const before = await held();
+    await rejectsWith(approveReconstruction(f.checkerB, proposal), 'VR402', /has 10000 available and the order had reserved 10520/);
+    assert.deepEqual(await held(), before, 'a refused approval takes nothing back');
+    await prefund(w, '520');
+    assert.deepEqual((await approveReconstruction(f.checkerB, proposal)).taken_back.map((x) => x.movement_ref), [movementRef]);
+    assert.deepEqual(await nonZero(w.book, db), { P120: 20n, P130: 10500n, M220: 20n, M230: 10500n });
+    assert.deepEqual(await askAll(w), ['ACTED']);
+    assert.deepEqual(await nonZero(w.book, db), { P120: 20n, M220: 20n });
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('what two people have decided about it since stays: its order does not come back beside it, unless what came back of it was only '
+     + 'reported, and finance rejects that', async () => {
+    const debits = ['100', '200', '300'].map((amount) => ({ amount, provider_execution_id: uuid(), debit: `exec-${uid()}` }));
+    const r = await restored(async (w) => {
+      for (const d of debits) await tell(w, { name: d.provider_execution_id, amount: d.amount, movementRef: d.debit });
+    });
+    const { db, w, f } = r;
+    const lost = [];
+    for (const d of debits) lost.push(await lostOrder(r, { amount: d.amount, providerExecutionId: d.provider_execution_id }));
+    const proposals = [];
+    for (const l of lost) proposals.push(await proposeReconstruction(f.makerA, await missing(r, l), l.facts));
+    // One was corrected, one came back, and somebody has said that the third one came back.
+    const [corrected, returned, reported] = debits as [typeof debits[0], typeof debits[0], typeof debits[0]];
+    const k = await f.makerA.call<Proposed>('propose_debit_correction', [await debitStatement(w, corrected, '90'), 'the statement shows another debit', 600]);
+    await f.checkerB.call('approve_debit_correction', [k.proposal_id, k.payload_digest]);
+    const back = await proposeReturn(w, f.makerA, returned);
+    await f.checkerB.call('approve_payment_reversal', [back.proposal_id, back.payload_digest]);
+    const line = `return-${uid()}`;
+    const said = await reportReturn(w, reported, { movementRef: line });
+    const before = [await nonZero(w.book, db), await movements(db, w.book)];
+    assert.deepEqual(before[0], { P100: 9610n, M200: 10000n, X900: 390n });
+    for (const [n, d] of debits.entries()) {
+      const decided = new RegExp(`booked as an unexplained one, and it was corrected or came back since \\(${d.debit}\\): it is not taken back`);
+      await rejectsWith(approveReconstruction(f.checkerB, proposals[n]!), 'VR412', decided);
+      await rejectsWith(proposeReconstruction(f.makerA, await missing(r, { ...lost[n]!, receipt: { ...lost[n]!.receipt, p_receipt_ref: `receipt-${uid()}` } }),
+        lost[n]!.facts), 'VR412', decided);
+    }
+    assert.deepEqual([await nonZero(w.book, db), await movements(db, w.book)], before);
+    await f.makerA.call('reject_reversal_evidence', [said.reversal_id, 'the payment that it speaks of comes back first']);
+    assert.deepEqual((await approveReconstruction(f.checkerB, proposals[2]!)).taken_back.map((x) => x.movement_ref), [reported.debit]);
+    assert.equal((await recognize(w, (await scalar<string>(`SELECT o.observation_id FROM vr.observation o JOIN vr.inbox x USING (observation_id)
+      WHERE o.movement_ref = $1 AND x.state = 'OPEN'`, [reported.debit], db)))).result?.outcome, 'EXECUTED');
+    // Now it is the return of a payment.
+    const again = await reportReturn(w, reported, { movementRef: line, source: 'STATEMENT' });
+    assert.deepEqual([again.order_id, again.debit_class, again.state], [lost[2]!.receipt.p_order_id, 'EXECUTION', 'VALIDATING']);
+    const [first, second] = lost.map((l) => `order ${l.receipt.p_order_id} of receipt [^,]*`);
+    await rejectsWith(proposeUnfreeze(w), 'VR423', new RegExp(`missing from the ledger \\(${first}, ${second}`));
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('a correction of it that was proposed before is not one of what holds it afterwards', async () => {
+    const paid = { amount: '100', provider_execution_id: uuid(), debit: `exec-${uid()}` };
+    let first = '';
+    const r = await restored(async (w) => { first = (await tell(w, { name: paid.provider_execution_id, amount: '100', movementRef: paid.debit })).id; });
+    const { db, w, f } = r;
+    const lost = await lostOrder(r, { amount: '100', feeCap: '2', providerExecutionId: paid.provider_execution_id });
+    const order = lost.receipt.p_order_id;
+    const statement = await debitStatement(w, paid, '90');
+    const propose = () => f.makerA.call<DebitProposal>('propose_debit_correction', [statement, 'the statement shows another debit', 600]);
+    const approve = (p: DebitProposal) => f.checkerB.call<CorrectedDebit>('approve_debit_correction', [p.proposal_id, p.payload_digest]);
+    const before = await propose();
+    assert.deepEqual([before.order_id, before.outcome], [null, 'UNKNOWN_IDENTITY_DEBIT']);
+    assert.equal((await putBack(r, lost, await missing(r, lost))).length, 1);
+    await rejectsWith(approve(before), 'VR412', /no debit is recorded for this line; recognise it instead/);
+    assert.equal((await recognize(w, first)).result?.outcome, 'EXECUTED');
+    await rejectsWith(approve(before), 'VR412', /taken back after the proposal, and it is in another journal now; propose again/);
+    assert.equal(await orderState(order, db), 'EXECUTED');
+    // Proposed again, it says whose debit it is, and that the result of a payment is unknown afterwards.
+    const after = await propose();
+    assert.deepEqual([after.order_id, after.outcome], [order, 'AMOUNT_MISMATCH']);
+    assert.equal((await approve(after)).order_state, 'UNKNOWN');
+    assert.deepEqual(await nonZero(w.book, db), { P100: 9808n, P120: 2n, P130: 100n, M200: 9898n, M220: 2n, M230: 100n, X900: 90n });
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('a statement that agreed with the books while nobody could explain the debit agrees with them afterwards, and so does the next one', async () => {
+    const [name, movementRef] = [uuid(), `exec-${uid()}`];
+    let shown!: Exported;
+    const r = await restored(async (w, database) => {
+      await tell(w, { name, amount: '1500', movementRef });
+      const db = adminFor(database);
+      const lines = (await db.query<StatementLine>(
+        `SELECT m.movement_ref, o.assertion AS event_type, m.direction, m.amount::text, o.provider_execution_id::text AS related_ref
+           FROM vr.external_movement m JOIN vr.observation o ON o.observation_id = m.first_observation_id WHERE m.perimeter_id = $1 ORDER BY m.db_seq`,
+        [w.perimeter])).rows;
+      shown = await exportStatement(w, lines.map((l) => ({ ...l, related_ref: l.related_ref ?? undefined })), { db });
+      assert.deepEqual([lines.length, (await compareStatement(w, shown)).state, await openEvidence(w, db)], [2, 'MATCHED', []]);
+    });
+    const { db, w, f, prov } = r;
+    const lost = await lostOrder(r, { amount: '1500', feeCap: '20', providerExecutionId: name });
+    assert.equal((await putBack(r, lost, await missing(r, lost))).length, 1);
+    await rejectsWith(compareStatement(w, shown), 'VR412', /which this statement shows, is open and no answer to it is kept/);
+    assert.deepEqual([await askAll(w), await openEvidence(w, db)], [['ACTED'], []]);
+    const next = await exportStatement(w, [], { from: shown.to, opening: shown.closing, db });
+    for (const s of [shown, next]) assert.equal((await compareStatement(w, s)).state, 'MATCHED');
+    await completeInventory(prov, r.recovery, 1);
+    await approveResume(f.checkerB, await proposeResume(w));
+    await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('only what has the name that the receipt gives, through its account, is taken back; and nothing else takes a movement away, whoever writes it',
+       async () => {
+    const [name, mine, there, unknown] = [uuid(), `exec-${uid()}`, `exec-${uid()}`, `exec-${uid()}`];
+    let other!: MerchantWorld;
+    const r = await restored(async (w, database) => {
+      other = await anotherAccount(w, { prov: await provisioner(database) });
+      await tell(w, { name, amount: '1500', movementRef: mine });
+      await tell(other, { name, amount: '1500', movementRef: there });
+      await tell(w, { name: uuid(), amount: '77', movementRef: unknown });
+    });
+    const { db, w } = r;
+    const lost = await lostOrder(r, { amount: '1500', feeCap: '20', providerExecutionId: name });
+    const back = await putBack(r, lost, await missing(r, lost));
+    assert.deepEqual(back.map((x) => x.movement_ref), [mine]);
+    assert.deepEqual([await movements(db, w.book), await movements(db, other.book)],
+      [[`${unknown} 77 EXCEPTION of no payment`], [`${there} 1500 EXCEPTION of no payment`]]);
+    assert.deepEqual(await row(`SELECT movement_ref, amount::text, order_id, reversal_journal_id FROM vr.withdrawn_debit WHERE tenant_id = $1`, [w.tenant], db),
+      { movement_ref: mine, amount: '1500', order_id: lost.receipt.p_order_id, reversal_journal_id: back[0]!.reversal_journal_id });
+    assert.deepEqual(await row(`SELECT x.reverses_journal_id = j.journal_id AS linked, x.occurred_at = j.occurred_at AS same_event,
+        x.recorded_at > j.recorded_at AS later FROM vr.withdrawn_debit w JOIN vr.journal j ON j.journal_id = w.journal_id
+        JOIN vr.journal x ON x.journal_id = w.reversal_journal_id`, [], db),
+      { linked: true, same_event: true, later: true });
+
+    for (const [sql, what] of [['DELETE FROM vr.external_movement WHERE movement_ref = $1', 'DELETE'],
+                               ['UPDATE vr.external_movement SET amount = 1 WHERE movement_ref = $1', 'UPDATE']] as const) {
+      await rejectsWith(db.query(sql, [unknown]), 'VR500', new RegExp(`external_movement is append-only: ${what} is not permitted`));
+    }
+    // Somebody writes that another debit was taken back for the same payment.
+    const c = await db.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`INSERT INTO vr.withdrawn_debit (perimeter_id, movement_ref, tenant_id, book_id, order_id, proposal_id, amount, first_observation_id,
+                                                     journal_id, reversal_journal_id, recorded_at)
+        SELECT m.perimeter_id, m.movement_ref, m.tenant_id, d.book_id, d.order_id, d.proposal_id, m.amount, m.first_observation_id, m.journal_id,
+               (SELECT j.journal_id FROM vr.journal j WHERE j.order_id = d.order_id ORDER BY j.db_seq LIMIT 1), m.recorded_at
+          FROM vr.external_movement m, vr.withdrawn_debit d WHERE m.movement_ref = $1`, [unknown]);
+      assert.equal((await c.query('DELETE FROM vr.external_movement WHERE movement_ref = $1', [unknown])).rowCount, 1);
+      await rejectsWith(c.query('COMMIT'), 'VR500', /was taken back, and the books do not show how or for which payment/);
+    } finally {
+      c.release(true);
+    }
+    await assertBookIntegrity(w.book, db);
+    await assertBookIntegrity(other.book, db);
+  });
+
+  test('a report that may still change waits for the statement, and its line is heard also if it comes while the debit is taken back', async () => {
+    const [name, movementRef, integration] = [uuid(), `exec-${uid()}`, `fake-processor/v3/${uid()}`];
+    const r = await restored(async (w, database) => {
+      await integrate(await provisioner(database), w.processorParty, w.asset, { integration, answers: { EXECUTION_IS_FINAL: 'NO' } });
+      await tell(w, { name, amount: '1500', movementRef });
+    });
+    const { database, db, w, f, prov } = r;
+    const lost = await lostOrder(r, { amount: '1500', feeCap: '20', providerExecutionId: name, integration });
+    const proposal = await proposeReconstruction(f.makerA, await missing(r, lost), lost.facts);
+    await completeInventory(prov, r.recovery, 1);
+    await approveResume(f.checkerB, await proposeResume(w));
+
+    // One message is being recorded when the approval comes, and one comes while the approval is made. Both say what the books hold.
+    const line = (m: MerchantWorld, source: 'STATUS_QUERY' | 'STATEMENT') =>
+      observe(m, { source, assertion: 'EXECUTED', amount: '1500', providerExecutionId: name, movementRef });
+    const [slow, second] = [await stopsAtCommit('evidence', w.tenant, null, database),
+                            await stopsAtCommit('finance', w.tenant, await person('finance-c', database), database)];
+    try {
+      const asked = line({ ...w, evidence: slow.k }, 'STATUS_QUERY');
+      await Promise.race([slow.atCommit, asked]);
+      const approving = approveReconstruction(second.k, proposal);
+      approving.catch(() => undefined);
+      await waitsForLock(second.k);
+      slow.release();
+      await asked;
+      await Promise.race([second.atCommit, approving]);
+      const shown = line(w, 'STATEMENT');
+      await waitsForLock(w.evidence);
+      second.release();
+      assert.deepEqual((await approving).taken_back.map((x) => x.movement_ref), [movementRef]);
+      await shown;
+    } finally {
+      slow.release();
+      second.release();
+    }
+    assert.deepEqual(await openEvidence(w, db), ['EXECUTED never tried', 'EXECUTED never tried', 'EXECUTED never tried']);
+    const waiting = (await db.query<{ id: string }>(`SELECT observation_id AS id FROM vr.observation
+      WHERE provider_execution_id = $1 AND source <> 'STATEMENT' ORDER BY received_at`, [name])).rows;
+    for (const { id } of waiting) {
+      const a = await recognize(w, id);
+      assert.deepEqual([a.outcome, a.refused?.code], ['WAITS', 'VR412'], 'what the processor says of it may still change');
+    }
+    await rejectsWith(proposeUnfreeze(w), 'VR423', new RegExp(`a debit that waited for its order is not in the ledger yet \\(movement ${movementRef}\\)`));
+    assert.deepEqual(await askAll(w), ['WAITS', 'WAITS', 'ACTED']);
+    assert.deepEqual([await askAll(w), await openEvidence(w, db)], [['ACTED', 'ACTED'], []]);
+    assert.deepEqual(await nonZero(w.book, db), { P100: 8480n, P120: 20n, M200: 8480n, M220: 20n });
+    await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
+    await assertBookIntegrity(w.book, db);
   });
 });

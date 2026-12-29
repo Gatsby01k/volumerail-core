@@ -747,6 +747,8 @@ export const orderFacts = (db: pg.Pool, orderId: string): Promise<OrderFacts> =>
 export interface ReconstructionProposal extends Proposed { order_id: string; amount: string; fee_cap: string }
 export interface Reconstructed {
   order_id: string; instruction_id: string; state: string; reserve_journal_id: string; dispatch_journal_id: string;
+  /** Debits that were heard before their payment came back, and were booked as unexplained ones (0078). */
+  taken_back: { movement_ref: string; amount: string; reversal_journal_id: string }[];
 }
 export const proposeReconstruction = (k: Kernel, receiptId: string, facts: OrderFacts, ttlSeconds = 600) =>
   k.call<ReconstructionProposal>('propose_order_reconstruction', {

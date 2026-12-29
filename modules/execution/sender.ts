@@ -71,8 +71,9 @@ export interface DispatchStore {
   lastKey(id: string): Promise<LastKey | null>;
   /** Writes a new key behind the last one that the sender has seen. False, and nothing is written, if there is another by now. */
   writeKey(id: string, key: string, last: string | null): Promise<boolean>;
-  /** Marks a key as used, and with the first one of a payment or a request that this has left through the account. False, and nothing is written,
-   *  if it was marked already: the request of another sender may have left. */
+  /** Marks a key as used, and with the first one of a payment or a request that this has left through the account. If that takes two steps the
+   *  mark comes last: after a crash between them what is marked already would be sent later under another key, and have no place among what has
+   *  left. False if the key was marked already: the request of another sender may have left. */
   useKey(id: string, key: string, as: SentAs): Promise<boolean>;
   /** What has left last through an account for the first time, at most so many, without the very last `skip`. What is sent again has its old
    *  place: otherwise the repetitions of a bad hour would hide what the books lack. */

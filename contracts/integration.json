@@ -183,7 +183,8 @@
       "The sender shows what has left last through the account: at least as many as it has senders at work at once, for one of them may write down first what the kernel permitted last.",
       "It shows them before it asks for a send, and now and then if it has nothing to send. As long as the answer says so (show_earlier) and there are any, it shows as many that left before them.",
       "It shows them once more when the kernel has permitted a send and nothing has left yet, and what is about to leave with them. That stays if the books do not know of it, or if their epoch is no longer the one of its payload.",
-      "What is sent again keeps its place among them: otherwise the repetitions of a bad hour would hide what the books lack."
+      "What is sent again keeps its place among them: otherwise the repetitions of a bad hour would hide what the books lack.",
+      "What is about to leave gets its place among them before its key is marked as used, or in one step with that. If the sender dies between the two, nothing has left, and whoever goes on finds the key unused. The other way round it would be sent later under another key, and after a restore nothing would show that the books lack it."
     ]
   },
   "events": "contracts/events.json"

@@ -27,25 +27,26 @@ interface Integration {
 }
 interface Events { events: Record<string, { resource: string; schema_version: number }> }
 
-/** For each name, the commands that reach a function which asks for it: through the functions that they call and the triggers of the
- *  tables that they write to. Provisioning records the answers and is left out. */
+/** For each name, the commands that reach a function which asks for it: through the functions that they call and the triggers that what they
+ *  write to a table sets off. Provisioning records the answers and is left out. */
 async function commandsAsking(names: string[]): Promise<Map<string, string[]>> {
   const functions = (await admin.query<{ name: string; body: string }>(
     `SELECT n.nspname || '.' || p.proname AS name, pg_get_functiondef(p.oid) AS body
        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN ('vr', 'vr_api') AND p.prokind = 'f'`)).rows;
   const bodies = new Map<string, string>();
   for (const f of functions) bodies.set(f.name, (bodies.get(f.name) ?? '') + f.body.replace(/--.*$/gm, ''));
-  const triggers = (await admin.query<{ on: string; runs: string }>(
-    `SELECT 'vr.' || c.relname AS on, 'vr.' || p.proname AS runs FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-       JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = c.relnamespace
+  const triggers = (await admin.query<{ on: string; runs: string; after: string[] }>(
+    `SELECT 'vr.' || c.relname AS on, 'vr.' || p.proname AS runs,
+            ARRAY(SELECT e.what FROM (VALUES (4, 'INSERT INTO'), (8, 'DELETE FROM'), (16, 'UPDATE')) AS e (bit, what) WHERE t.tgtype & e.bit > 0) AS after
+       FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'vr' AND NOT t.tgisinternal`)).rows;
   const reached = (name: string, seen = new Set<string>()): Set<string> => {
     const body = bodies.get(name);
     if (body === undefined || seen.has(name)) return seen;
     seen.add(name);
     for (const [, f] of body.matchAll(/\b(vr(?:_api)?\.\w+)\s*\(/g)) reached(f!, seen);
-    for (const [, table] of body.matchAll(/\b(?:INSERT INTO|UPDATE|DELETE FROM)\s+(vr\.\w+)/g)) {
-      for (const t of triggers) if (t.on === table) reached(t.runs, seen);
+    for (const [, what, table] of body.matchAll(/\b(INSERT INTO|UPDATE|DELETE FROM)\s+(vr\.\w+)/g)) {
+      for (const t of triggers) if (t.on === table && t.after.includes(what!)) reached(t.runs, seen);
     }
     return seen;
   };

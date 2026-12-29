@@ -363,6 +363,12 @@ const CREATION_RACE = { file: T.accessEvents, test: 'a tenant or a perimeter in 
 const PROPOSE_RECONSTRUCTION =
   'vr_api.propose_order_reconstruction(uuid,text,text,text,text,text,text,text,text,integer,uuid)';
 const APPROVE_RECONSTRUCTION = 'vr_api.approve_order_reconstruction(uuid,text)';
+const TAKE_BACK = 'vr.withdraw_debits(uuid,vr.recovery_receipt)';
+const UNEXPLAINED = 'vr.unexplained_debits(vr.recovery_receipt)';
+const MISSING_ORDER = 'vr.require_missing_order(vr.recovery_receipt)';
+const DEBIT_EXCEPTION = 'vr.external_debit_exception(uuid,uuid,numeric,text,text,uuid,uuid,timestamptz)';
+const LINKED_CORRECTION = 'Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and '
+                        + 'actual recorded time"';
 const RECONSTRUCTION_DIGEST = 'vr.reconstruction_digest(vr.approval_proposal)';
 const AWAIT_RECONSTRUCTION = 'vr.await_reconstruction(vr.book,vr.observation)';
 const RECOGNIZE_EXECUTION = 'vr_api.recognize_execution(uuid)';
@@ -374,6 +380,10 @@ const RESTED_ON = { file: T.orderReconstruction, test: 'what the order rested on
 const WAITS = { file: T.orderReconstruction, test: 'a debit waits while its order may come back' };
 const EXACT = { file: T.orderReconstruction, test: 'the perimeter is unfrozen when the ledger holds exactly what each receipt' };
 const BOOKED = { file: T.orderReconstruction, test: 'a debit that was booked as an unexplained one before the recovery' };
+const MONEY_BACK = { file: T.orderReconstruction, test: 'its money is there for its order again' };
+const DECIDED_SINCE = { file: T.orderReconstruction, test: 'what two people have decided about it since stays' };
+const ONLY_ITS_NAME = { file: T.orderReconstruction, test: 'only what has the name that the receipt gives' };
+const STATEMENT_MEANWHILE = { file: T.orderReconstruction, test: 'a report that may still change waits for the statement' };
 const RECONSTRUCTION_RACE = { file: T.orderReconstruction, test: 'evidence and an approval at the same time cannot miss each other' };
 const MISSING_FACTS = 'Recovery targets: "recovery may require reconstructing missing facts from provider statements, '
                     + 'merchant records and immutable dispatch receipts"';
@@ -3988,10 +3998,9 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     property: 'A debit is counted once: its order does not come back beside the exception that already holds it',
     foundation: 'RB05: "Reconcile every affected funding/obligation position"',
     edits: [{
-      kind: 'function', fn: 'vr.require_missing_order(vr.recovery_receipt)',
-      find: '  IF EXISTS (SELECT 1 FROM vr.external_movement m JOIN vr.observation o ON o.observation_id = m.first_observation_id',
-      replace: '  -- UNSAFE: a debit booked as an exception is counted again by its order\n'
-             + '  IF false AND EXISTS (SELECT 1 FROM vr.external_movement m JOIN vr.observation o ON o.observation_id = m.first_observation_id',
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  PERFORM vr.withdraw_debits(p.proposal_id, r);',
+      replace: '  -- UNSAFE: a debit booked as an exception is counted again by its order',
     }],
     probes: [BOOKED],
     expect: 'killed',
@@ -9959,8 +9968,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     }],
     probes: [EVIDENCE_MEANWHILE, BOOKED],
     expect: 'held',
-    heldBy: 'an instruction keeps the name that the processor knows it by, and an order whose debit is booked as an unexplained one '
-          + 'is not reconstructed (0036), so what names the same execution names the same payment',
+    heldBy: 'an instruction keeps the name that the processor knows it by, and what is booked as an unexplained debit is taken back '
+          + 'before its order comes back (0078), so what names the same execution names the same payment',
   },
   {
     id: 'U701',
@@ -10726,8 +10735,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     edits: [{
       kind: 'function', fn: FOLLOW,
       find: `  INSERT INTO vr.inbox (observation_id, tenant_id, perimeter_id, received_at, state)
-  VALUES (NEW.observation_id, NEW.tenant_id, NEW.perimeter_id, NEW.received_at,
-          CASE WHEN vr.books_say_so(NEW) THEN 'DONE' ELSE 'OPEN' END);
+  VALUES (NEW.observation_id, NEW.tenant_id, NEW.perimeter_id, NEW.received_at, CASE WHEN v_known THEN 'DONE' ELSE 'OPEN' END);
 `,
       replace: `  -- UNSAFE: the observation is kept, that is enough
 `,
@@ -17517,6 +17525,213 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
       replace: 'IF false THEN -- UNSAFE: whatever a gateway has noted',
     }],
     probes: [{ file: T.restored, test: 'only the gateway of the merchant shows its notes' }],
+    expect: 'killed',
+  },
+  // A debit that was heard before its payment came back (0078).
+  {
+    id: 'U1304',
+    title: 'A debit is taken back, and nobody asks about it again',
+    property: 'Money that left is in the books, or its evidence is open',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: "   WHERE x.state <> 'CLOSED' AND x.observation_id IN (SELECT vr.debits_evidence(r, v_taken));",
+      replace: '   WHERE false; -- UNSAFE: its evidence stays done',
+    }],
+    probes: [BOOKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1305',
+    title: 'Of a debit that is taken back only the first message is asked about again',
+    property: 'Whichever message proves a debit is heard, also if another one came first',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: 'x.observation_id IN (SELECT vr.debits_evidence(r, v_taken))',
+      replace: 'x.observation_id IN (/* UNSAFE */ SELECT w.first_observation_id FROM vr.withdrawn_debit w WHERE w.proposal_id = p_proposal)',
+    }],
+    probes: [BOOKED, STATEMENT_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1306',
+    title: 'What says the same is opened before the debit is taken back, and what came meanwhile is not',
+    property: 'Whichever message proves a debit is heard, also if it comes while the debit is taken back',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: "v_taken text[] := '{}';\nBEGIN\n",
+      replace: "v_taken text[] := '{}';\nBEGIN\n"
+             + "  UPDATE vr.inbox x SET state = 'OPEN', attempts = 0, tried_at = NULL, code = NULL, message = NULL -- UNSAFE: too early\n"
+             + "   WHERE x.state <> 'CLOSED' AND x.observation_id IN (\n"
+             + '           SELECT vr.debits_evidence(r, ARRAY(SELECT u.movement_ref FROM vr.unexplained_debits(r) u)));\n',
+    }, {
+      kind: 'function', fn: TAKE_BACK, find: "   WHERE x.state <> 'CLOSED' AND x.observation_id IN (SELECT vr.debits_evidence(r, v_taken));",
+      replace: '   WHERE false; -- UNSAFE: not once more at the end',
+    }],
+    probes: [STATEMENT_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1307',
+    title: 'A message counts as known although what it repeats is being taken back',
+    property: 'Whichever message proves a debit is heard, also if it comes while the debit is taken back',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: 'vr.follow_observation()', find: '    v_known := FOUND;',
+      replace: '    v_known := true; -- UNSAFE: the books said so a moment ago',
+    }],
+    probes: [STATEMENT_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1308',
+    title: 'Two people lift the stop before the books hold again what was taken back',
+    property: 'Money that left and is not in the ledger keeps its perimeter frozen',
+    foundation: FAIL_CLOSED,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: "    VALUES (m.tenant_id, j.book_id, 'RECOVERY_PENDING_DEBIT', m.first_observation_id, m.amount)",
+      replace: "    SELECT m.tenant_id, j.book_id, 'RECOVERY_PENDING_DEBIT', m.first_observation_id, m.amount WHERE false -- UNSAFE: no incident",
+    }],
+    probes: [BOOKED, STATEMENT_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1309',
+    title: 'What is disputed again has the key of the journal that was taken back',
+    property: 'Money that left is counted once: a journal that was reversed does not count it',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: DEBIT_EXCEPTION, find: "THEN ':' || p_observation ELSE '' END;", replace: "THEN /* UNSAFE */ '' ELSE '' END;",
+    }],
+    probes: [BOOKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1310',
+    title: 'An order comes back beside a debit of it that two people have corrected',
+    property: 'What two people have decided stays, and no debit is counted twice',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: MISSING_ORDER,
+      find: 'EXISTS (SELECT 1 FROM vr.debit_correction k WHERE k.perimeter_id = m.perimeter_id AND k.movement_ref = m.movement_ref)',
+      replace: 'false /* UNSAFE: whatever was corrected */',
+    }],
+    probes: [DECIDED_SINCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1311',
+    title: 'An order comes back beside a debit of it that came back itself',
+    property: 'What two people have decided stays, and no debit is counted twice',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: MISSING_ORDER,
+      find: "EXISTS (SELECT 1 FROM vr.payment_reversal x WHERE x.debit_journal_id = m.journal_id AND x.state <> 'REJECTED_EVIDENCE')",
+      replace: 'false /* UNSAFE: whatever came back */',
+    }],
+    probes: [DECIDED_SINCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1312',
+    title: 'A report that finance has rejected keeps an order from coming back',
+    property: 'An account does not stay stopped for a report that nobody could prove',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: MISSING_ORDER, find: "x.debit_journal_id = m.journal_id AND x.state <> 'REJECTED_EVIDENCE')",
+      replace: 'x.debit_journal_id = m.journal_id /* UNSAFE: any report */)',
+    }],
+    probes: [DECIDED_SINCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1313',
+    title: 'What is taken back is available again, and the deficit that it had left stays',
+    property: 'What comes back covers the deficit first',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: "    v_covers := least(m.amount, coalesce(vr.balance_of(j.book_id, 'X901'), 0));",
+      replace: '    v_covers := 0; -- UNSAFE: the deficit is not looked at',
+    }],
+    probes: [MONEY_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1314',
+    title: 'Only the first of several debits is taken back',
+    property: 'A debit is counted once: its order does not come back beside the exception that already holds it',
+    foundation: 'RB05: "Reconcile every affected funding/obligation position"',
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: '    v_taken := array_append(v_taken, m.movement_ref);\n',
+      replace: '    v_taken := array_append(v_taken, m.movement_ref);\n    EXIT; -- UNSAFE: the others stay\n',
+    }],
+    probes: [BOOKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1315',
+    title: 'Every unexplained debit of the account is taken back for one payment',
+    property: 'Only what carries the name of the payment is taken back',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: UNEXPLAINED, find: ' AND o.provider_execution_id = r.provider_execution_id', replace: ' /* UNSAFE: whatever its name */',
+    }],
+    probes: [ONLY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1316',
+    title: 'A debit of the same name through another account is taken back',
+    property: 'Only what left through the account of the payment is taken back',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: UNEXPLAINED, find: ' AND o.perimeter_id = r.perimeter_id', replace: ' /* UNSAFE: through whatever account */',
+    }],
+    probes: [ONLY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1317',
+    title: 'Whoever writes the tables can remove a debit',
+    property: 'A movement never changes, and it goes only if it was taken back',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: 'vr.guard_movement()', find: "  IF TG_OP = 'DELETE' AND EXISTS (", replace: "  IF TG_OP = 'DELETE' OR /* UNSAFE */ EXISTS (",
+    }],
+    probes: [ONLY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1318',
+    title: 'Whoever writes the tables can say that a debit was taken back',
+    property: 'What was taken back is reversed, belongs to the payment that came back, and somebody asks about it again',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: 'vr.assert_withdrawn_debit()', find: 'BEGIN\n', replace: 'BEGIN\n  RETURN NULL; -- UNSAFE: nobody looks at it\n',
+    }],
+    probes: [ONLY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1319',
+    title: 'What takes a debit back has the time of the approval',
+    property: 'A linked reversal keeps the time of the event',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: ', p_occurred_at => j.occurred_at);', replace: '); -- UNSAFE: now',
+    }],
+    probes: [ONLY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1320',
+    title: 'A correction that names a journal that was taken back is approved for the one that holds the debit now',
+    property: 'An approval changes only what its two people have seen',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: APPROVE_DEBIT, find: '  IF b.corrected_journal_id <> p.target_journal_id THEN',
+      replace: '  IF false THEN -- UNSAFE: whatever holds it now',
+    }],
+    probes: [{ file: T.orderReconstruction, test: 'a correction of it that was proposed before' }],
     expect: 'killed',
   },
 ];

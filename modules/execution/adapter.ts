@@ -110,9 +110,19 @@ export interface Answer {
   observations: Observation[];
 }
 
+/** What an adapter throws when it cannot say something to its processor: why, for a person, and without names or numbers. Anything else that
+ *  goes wrong is no reason: then nobody knows yet whether it can leave. */
+export class CannotLeave extends Error {}
+
 export interface Adapter {
   /** adapter/interface/pack, as provisioning records it. */
   readonly integration: string;
+  /**
+   * Why this cannot leave at all: nobody knows who is behind the digest, or the processor has no word for it. The sender asks before the kernel
+   * hands anything out. Otherwise it would be in doubt from then on, with its money in flight, and nobody could show that it has never left.
+   * Nothing is sent here, and null promises nothing.
+   */
+  obstacle(planned: Instruction | PlayerRequest): Promise<string | null>;
   /** Sends the request once. A repetition is another send, and needs another answer of authorize_send. */
   submit(instruction: Instruction): Promise<Arrival>;
   /** Asks a player for a payment, once. A repetition is another send here too, and needs another answer of dispatch_collection. */

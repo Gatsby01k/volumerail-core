@@ -95,6 +95,28 @@ describe('the adapter of the fake processor', () => {
     assert.deepEqual(requests, []);
   });
 
+  test('it says beforehand what cannot leave, in the words of the error that a send would end with, and sends nothing', async () => {
+    const { a, requests } = adapter();
+    for (const x of [payment(), payment({ direction: 'REFUND', original_movement_ref: 'm-7' }), request()]) assert.equal(await a.obstacle(x), null);
+    for (const x of [payment({ integration: 'fake-processor/v2/test-pack' }), payment({ asset_id: 'FIAT:KES' })]) {
+      const why = await a.obstacle(x);
+      assert.ok(why);
+      await assert.rejects(a.submit(x), { message: why });
+    }
+    for (const x of [request({ integration: 'fake-processor/v2/test-pack' }), request({ asset_id: 'FIAT:KES' }), request({ payer_ref: sha('nobody') })]) {
+      const why = await a.obstacle(x);
+      assert.ok(why && !why.includes(x.payer_ref));
+      await assert.rejects(a.askPlayer(x), { message: why });
+    }
+    // What the kernel never writes, and a store of numbers that does not answer, are no reasons: nobody knows whether it can leave.
+    await assert.rejects(a.obstacle(payment({ amount: '1.5' })), /canonical string of minor units/);
+    const alone = new FakeProcessorV1({ request: async () => assert.fail('nothing is sent') }, { account: 'wallet-1', asset: 'FIAT:GHS', keys: new Map(),
+      players: { get: async () => { throw new Error('the numbers do not answer'); } } });
+    await assert.rejects(alone.obstacle(request()), /the numbers do not answer/);
+    assert.equal(await alone.obstacle(payment()), null);
+    assert.deepEqual(requests, []);
+  });
+
   test('a request to a player names the player and until when, and only the processor\'s word about this request acknowledges it', async () => {
     const r = request();
     const mine = r.provider_execution_id;

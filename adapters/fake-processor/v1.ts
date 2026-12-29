@@ -8,8 +8,9 @@
 
 import { createHash } from 'node:crypto';
 import { verifySignature } from '../../modules/notifications/signature.ts';
-import type {
-  Adapter, Answer, Arrival, Assertion, Http, HttpAnswer, Instruction, Observation, PlayerRequest, StatementExport, StatementLine,
+import {
+  CannotLeave, type Adapter, type Answer, type Arrival, type Assertion, type Http, type HttpAnswer, type Instruction, type Observation,
+  type PlayerRequest, type StatementExport, type StatementLine,
 } from '../../modules/execution/adapter.ts';
 
 const sha256 = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex');
@@ -68,8 +69,10 @@ export interface FakeProcessorOptions {
   asset: 'FIAT:GHS';
   /** The keys that callbacks may be signed with, by their id; two during a rotation. */
   keys: ReadonlyMap<string, string | Buffer>;
-  /** Whom the processor has to ask, by the SHA-256 that stands for the player in the kernel. */
-  players?: ReadonlyMap<string, string>;
+  /** Whom the processor has to ask, by the digest that stands for the player in the kernel. */
+  players?: { get(digest: string): string | undefined | Promise<string | undefined> };
+  /** What the kernel calls whoever has paid: the digest under which `players` finds the same one. Otherwise the SHA-256 of who it is. */
+  payer?(who: string): string;
   now?: () => Date;
 }
 
@@ -89,25 +92,47 @@ export class FakeProcessorV1 implements Adapter {
     return this.o.now?.() ?? new Date();
   }
 
+  private payer(who: string): string {
+    return this.o.payer?.(who) ?? sha256(who);
+  }
+
+  /** It is written down as it would leave. */
+  async obstacle(planned: Instruction | PlayerRequest): Promise<string | null> {
+    try {
+      if ('intent_id' in planned) await this.asking(planned); else this.paying(planned);
+      return null;
+    } catch (err) {
+      if (err instanceof CannotLeave) return err.message;
+      throw err;
+    }
+  }
+
   async submit(i: Instruction): Promise<Arrival> {
-    if (i.integration !== this.integration) throw new Error('this payment was written for another integration');
-    if (i.asset_id !== this.o.asset) throw new Error('this payment is in another currency');
-    const body = JSON.stringify({
+    return this.taken(await this.http.request({ method: 'POST', path: '/v1/payouts', body: this.paying(i) }), 'payoutId', i.provider_execution_id);
+  }
+
+  async askPlayer(r: PlayerRequest): Promise<Arrival> {
+    const body = await this.asking(r);
+    return this.taken(await this.http.request({ method: 'POST', path: '/v1/requests', body }), 'requestId', r.provider_execution_id);
+  }
+
+  private paying(i: Instruction): string {
+    if (i.integration !== this.integration) throw new CannotLeave('this payment was written for another integration');
+    if (i.asset_id !== this.o.asset) throw new CannotLeave('this payment is in another currency');
+    return JSON.stringify({
       payoutId: i.provider_execution_id, kind: i.direction, amount: toMajor(i.amount), currency: this.currency,
       maxFee: toMajor(i.fee_cap), recipient: i.beneficiary_digest, method: i.method,
       ...(i.original_movement_ref === null ? {} : { refundOf: i.original_movement_ref }),
     });
-    return this.taken(await this.http.request({ method: 'POST', path: '/v1/payouts', body }), 'payoutId', i.provider_execution_id);
   }
 
-  async askPlayer(r: PlayerRequest): Promise<Arrival> {
-    if (r.integration !== this.integration) throw new Error('this request was written for another integration');
-    if (r.asset_id !== this.o.asset) throw new Error('this request is in another currency');
-    const payer = this.o.players?.get(r.payer_ref);
-    if (payer === undefined) throw new Error('nobody has told this adapter who the player is');
-    const body = JSON.stringify({ requestId: r.provider_execution_id, amount: toMajor(r.amount), currency: this.currency, payer,
-                                  method: r.method, until: r.open_until });
-    return this.taken(await this.http.request({ method: 'POST', path: '/v1/requests', body }), 'requestId', r.provider_execution_id);
+  private async asking(r: PlayerRequest): Promise<string> {
+    if (r.integration !== this.integration) throw new CannotLeave('this request was written for another integration');
+    if (r.asset_id !== this.o.asset) throw new CannotLeave('this request is in another currency');
+    const payer = await this.o.players?.get(r.payer_ref);
+    if (payer === undefined) throw new CannotLeave('nobody has told this adapter who the player is');
+    return JSON.stringify({ requestId: r.provider_execution_id, amount: toMajor(r.amount), currency: this.currency, payer,
+                            method: r.method, until: r.open_until });
   }
 
   /** Only the processor's own word that it has this request. A refusal is no proof that the payment will never be
@@ -203,7 +228,7 @@ export class FakeProcessorV1 implements Adapter {
         source: 'STATEMENT', message_id: `line:${sha256(raw)}`, assertion, account_ref, asset_id: this.o.asset, ...moved,
         provider_execution_id: typeof r.payoutId === 'string' ? r.payoutId : null,
         related_movement_ref: typeof r.relatedId === 'string' ? r.relatedId : null,
-        payer_ref: kind.event === 'COLLECTION_CREDIT' ? sha256(text(r.payer)) : null, raw_hash: sha256(raw), authenticity: 'VERIFIED',
+        payer_ref: kind.event === 'COLLECTION_CREDIT' ? this.payer(text(r.payer)) : null, raw_hash: sha256(raw), authenticity: 'VERIFIED',
       });
     }
     return {
@@ -250,13 +275,13 @@ export class FakeProcessorV1 implements Adapter {
         add('PREFUND_RECEIPT', { amount: toMinor(m.amount), movement_ref: text(m.movementId) });
         break;
       case 'collection':
-        add('COLLECTION_CREDIT', { amount: toMinor(m.amount), movement_ref: text(m.movementId), payer_ref: sha256(text(m.payer)),
+        add('COLLECTION_CREDIT', { amount: toMinor(m.amount), movement_ref: text(m.movementId), payer_ref: this.payer(text(m.payer)),
                                    provider_execution_id: ours(m.requestId) });
         break;
       case 'request': {
         const provider_execution_id = ours(m.requestId);
         if (m.status === 'PAID') {
-          add('COLLECTION_CREDIT', { amount: toMinor(m.amount), movement_ref: text(m.movementId), payer_ref: sha256(text(m.payer)),
+          add('COLLECTION_CREDIT', { amount: toMinor(m.amount), movement_ref: text(m.movementId), payer_ref: this.payer(text(m.payer)),
                                      provider_execution_id });
         } else if ((m.status === 'DECLINED' || m.status === 'EXPIRED') && provider_execution_id !== null) {
           add('NO_EXECUTION', { provider_execution_id });

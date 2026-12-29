@@ -632,6 +632,7 @@ const REJECTED_RETURN = { file: T.waitingReturns, test: 'stops the book when fin
 
 // The sender, the adapter of the fake processor and the evidence worker: sources, not functions of the database.
 const SENDER = 'modules/execution/sender.ts';
+const SENT_IS_HELD = 'Reservations: "A **dispatch-committed** or unknown payment reservation never expires because a lease or SLA expires"';
 const WORKER = 'modules/execution/evidence.ts';
 const ADAPTER = 'adapters/fake-processor/v1.ts';
 const STALE_PROCESS = 'Network boundary: "Database fencing prevents a stale process from committing a new dispatch; it cannot '
@@ -1022,6 +1023,7 @@ const GIVEN_AWAY_MEANWHILE = { file: T.matched, test: 'two people give a payment
 const NO_NEW_IDENTITY = 'Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within '
   + 'verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount".';
 const NAMES_THE_PLAYER = { file: T.adapter, test: 'a request to a player names the player and until when' };
+const NOBODY_KNOWS_THE_PLAYER = { file: T.players, test: 'a sender dies before it has asked, and then nobody knows who the player is' };
 const NOT_FOR_THIS_ONE = { file: T.adapter, test: 'a payment that was written for another integration or in another currency does not leave' };
 // What players were asked for is listed, found and counted by day (0073).
 const COUNTS_INTENT_AS = 'vr.intent_counts_as(vr.collection_intent)';
@@ -15951,8 +15953,8 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     property: 'A player has the time that the merchant has set, and no more',
     edits: [{
       kind: 'source', file: ADAPTER,
-      find: '                                  method: r.method, until: r.open_until });',
-      replace: '                                  method: r.method }); // UNSAFE: until whenever it likes',
+      find: '                            method: r.method, until: r.open_until });',
+      replace: '                            method: r.method }); // UNSAFE: until whenever it likes',
     }],
     probes: [NAMES_THE_PLAYER],
     expect: 'killed',
@@ -15963,7 +15965,7 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     property: 'A request goes to the player whom the merchant meant, or to nobody',
     edits: [{
       kind: 'source', file: ADAPTER,
-      find: `    if (payer === undefined) throw new Error('nobody has told this adapter who the player is');
+      find: `    if (payer === undefined) throw new CannotLeave('nobody has told this adapter who the player is');
 `,
       replace: `    // UNSAFE: the processor will know
 `,
@@ -17732,6 +17734,69 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
       replace: '  IF false THEN -- UNSAFE: whatever holds it now',
     }],
     probes: [{ file: T.orderReconstruction, test: 'a correction of it that was proposed before' }],
+    expect: 'killed',
+  },
+  // The adapter is asked first whether something can leave at all.
+  {
+    id: 'U1321',
+    title: 'What the adapter cannot say to the processor is asked for all the same',
+    property: 'What cannot leave is never in flight, and never in doubt',
+    foundation: SENT_IS_HELD,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: '    const obstacle = await adapter.obstacle(await way.plan(k, id));\n',
+      replace: '    const obstacle = null as string | null; // UNSAFE: the adapter will see\n',
+    }],
+    probes: [{ file: T.processor, test: 'a payment that the adapter cannot put into words is not asked for' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1322',
+    title: 'What was handed out and cannot leave any more is not asked for again',
+    property: 'A request whose time is over ends, also if nobody knows any more whom it was for',
+    foundation: SENT_IS_HELD,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: "    if (obstacle !== null && held.state !== 'DISPATCH_COMMITTED') return await cannot(obstacle);\n",
+      replace: '    if (obstacle !== null) return await cannot(obstacle); // UNSAFE: whatever became of it\n',
+    }],
+    probes: [NOBODY_KNOWS_THE_PLAYER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1323',
+    title: 'What was handed out and cannot leave any more counts as sent',
+    property: 'The notes say that something has left only if it may have',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: '    if (obstacle !== null) return await cannot(obstacle);\n    // Other books',
+      replace: '    // UNSAFE: the adapter will see\n    // Other books',
+    }],
+    probes: [NOBODY_KNOWS_THE_PLAYER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1324',
+    title: 'A request is shown to the adapter with another amount than it leaves with',
+    property: 'What is shown beforehand is what leaves',
+    foundation: SENT_IS_HELD,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'i.amount::text AS amount, b.asset_id, i.method,', replace: "'1' /* UNSAFE */ AS amount, b.asset_id, i.method,",
+    }],
+    probes: [{ file: T.players, test: 'nobody knows who the player is: nothing is handed out' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1325',
+    title: 'A list of players that does not answer says that nobody knows the player',
+    property: 'Only what is known to be impossible is said to be: whatever else goes wrong is no reason',
+    foundation: SENT_IS_HELD,
+    edits: [{
+      kind: 'source', file: ADAPTER, find: '      if (err instanceof CannotLeave) return err.message;\n      throw err;\n',
+      replace: '      return (err as Error).message; // UNSAFE: whatever went wrong\n',
+    }],
+    probes: [{ file: T.adapter, test: 'it says beforehand what cannot leave' }],
     expect: 'killed',
   },
 ];

@@ -3,6 +3,7 @@
 //
 // The order of the steps is what makes a crash between any two of them safe:
 //
+//   0. ask the adapter whether this can leave at all. What cannot is not asked for, and its money stays where it is;
 //   1. write down a send key outside the database, before asking;
 //   2. commit_dispatch(key)  from here on the payment may be executed. An answer that is lost is asked for again under the
 //                            same key; for a payment that is committed already, authorize_send(key) gives the answer;
@@ -90,7 +91,7 @@ interface Outcome<S> {
   state: S;
   /** Whether a request left in this call. If not, and nothing was refused, it has ended or another sender has it. */
   sent: boolean;
-  /** Why the kernel did not hand it out. */
+  /** Why it has not left: a code of the kernel, or ADAPTER if this cannot leave as it is, in the words of the adapter. */
   refused?: { code: string; message: string };
 }
 export interface Sent extends Outcome<State> { instruction_id: string }
@@ -117,8 +118,8 @@ async function certain<T>(k: Kernel, command: Command, args: Args, attempts: num
   }
 }
 
-/** What a payload of either kind says of itself. */
-interface Handed { authorization_epoch: number }
+/** What the kernel hands out for one send. */
+type Handed = Instruction | PlayerRequest;
 
 /** The way of a payment through the kernel, or that of a request to a player. */
 interface Way<P extends Handed, S extends string> {
@@ -127,6 +128,8 @@ interface Way<P extends Handed, S extends string> {
   /** Its state before it is handed out for the first time. */
   unsent: S;
   read(k: Kernel, id: string): Promise<{ state: S; integration: string | null; perimeter_id: string; receipt?: Receipt }>;
+  /** What is to leave, as the books hold it before they hand it out. */
+  plan(k: Kernel, id: string): Promise<P>;
   /** Tells a database that was restored from before a send that one may have left. */
   learn(id: string): [Command, Args];
   first: Command;
@@ -153,6 +156,8 @@ const PAYMENT: Way<Instruction, State> = {
     const receipt = { receipt_ref: `receipt:${id}`, ...identity, ...(integration === null ? {} : { integration }) };
     return { state, integration, perimeter_id: identity.perimeter_id, receipt };
   },
+  plan: async (k, id) => (await one<{ payload: Instruction }>(k, 'SELECT payload FROM vr.execution_instruction WHERE instruction_id = $1', id,
+    'instruction')).payload,
   learn: (id) => ['commit_dispatch', [id]],
   first: 'commit_dispatch', again: 'authorize_send', report: 'record_dispatch_outcome', timed: false,
   submit: (adapter, payload) => adapter.submit(payload),
@@ -161,6 +166,11 @@ const PAYMENT: Way<Instruction, State> = {
 const REQUEST: Way<PlayerRequest, RequestState> = {
   what: 'request', kind: 'REQUEST', unsent: 'ACCEPTED',
   read: (k, id) => one(k, 'SELECT state, integration, perimeter_id FROM vr.collection_intent WHERE intent_id = $1', id, 'request'),
+  plan: (k, id) => one<PlayerRequest>(k,
+    `SELECT i.intent_id, i.provider_execution_id, i.perimeter_id, i.integration, 'COLLECTION' AS direction, i.amount::text AS amount, b.asset_id, i.method,
+            i.payer_ref, to_char(i.open_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS open_until,
+            i.authorization_epoch::integer AS authorization_epoch
+       FROM vr.collection_intent i JOIN vr.book b ON b.tenant_id = i.tenant_id AND b.perimeter_id = i.perimeter_id WHERE i.intent_id = $1`, id, 'request'),
   learn: (id) => ['record_collection_outcome', [id, 'UNKNOWN']],
   first: 'dispatch_collection', again: 'dispatch_collection', report: 'record_collection_outcome', timed: true,
   submit: (adapter, payload) => adapter.askPlayer(payload),
@@ -200,6 +210,7 @@ async function go<P extends Handed, S extends string>(way: Way<P, S>, k: Kernel,
   const after = async (step: Step): Promise<void> => { await options.after?.(step); };
   const now = async (sent: boolean): Promise<Outcome<S>> => ({ state: (await way.read(k, id)).state, sent });
   const stays = async (why: string): Promise<Outcome<S>> => ({ ...await now(false), refused: { code: 'VR423', message: `check_sends: VR423 ${why}` } });
+  const cannot = async (why: string): Promise<Outcome<S>> => ({ ...await now(false), refused: { code: 'ADAPTER', message: why } });
   let account = '';
   let left = false;
   try {
@@ -221,6 +232,9 @@ async function go<P extends Handed, S extends string>(way: Way<P, S>, k: Kernel,
       held = await way.read(k, id);
     }
     if (![way.unsent, 'DISPATCH_COMMITTED', 'UNKNOWN'].includes(held.state)) return await now(false);
+    const obstacle = await adapter.obstacle(await way.plan(k, id));
+    // What was handed out already and has not left is asked for all the same: if its time is over, the kernel says so, and it ends.
+    if (obstacle !== null && held.state !== 'DISPATCH_COMMITTED') return await cannot(obstacle);
 
     if (!last || last.used) {
       const key = `send-${randomUUID()}`;
@@ -234,6 +248,7 @@ async function go<P extends Handed, S extends string>(way: Way<P, S>, k: Kernel,
       await store.keep(held.receipt);
       await after('receipt kept');
     }
+    if (obstacle !== null) return await cannot(obstacle);
     // Other books may answer by now than those that permitted it a moment ago.
     const as: SentAs = { perimeter_id: account, kind: way.kind, epoch: String(payload.authorization_epoch) };
     const why = await objection(k, store, account, { kind: as.kind, id, epoch: as.epoch }, attempts);

@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1253 killed, 67 held, 1320 in total.**
+**Result: every variant behaved as expected — 1258 killed, 67 held, 1325 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1335,6 +1335,11 @@ These variants show that these particular defects are detected. They do not show
 | U1318 | Whoever writes the tables can say that a debit was taken back | What was taken back is reversed, belongs to the payment that came back, and somebody asks about it again | KILLED | **KILLED** |
 | U1319 | What takes a debit back has the time of the approval | A linked reversal keeps the time of the event | KILLED | **KILLED** |
 | U1320 | A correction that names a journal that was taken back is approved for the one that holds the debit now | An approval changes only what its two people have seen | KILLED | **KILLED** |
+| U1321 | What the adapter cannot say to the processor is asked for all the same | What cannot leave is never in flight, and never in doubt | KILLED | **KILLED** |
+| U1322 | What was handed out and cannot leave any more is not asked for again | A request whose time is over ends, also if nobody knows any more whom it was for | KILLED | **KILLED** |
+| U1323 | What was handed out and cannot leave any more counts as sent | The notes say that something has left only if it may have | KILLED | **KILLED** |
+| U1324 | A request is shown to the adapter with another amount than it leaves with | What is shown beforehand is what leaves | KILLED | **KILLED** |
+| U1325 | A list of players that does not answer says that nobody knows the player | Only what is known to be impossible is said to be: whatever else goes wrong is no reason | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -27279,4 +27284,125 @@ Probe `tests/postgres/order-reconstruction.test.ts` › a correction of it that 
 
 ```text
 AssertionError [ERR_ASSERTION]: expected VR412 /taken back after the proposal, and it is in another journal now; propose again/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+```
+
+## U1321 — What the adapter cannot say to the processor is asked for all the same
+
+Mirrors the foundation's control: Reservations: "A **dispatch-committed** or unknown payment reservation never expires because a lease or SLA expires".
+
+Edits:
+
+- `modules/execution/sender.ts: const obstacle = null as string | null; // UNSAFE: the adapter will see`
+
+Probe `tests/postgres/processor.test.ts` › a payment that the adapter cannot put into words is not asked for: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+      instruction_id: '<uuid>',
++     sent: true,
++     state: 'ACKNOWLEDGED'
+-     refused: {
+-       code: 'ADAPTER',
+-       message: 'nobody has told this adapter who the payee is'
+-     },
+-     sent: false,
+-     state: 'PREPARED'
+```
+
+## U1322 — What was handed out and cannot leave any more is not asked for again
+
+Mirrors the foundation's control: Reservations: "A **dispatch-committed** or unknown payment reservation never expires because a lease or SLA expires".
+
+Edits:
+
+- `modules/execution/sender.ts: if (obstacle !== null) return await cannot(obstacle); // UNSAFE: whatever became of it`
+
+Probe `tests/postgres/asking-players.test.ts` › a sender dies before it has asked, and then nobody knows who the player is: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'ADAPTER',
+-   'VR412',
+    {
+      intent_id: '<uuid>',
+      sent: false,
++     state: 'DISPATCH_COMMITTED'
+-     state: 'UNKNOWN'
+    },
++   [
++     {
+```
+
+## U1323 — What was handed out and cannot leave any more counts as sent
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `modules/execution/sender.ts: // UNSAFE: the adapter will see`
+
+Probe `tests/postgres/asking-players.test.ts` › a sender dies before it has asked, and then nobody knows who the player is: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   undefined,
+-   'ADAPTER',
+    {
+      intent_id: '<uuid>',
++     sent: true,
++     state: 'UNKNOWN'
+-     sent: false,
+-     state: 'DISPATCH_COMMITTED'
+    }
+  ]
+```
+
+## U1324 — A request is shown to the adapter with another amount than it leaves with
+
+Mirrors the foundation's control: Reservations: "A **dispatch-committed** or unknown payment reservation never expires because a lease or SLA expires".
+
+Edits:
+
+- `modules/execution/sender.ts: '1' /* UNSAFE */ AS amount, b.asset_id, i.method,`
+
+Probe `tests/postgres/asking-players.test.ts` › nobody knows who the player is: nothing is handed out: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: what is shown beforehand is what is handed out
++ actual - expected
+
+  [
+    2,
+    {
++     amount: '1',
+-     amount: '1000',
+      asset_id: 'FIAT:GHS',
+      authorization_epoch: 1,
+      direction: 'COLLECTION',
+      integration: 'fake-processor/v1/test-pack',
+      intent_id: '<uuid>',
+```
+
+## U1325 — A list of players that does not answer says that nobody knows the player
+
+Mirrors the foundation's control: Reservations: "A **dispatch-committed** or unknown payment reservation never expires because a lease or SLA expires".
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: return (err as Error).message; // UNSAFE: whatever went wrong`
+
+Probe `tests/contract/adapter.test.ts` › it says beforehand what cannot leave: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Missing expected rejection.
 ```

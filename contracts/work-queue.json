@@ -1,6 +1,6 @@
 {
   "$comment": "What vr_api.work_queue (migrations 0055 and 0056) shows: everything in a merchant's books that waits for somebody, and all evidence that they do not hold, in one snapshot. It writes nothing. An item is a row of the kernel in a state that is not its end, so it leaves the queue only by the command, the evidence or the decision that ends that state. Amounts are strings of minor units and times are UTC; what is not known is null, never zero. A book has a list of its own, because amounts of two currencies have no order: what somebody can do now comes first, then what more money hangs on (amount and fee), then what is due sooner. A step that begins with AWAIT waits for something else to come; to_do counts the others. commands are those that take the step or, for a step that waits, end the wait; the owner may call each of them. Where there is none a person has to look, or to ask somebody outside. told_by is the command on a timer that tells of an item that has waited too long, once for each step: announce_late_work (migration 0065) when it is escalated, and, where there is a deadline to act before (PROPOSAL, AWAIT_DISPATCH, APPROVE, CANCEL and COMMIT), when half of the time is over or the review time, whichever is sooner; check_overdue_work (0045) and check_statement_coverage (0044) by rules of their own. more says how many items the limit left out; queues counts them all the same. not_available is what the accounts hold of the merchant's money that it cannot use, explained is what the items add up to, and adds_up says whether these are the same. beside_books has what belongs to no servicing book, and the evidence about an account that has none. Source: Master Foundation v1.2.0, product architecture, operations home.",
-  "version": "p0-2026-12-29.9",
+  "version": "p0-2026-12-29.10",
   "item": {
     "queue": "one of queues",
     "subject_type": "what kind of row it is",
@@ -140,6 +140,7 @@
         "PROPOSE": { "owner": "operations", "commands": ["propose_resume", "propose_unfreeze"], "told_by": "announce_late_work" },
         "AWAIT_APPROVAL": { "owner": "finance", "commands": ["approve_resume", "approve_unfreeze", "reject_proposal"], "told_by": "announce_late_work" },
         "INVESTIGATE": { "owner": "operations", "commands": [], "told_by": "announce_late_work" },
+        "BEGIN_RECOVERY": { "owner": "provisioning", "commands": ["prov_begin_recovery"], "told_by": "announce_late_work" },
         "COMPLETE_RECOVERY": { "owner": "provisioning", "commands": ["prov_complete_recovery_inventory"], "told_by": "announce_late_work" }
       }
     },
@@ -192,7 +193,8 @@
     "CANCEL": "it can no longer go out: cancel it",
     "COMMIT": "commit the approved batch before its approval ends",
     "COMPARE_STATEMENT": "compare the statement with the books",
-    "COMPLETE_RECOVERY": "present the receipts of the gap and complete their inventory",
+    "BEGIN_RECOVERY": "begin a recovery: the gateway names something that has left, and neither the books nor a receipt do",
+    "COMPLETE_RECOVERY": "present the receipts of the gap, also of every payment that the gateway names (lost_sends), and complete their inventory",
     "EXPIRE": "its time was over before anybody sent it: end it",
     "INVESTIGATE": "a person has to look at it",
     "PROPOSE": "the first of two people proposes how it ends, or what it belongs to",

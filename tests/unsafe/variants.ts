@@ -160,7 +160,7 @@ const T = {
   lists: 'tests/postgres/merchant-lists.test.ts', named: 'tests/postgres/find-payments.test.ts',
   intents: 'tests/postgres/collection-intents.test.ts', requestWork: 'tests/postgres/collection-work.test.ts',
   players: 'tests/postgres/asking-players.test.ts', unanswered: 'tests/postgres/closed-requests.test.ts',
-  matched: 'tests/postgres/matched-payments.test.ts',
+  matched: 'tests/postgres/matched-payments.test.ts', restored: 'tests/postgres/restored-books.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -750,6 +750,7 @@ const OPERATIONS_HOME = 'Product architecture: "Operations home is a work queue 
                       + 'then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time"';
 const STEP_OF_PAYMENT = 'vr.next_step(vr.payment_order,vr.execution_instruction,vr.reservation,vr.book,text,timestamp with time zone)';
 const WAITING_PAYMENTS = 'vr.waiting_payments(vr.tenant,vr.book,timestamp with time zone,interval,interval,boolean)';
+const OPEN_SINCE = 'EXISTS (SELECT 1 FROM vr.recovery y WHERE y.completed_at IS NULL AND y.recovery_epoch > i.authorization_epoch)';
 const WAITING_MONEY = 'vr.waiting_money(vr.book,timestamp with time zone,interval)';
 const WAITING_CASES = 'vr.waiting_cases(vr.tenant,vr.book,timestamp with time zone,interval)';
 const WORK_OF_BOOK = 'vr.work_of_book(vr.tenant,vr.book,timestamp with time zone,interval,interval,integer)';
@@ -787,8 +788,8 @@ const TAKEN_WITHOUT_REASON = { file: T.position, test: 'money that the processor
 const EACH_REASON = { file: T.position, test: 'each reason by itself, as the command that is refused says it' };
 const BEFORE_THE_FIRST = { file: T.position, test: 'nobody has confirmed anything before the first complete statement' };
 const AS_OLD_AS_THE_LAST = { file: T.position, test: 'it is as old as the last statement that follows the others without a hole' };
-// What waits for a merchant (0060).
-const MERCHANT_WORK = 'db/migrations/0060_merchant_work.sql';
+// What waits for a merchant (0060), as 0077 writes it.
+const MERCHANT_WORK = 'db/migrations/0077_restore_noticed.sql';
 /** Since 0062 what waits for a merchant names what came back of a settlement: that function is written again there. */
 const WORK_WITH_RETURNS = 'db/migrations/0062_returned_settlement.sql';
 const MERCHANT_LIST = 'vr.merchant_work_of_book(vr.tenant,vr.book,timestamp with time zone,integer)';
@@ -1107,6 +1108,14 @@ const MATCHED_ONLY = { file: T.matched, test: 'a payment changes its request onl
 const UNSENT_IN_BOOKS = { file: T.matched, test: 'may answer a request that the books take for unsent' };
 const LOOKED_UP_BY_PAYER = { file: T.boundedReads, test: 'which request a payment answers is looked up by its payer' };
 const WAITS_SINCE_BEFORE = { file: T.migrations, test: '0075 applies over payments with and without a request' };
+const CHECK_SENDS = 'vr_api.check_sends(uuid,jsonb)';
+const NOTHING_MORE_LEAVES = { file: T.restored, test: 'what left after the backup is in the notes: nothing more leaves' };
+const NOT_SENT_BY_THESE = { file: T.restored, test: 'what was not sent by these books is lost' };
+const MAKES_UP = { file: T.restored, test: 'another epoch alone does not, nor an inventory without the receipt of the payment' };
+const MANY_RECEIPTS = { file: T.restored, test: 'among many receipts that of a payment is looked up' };
+const FURTHER_BACK = { file: T.restored, test: 'more has left since the backup than the notes show at a time' };
+const MADE_UP_FOR = 'vr.made_up_for(uuid,text,uuid,bigint)';
+const HANDED_OUT = 'vr.handed_out(uuid,text,uuid)';
 
 // The report about one month of a merchant's payments. It reads files and no database.
 const MONTH = {
@@ -3351,8 +3360,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     property: 'The merchant learns of an ordinary pause while it lasts',
     edits: [{
       kind: 'function', fn: AWAITS_RESUME,
-      find: '     AND coalesce((SELECT max(r.recovery_epoch) FROM vr.recovery r)',
-      replace: '     -- UNSAFE: a pause is enough\n      OR coalesce((SELECT max(r.recovery_epoch) FROM vr.recovery r)',
+      find: '     AND (coalesce((SELECT max(r.recovery_epoch) FROM vr.recovery r)',
+      replace: '     -- UNSAFE: a pause is enough\n      OR (coalesce((SELECT max(r.recovery_epoch) FROM vr.recovery r)',
     }],
     probes: [NOTHING_SENT],
     expect: 'killed',
@@ -9033,7 +9042,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: BLIND_RESEND,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `    if (!await store.useKey(id, last.key)) return await now(false);
+      find: `    if (!await store.useKey(id, last.key, as)) return await now(false);
     await after('key used');
 `,
       replace: `    // UNSAFE: the key is marked when the request has left
@@ -9043,7 +9052,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
       find: `    await after('submitted');
 `,
       replace: `    await after('submitted');
-    await store.useKey(id, last.key);
+    await store.useKey(id, last.key, as);
 `,
     }],
     probes: [DIES_ONCE],
@@ -9300,8 +9309,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: STALE_PROCESS,
     edits: [{
       kind: 'source', file: SENDER,
-      find: 'if (!await store.useKey(id, last.key)) return await now(false);',
-      replace: 'await store.useKey(id, last.key); // UNSAFE: the kernel gave it to us',
+      find: 'if (!await store.useKey(id, last.key, as)) return await now(false);',
+      replace: 'await store.useKey(id, last.key, as); // UNSAFE: the kernel gave it to us',
     }],
     probes: [TWO_SENDERS],
     expect: 'killed',
@@ -10531,7 +10540,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: OPERATIONS_HOME,
     edits: [{
       kind: 'function', fn: WAITING_PAYMENTS,
-      find: 'vr.restored_pending_inventory(i.authorization_epoch) AS inventory',
+      find: `e.due OR ${OPEN_SINCE} AS inventory`,
       replace: 'false /* UNSAFE */ AS inventory',
     }],
     probes: [BEFORE_THE_RESTORE],
@@ -15205,8 +15214,8 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
     edits: [{
       kind: 'function', fn: CANCEL_COLLECTION,
-      find: `IF x.state <> 'ACCEPTED' OR x.authorization_epoch <> v_epoch THEN`,
-      replace: `IF x.state <> 'ACCEPTED' /* UNSAFE */ THEN`,
+      find: `IF x.state <> 'ACCEPTED' OR x.authorization_epoch <> v_epoch OR vr.recovery_due(c.tenant_id) THEN`,
+      replace: `IF x.state <> 'ACCEPTED' /* UNSAFE */ OR vr.recovery_due(c.tenant_id) THEN`,
     }],
     probes: [ASKED_BEFORE_RESTORE],
     expect: 'killed',
@@ -17052,6 +17061,462 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
       replace: 'gen_random_uuid() /* UNSAFE: the names of 0003 */',
     }],
     probes: [ASKED_AGAIN_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1265',
+    title: 'Nobody holds the notes against the books before a payment is asked for',
+    property: 'Books that lack what has left permit nothing more',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'const lost = await objection(k, store, account, undefined, attempts);',
+      replace: 'const lost: string | null = null; /* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1266',
+    title: 'A permission holds whatever books answer by now',
+    property: 'What the books do not know as permitted does not leave',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'const why = await objection(k, store, account, { kind: as.kind, id, epoch: as.epoch }, attempts);',
+      replace: 'const why: string | null = null; /* UNSAFE */',
+    }],
+    probes: [{ file: T.restored, test: 'a standby takes over that does not know of the permission for a payment' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1267',
+    title: 'The sender shows what has left, and not what is about to',
+    property: 'What the books do not know as permitted does not leave',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'const why = await objection(k, store, account, { kind: as.kind, id, epoch: as.epoch }, attempts);',
+      replace: 'const why = await objection(k, store, account, undefined, attempts); /* UNSAFE */',
+    }],
+    probes: [{ file: T.restored, test: 'a standby takes over that does not know of the permission for a request to a player' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1268',
+    title: 'A permission from before a recovery is still one',
+    property: 'After the beginning of a recovery nothing leaves that was permitted before',
+    foundation: STALE_PROCESS,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `else if (about && about.epoch !== books.authority_epoch) why = 'a recovery has begun since the kernel permitted this';`,
+      replace: '// UNSAFE: whenever it was',
+    }],
+    probes: [{ file: T.restored, test: 'a recovery begins after the permission for a payment' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1269',
+    title: 'The kernel does not take the report of a send, and the sender leaves it at that',
+    property: 'A merchant whose books lack what has just left is stopped at once',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'if (left && err instanceof KernelError) await objection(k, store, account, undefined, attempts);',
+      replace: '// UNSAFE: the next send will show it',
+    }],
+    probes: [{ file: T.restored, test: 'it takes over while a payment is on its way' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1270',
+    title: 'The sender shows only what was written down last',
+    property: 'A loss is seen in whatever order the senders write',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'export const LAST_SENDS = 100;', replace: 'export const LAST_SENDS = 1; // UNSAFE',
+    }],
+    probes: [{ file: T.restored, test: 'the one whose payment was committed last writes it down first' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1271',
+    title: 'A payment that the books have not sent counts as sent',
+    property: 'Books know what has left only if they have it as sent',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: 'vr.known_as_sent(uuid,text,uuid)', find: `AND i.state NOT IN ('PREPARED', 'CANCELLED_BEFORE_DISPATCH')`,
+      replace: '/* UNSAFE: it is there */',
+    }],
+    probes: [NOT_SENT_BY_THESE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1272',
+    title: 'A request to a player that the books have not sent counts as sent',
+    property: 'Books know what has left only if they have it as sent',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: 'vr.known_as_sent(uuid,text,uuid)', find: `AND i.state NOT IN ('ACCEPTED', 'CANCELLED', 'NOT_ASKED')`,
+      replace: '/* UNSAFE: it is there */',
+    }],
+    probes: [NOT_SENT_BY_THESE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1273',
+    title: 'A payment of another account counts as one of this account',
+    property: 'The notes of an account are held against the books of this account',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: 'vr.known_as_sent(uuid,text,uuid)', find: 'WHERE i.instruction_id = p_id AND i.perimeter_id = p_perimeter',
+      replace: 'WHERE i.instruction_id = p_id /* UNSAFE: through whichever account */',
+    }],
+    probes: [{ file: T.restored, test: 'through another account of the merchant did not leave through this one' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1274',
+    title: 'What a recovery has made up for is held against the books for ever',
+    property: 'After a recovery a merchant goes on, whatever its old notes say',
+    foundation: ONE_BY_ONE,
+    edits: [{
+      kind: 'function', fn: MADE_UP_FOR, find: 'SELECT CASE p_kind', replace: 'SELECT false AND CASE p_kind /* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1275',
+    title: 'A recovery makes up for a payment whose receipt nobody has seen',
+    property: 'An inventory without a payment that the gateway names is not complete',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: MADE_UP_FOR,
+      find: `WHEN 'PAYMENT' THEN EXISTS (SELECT 1 FROM vr.recovery_receipt x WHERE x.instruction_id = p_id AND x.perimeter_id = p_perimeter)`,
+      replace: `WHEN 'NOBODY ASKS' THEN false /* UNSAFE */`,
+    }],
+    probes: [{ file: T.restored, test: 'the receipts are listed without one that the gateway names' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1276',
+    title: 'The gateway is told what the books lack, and nobody is stopped',
+    property: 'A merchant whose books lack something accepts nothing more',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS, find: 'IF v_changed OR v_new > 0 THEN', replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1277',
+    title: 'A merchant that is paused already keeps its control version when the loss is seen',
+    property: 'Two people resume only what they have looked at',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS, find: 'IF v_changed OR v_new > 0 THEN', replace: 'IF v_changed THEN -- UNSAFE',
+    }],
+    probes: [{ file: T.restored, test: 'a proposal to resume from before the loss was noticed is void' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1278',
+    title: 'Two gateways that see the loss at the same time stop the merchant twice',
+    property: 'What stops a merchant is written once',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS, find: 'SELECT * INTO STRICT t FROM vr.tenant WHERE tenant_id = c.tenant_id FOR UPDATE;',
+      replace: 'SELECT * INTO STRICT t FROM vr.tenant WHERE tenant_id = c.tenant_id; -- UNSAFE',
+    }],
+    probes: [{ file: T.restored, test: 'two senders notice it at the same moment' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1279',
+    title: 'The sender is told the epoch that was read before the recovery began',
+    property: 'After the beginning of a recovery nothing leaves that was permitted before',
+    foundation: STALE_PROCESS,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS, find: 'v_epoch := vr.lock_epoch();', replace: 'PERFORM vr.lock_epoch(); -- UNSAFE: the epoch of before',
+    }],
+    probes: [{ file: T.restored, test: 'a request is shown while a recovery is being declared' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1280',
+    title: 'Two people resume a merchant whose books lack something',
+    property: 'Nothing leaves before what the books lack is known',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: 'vr_api.propose_resume(text,text,integer)', find: 'IF vr.recovery_due(c.tenant_id) THEN', replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1281',
+    title: 'Any later epoch counts as the recovery',
+    property: 'Only a recovery makes up for what the books lack',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: MADE_UP_FOR, find: 'EXISTS (SELECT 1 FROM vr.recovery r WHERE r.recovery_epoch > p_epoch)',
+      replace: '(SELECT e.current_epoch > p_epoch FROM vr.authority_epoch e) /* UNSAFE */',
+    }],
+    probes: [MAKES_UP],
+    expect: 'killed',
+  },
+  {
+    id: 'U1282',
+    title: 'The merchant is told what became of its payments by books that lack something',
+    property: 'Nobody tells a merchant what books say that are known to lack something',
+    foundation: ONE_BY_ONE,
+    edits: [{
+      kind: 'function', fn: AWAITS_RESUME, find: 'OR vr.recovery_due(t.tenant_id)', replace: '/* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1283',
+    title: 'Until the recovery begins, the money of what may have left can be released',
+    property: 'What was not sent by restored books may have been',
+    foundation: SENT_PERHAPS,
+    edits: [{
+      kind: 'function', fn: 'vr.restored_pending_inventory(bigint)', find: 'OR vr.recovery_due((SELECT vr.rls_tenant()))', replace: '/* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1284',
+    title: 'Until the recovery begins, a debit of a payment that the books lack is one that nobody can explain',
+    property: 'What the processor says of a payment waits for the receipt of this payment',
+    foundation: MISSING_FACTS,
+    edits: [{
+      kind: 'function', fn: 'vr.await_reconstruction(vr.book,vr.observation)', find: 'AND NOT vr.recovery_due(p_book.tenant_id)', replace: '/* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1285',
+    title: 'Until the recovery begins, the merchant withdraws a request that a player may have seen',
+    property: 'A player who may have been asked can still pay',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: 'vr_api.cancel_collection(uuid)', find: 'OR vr.recovery_due(c.tenant_id) THEN', replace: 'THEN -- UNSAFE',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1286',
+    title: 'A recovery gets the next epoch, although something has left under a later one',
+    property: 'No two epochs of an account have the same number',
+    foundation: STALE_PROCESS,
+    edits: [{
+      kind: 'function', fn: 'vr_api.prov_begin_recovery(text)', find: 'greatest(current_epoch, (SELECT max(l.sent_epoch) FROM vr.lost_send l)) + 1',
+      replace: 'current_epoch + 1 /* UNSAFE */',
+    }],
+    probes: [MAKES_UP],
+    expect: 'killed',
+  },
+  {
+    id: 'U1287',
+    title: 'The queue asks operations to resume a merchant whose books lack something',
+    property: 'The queue names a step that somebody can take',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: WAITING_CASES, find: 'vr.recovery_due((t).tenant_id),', replace: 'false, /* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1288',
+    title: 'Every merchant reads what the books of another one lack',
+    property: 'Each tenant sees and touches only its own rows',
+    edits: [{
+      kind: 'policy', table: 'vr.lost_send', policy: 'tenant_scope', using: 'true',
+    }],
+    probes: [{ file: T.restored, test: 'only the gateway of the merchant shows its notes' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1289',
+    title: 'The receipt of a payment through another account makes up for it',
+    property: 'What an account lacks is found among its own receipts',
+    foundation: EVERY_POSITION,
+    edits: [{
+      kind: 'function', fn: MADE_UP_FOR, find: 'WHERE x.instruction_id = p_id AND x.perimeter_id = p_perimeter)',
+      replace: 'WHERE x.instruction_id = p_id) /* UNSAFE: through whichever account */',
+    }],
+    probes: [MAKES_UP],
+    expect: 'killed',
+  },
+  {
+    id: 'U1290',
+    title: 'The queue asks for another recovery while one is open',
+    property: 'The queue names a step that somebody can take',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: WAITING_CASES, find: '(1, EXISTS (SELECT 1 FROM vr.recovery r WHERE r.completed_at IS NULL),',
+      replace: '(5 /* UNSAFE */, EXISTS (SELECT 1 FROM vr.recovery r WHERE r.completed_at IS NULL),',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1291',
+    title: 'Nobody is told what is missing in the inventory before it is completed',
+    property: 'Whoever completes an inventory knows what the gateway names and no receipt does',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: WAITING_CASES, find: '(SELECT count(*) FROM vr.sends_missing((t).tenant_id))', replace: '0 /* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1292',
+    title: 'What a merchant had lost once is looked at again for each of its payments',
+    property: 'What a command reads does not grow with what is over',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: 'vr.recovery_due(uuid)', find: `WHEN 'PAUSED' THEN EXISTS (SELECT 1 FROM vr.sends_missing(p_tenant)) ELSE false END`,
+      replace: `WHEN 'NEVER' THEN false ELSE EXISTS (SELECT 1 FROM vr.sends_missing(p_tenant)) END /* UNSAFE */`,
+    }],
+    probes: [MANY_RECEIPTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1293',
+    title: 'The receipt of a payment is looked for among all receipts',
+    property: 'What a command reads does not grow with what was lost beside it',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.recovery_receipt_payment' }],
+    probes: [MANY_RECEIPTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1294',
+    title: 'Books that were told of a request afterwards count as whole',
+    property: 'Only a recovery makes up for what the books lack',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: 'vr.sends_missing(uuid)', find: 'WHERE l.tenant_id = p_tenant AND NOT',
+      replace: 'WHERE l.tenant_id = p_tenant AND NOT vr.known_as_sent(l.perimeter_id, l.kind, l.subject_id) /* UNSAFE */ AND NOT',
+    }],
+    probes: [{ file: T.restored, test: 'a proposal to resume from before the loss was noticed is void' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1295',
+    title: 'The kernel does not ask for what left before the last hundred sends',
+    property: 'After a recovery everything that was lost is held against the books, however much it was',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS,
+      find: `NOT EXISTS (SELECT 1 FROM vr.sends_lost(p_perimeter_id, p_sends)) THEN
+    RETURN jsonb_build_object('known', true, 'show_earlier', v_earlier,`,
+      replace: `NOT EXISTS (SELECT 1 FROM vr.sends_lost(p_perimeter_id, p_sends)) THEN
+    RETURN jsonb_build_object('known', true, 'show_earlier', false, /* UNSAFE */`,
+    }],
+    probes: [FURTHER_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1296',
+    title: 'The sender shows the last hundred sends and leaves it at that',
+    property: 'After a recovery everything that was lost is held against the books, however much it was',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'if (about || !books.show_earlier || left.length < LAST_SENDS) return why;', replace: 'return why; // UNSAFE',
+    }],
+    probes: [FURTHER_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1297',
+    title: 'The sender stops at the first hundred of which something is missing',
+    property: 'Whoever completes an inventory knows what the gateway names and no receipt does',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'if (about || !books.show_earlier || left.length < LAST_SENDS) return why;',
+      replace: 'if (about || !books.known /* UNSAFE */ || !books.show_earlier || left.length < LAST_SENDS) return why;',
+    }],
+    probes: [FURTHER_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1298',
+    title: 'Books that a receipt has told of a payment count as those that have sent it',
+    property: 'After a recovery everything that was lost is held against the books, however much it was',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: HANDED_OUT, find: `EXISTS (SELECT 1 FROM vr.send_authorization a JOIN vr.execution_instruction i USING (instruction_id)
+                                 WHERE a.instruction_id = p_id AND i.perimeter_id = p_perimeter)`,
+      replace: 'vr.known_as_sent(p_perimeter, p_kind, p_id) /* UNSAFE */',
+    }],
+    probes: [{ file: T.restored, test: 'the receipts are listed without one that the gateway names' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1299',
+    title: 'Books that the gateway has told of a request afterwards count as those that have sent it',
+    property: 'After a recovery everything that was lost is held against the books, however much it was',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: HANDED_OUT, find: `EXISTS (SELECT 1 FROM vr.collection_send s JOIN vr.collection_intent i USING (intent_id)
+                  WHERE s.intent_id = p_id AND i.perimeter_id = p_perimeter)`,
+      replace: 'vr.known_as_sent(p_perimeter, p_kind, p_id) /* UNSAFE */',
+    }],
+    probes: [{ file: T.restored, test: 'a proposal to resume from before the loss was noticed is void' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1300',
+    title: 'What was handed out through another account counts for this one',
+    property: 'The notes of an account are held against the books of this account',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: HANDED_OUT, find: 'WHERE a.instruction_id = p_id AND i.perimeter_id = p_perimeter)',
+      replace: 'WHERE a.instruction_id = p_id) /* UNSAFE: through whichever account */',
+    }],
+    probes: [{ file: T.restored, test: 'through another account of the merchant did not leave through this one' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1301',
+    title: 'The queue reads all that was lost again for each payment that waits',
+    property: 'What a command reads does not grow with what was lost beside it',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS, find: `e.due OR ${OPEN_SINCE} AS inventory`,
+      replace: 'vr.restored_pending_inventory(i.authorization_epoch) /* UNSAFE: as in 0060 */ AS inventory',
+    }],
+    probes: [MANY_RECEIPTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1302',
+    title: 'Until the recovery begins, the queue leaves it to the gateway to send what may have left',
+    property: 'The queue names a step that somebody can take',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS, find: `e.due OR ${OPEN_SINCE} AS inventory`, replace: `${OPEN_SINCE} /* UNSAFE */ AS inventory`,
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1303',
+    title: 'The notes of one gateway can lift the epoch of all merchants as far as they like',
+    property: 'The gateway of one merchant stops nobody else',
+    foundation: STALE_PROCESS,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS, find: 'IF EXISTS (SELECT 1 FROM jsonb_to_recordset(p_sends) AS x (epoch bigint) WHERE x.epoch > v_epoch + 1000000) THEN',
+      replace: 'IF false THEN -- UNSAFE: whatever a gateway has noted',
+    }],
+    probes: [{ file: T.restored, test: 'only the gateway of the merchant shows its notes' }],
     expect: 'killed',
   },
 ];

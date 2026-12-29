@@ -157,6 +157,11 @@ async function pay(m: Merchant): Promise<void> {
   await w.recon.call('recognize_collection', [await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '100', movementRef: `collection-${uid()}`,
                                                                  payerRef: pays.payer, providerExecutionId: pays.provider_execution_id })]);
   await notExecuted(w, refuses.provider_execution_id);
+  // The gateway shows what has left last, which it does before every send.
+  const left = [failed, refund].map((p) => ({ kind: 'PAYMENT', id: p.instruction_id, epoch: 1 }))
+    .concat([pays, refuses].map((x) => ({ kind: 'REQUEST', id: x.intent_id, epoch: 1 })));
+  const shown = await w.gateway.call<{ known: boolean; show_earlier: boolean }>('check_sends', [w.perimeter, JSON.stringify(left)]);
+  assert.deepEqual([shown.known, shown.show_earlier], [true, false]);
   for (const x of [pays, refuses, spared]) await w.api.call('collection_intent_status', [x.intent_id]);
   for (const name of [pays.provider_execution_id, refuses.intent_id]) await w.api.call('find_payments', [name]);
   await w.api.call('payment_figures', lastYear());
@@ -801,8 +806,11 @@ describe('what a command reads', () => {
     m.reads.counting = false;
     const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
     t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
-    assert.deepEqual([received, payments.length, most.filter(([, n]) => n > LIMIT).map(([what]) => what)], ['100', 3, []],
+    // Whoever records a payment looks for it among those of its request (0075) and stops there. Without an index it is met early or late, by chance.
+    const much = most.filter(([, n]) => n > LIMIT).map(([what]) => what);
+    assert.deepEqual([received, payments.length, much.filter((what) => !what.startsWith('recognize_collection'))], ['100', 3, []],
                      'whoever asks about one request, or about the newest, reads what every player was asked for or has paid');
+    assert.deepEqual(much, [], 'whoever records the payment for one request reads what every player has paid');
   });
 
   test('which request a payment answers is looked up by its payer, and what waits for two people not among all payments', async (t) => {
@@ -861,7 +869,7 @@ describe('what a command reads', () => {
         WHERE c.relnamespace = 'vr'::regnamespace AND c.relkind = 'r' ORDER BY c.relname`)).rows;
     assert.deepEqual(tables.filter((x) => !x.expected).map((x) => x.name), [
       'account', 'account_balance', 'book', 'channel_backlog_change', 'control_change', 'fee_day', 'funding_perimeter', 'intent_day', 'login_binding',
-      'notification_channel', 'order_day', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
+      'lost_send', 'notification_channel', 'order_day', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
       'statement_progress', 'tenant',
     ]);
     // The indexes hold the deliveries of a channel, and the statements, the evidence and the requests to players of an account, in the order in

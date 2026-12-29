@@ -99,6 +99,10 @@ describe('the edit of a variant', () => {
     assert.deepEqual(asked, ['vr.f(uuid)']);
     const gone = await misfits([{ ...VARIANTS[0]!, id: 'U5', edits: [{ kind: 'source', file: 'modules/gone.ts', find: 'a', replace: 'b' }] }]);
     assert.match(gone.join(), /^U5: ENOENT: .*modules\/gone\.ts/);
+    // 0077 defines this function again. U879 changed the definition of 0060, and a full run said after half an hour that no test notices it.
+    const replaced = await misfits([{ ...VARIANTS[0]!, id: 'U6', edits: [{ kind: 'source', file: 'db/migrations/0060_merchant_work.sql',
+      find: '(SELECT count(*) FROM vr.send_authorization z WHERE z.instruction_id = w.instruction_id) > 0', replace: 'true' }] }]);
+    assert.match(replaced.join(), /^U6: db\/migrations\/0060\w+\.sql: db\/migrations\/\d{4}\w+\.sql defines vr\.waiting_payments again/);
   });
 });
 

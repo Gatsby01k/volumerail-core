@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1197 killed, 67 held, 1264 in total.**
+**Result: every variant behaved as expected — 1236 killed, 67 held, 1303 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1279,6 +1279,45 @@ These variants show that these particular defects are detected. They do not show
 | U1262 | After a restore the name of a debit does not find the payment that the merchant repeated | Whoever has a name of a payment finds it, whatever a restore has lost | KILLED | **KILLED** |
 | U1263 | The lines of a settlement get other names when it is committed once more after a restore | What leaves the account keeps its name, whatever a restore has lost | KILLED | **KILLED** |
 | U1264 | After a restore the merchant is told of a payment of a player as of another one | What a merchant was told of has the same name after a restore | KILLED | **KILLED** |
+| U1265 | Nobody holds the notes against the books before a payment is asked for | Books that lack what has left permit nothing more | KILLED | **KILLED** |
+| U1266 | A permission holds whatever books answer by now | What the books do not know as permitted does not leave | KILLED | **KILLED** |
+| U1267 | The sender shows what has left, and not what is about to | What the books do not know as permitted does not leave | KILLED | **KILLED** |
+| U1268 | A permission from before a recovery is still one | After the beginning of a recovery nothing leaves that was permitted before | KILLED | **KILLED** |
+| U1269 | The kernel does not take the report of a send, and the sender leaves it at that | A merchant whose books lack what has just left is stopped at once | KILLED | **KILLED** |
+| U1270 | The sender shows only what was written down last | A loss is seen in whatever order the senders write | KILLED | **KILLED** |
+| U1271 | A payment that the books have not sent counts as sent | Books know what has left only if they have it as sent | KILLED | **KILLED** |
+| U1272 | A request to a player that the books have not sent counts as sent | Books know what has left only if they have it as sent | KILLED | **KILLED** |
+| U1273 | A payment of another account counts as one of this account | The notes of an account are held against the books of this account | KILLED | **KILLED** |
+| U1274 | What a recovery has made up for is held against the books for ever | After a recovery a merchant goes on, whatever its old notes say | KILLED | **KILLED** |
+| U1275 | A recovery makes up for a payment whose receipt nobody has seen | An inventory without a payment that the gateway names is not complete | KILLED | **KILLED** |
+| U1276 | The gateway is told what the books lack, and nobody is stopped | A merchant whose books lack something accepts nothing more | KILLED | **KILLED** |
+| U1277 | A merchant that is paused already keeps its control version when the loss is seen | Two people resume only what they have looked at | KILLED | **KILLED** |
+| U1278 | Two gateways that see the loss at the same time stop the merchant twice | What stops a merchant is written once | KILLED | **KILLED** |
+| U1279 | The sender is told the epoch that was read before the recovery began | After the beginning of a recovery nothing leaves that was permitted before | KILLED | **KILLED** |
+| U1280 | Two people resume a merchant whose books lack something | Nothing leaves before what the books lack is known | KILLED | **KILLED** |
+| U1281 | Any later epoch counts as the recovery | Only a recovery makes up for what the books lack | KILLED | **KILLED** |
+| U1282 | The merchant is told what became of its payments by books that lack something | Nobody tells a merchant what books say that are known to lack something | KILLED | **KILLED** |
+| U1283 | Until the recovery begins, the money of what may have left can be released | What was not sent by restored books may have been | KILLED | **KILLED** |
+| U1284 | Until the recovery begins, a debit of a payment that the books lack is one that nobody can explain | What the processor says of a payment waits for the receipt of this payment | KILLED | **KILLED** |
+| U1285 | Until the recovery begins, the merchant withdraws a request that a player may have seen | A player who may have been asked can still pay | KILLED | **KILLED** |
+| U1286 | A recovery gets the next epoch, although something has left under a later one | No two epochs of an account have the same number | KILLED | **KILLED** |
+| U1287 | The queue asks operations to resume a merchant whose books lack something | The queue names a step that somebody can take | KILLED | **KILLED** |
+| U1288 | Every merchant reads what the books of another one lack | Each tenant sees and touches only its own rows | KILLED | **KILLED** |
+| U1289 | The receipt of a payment through another account makes up for it | What an account lacks is found among its own receipts | KILLED | **KILLED** |
+| U1290 | The queue asks for another recovery while one is open | The queue names a step that somebody can take | KILLED | **KILLED** |
+| U1291 | Nobody is told what is missing in the inventory before it is completed | Whoever completes an inventory knows what the gateway names and no receipt does | KILLED | **KILLED** |
+| U1292 | What a merchant had lost once is looked at again for each of its payments | What a command reads does not grow with what is over | KILLED | **KILLED** |
+| U1293 | The receipt of a payment is looked for among all receipts | What a command reads does not grow with what was lost beside it | KILLED | **KILLED** |
+| U1294 | Books that were told of a request afterwards count as whole | Only a recovery makes up for what the books lack | KILLED | **KILLED** |
+| U1295 | The kernel does not ask for what left before the last hundred sends | After a recovery everything that was lost is held against the books, however much it was | KILLED | **KILLED** |
+| U1296 | The sender shows the last hundred sends and leaves it at that | After a recovery everything that was lost is held against the books, however much it was | KILLED | **KILLED** |
+| U1297 | The sender stops at the first hundred of which something is missing | Whoever completes an inventory knows what the gateway names and no receipt does | KILLED | **KILLED** |
+| U1298 | Books that a receipt has told of a payment count as those that have sent it | After a recovery everything that was lost is held against the books, however much it was | KILLED | **KILLED** |
+| U1299 | Books that the gateway has told of a request afterwards count as those that have sent it | After a recovery everything that was lost is held against the books, however much it was | KILLED | **KILLED** |
+| U1300 | What was handed out through another account counts for this one | The notes of an account are held against the books of this account | KILLED | **KILLED** |
+| U1301 | The queue reads all that was lost again for each payment that waits | What a command reads does not grow with what was lost beside it | KILLED | **KILLED** |
+| U1302 | Until the recovery begins, the queue leaves it to the gateway to send what may have left | The queue names a step that somebody can take | KILLED | **KILLED** |
+| U1303 | The notes of one gateway can lift the epoch of all merchants as far as they like | The gateway of one merchant stops nobody else | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -13150,7 +13189,7 @@ Mirrors the foundation's control: Network boundary: "Database fencing prevents a
 
 Edits:
 
-- `modules/execution/sender.ts: await store.useKey(id, last.key); // UNSAFE: the kernel gave it to us`
+- `modules/execution/sender.ts: await store.useKey(id, last.key, as); // UNSAFE: the kernel gave it to us`
 
 Probe `tests/postgres/processor.test.ts` › send it once, wherever they meet (the processor executes whatever arrives): **failed**
 
@@ -18095,7 +18134,7 @@ Mirrors the foundation's control: Operational controls: "internal command API p9
 
 Edits:
 
-- `db/migrations/0060_merchant_work.sql: EXISTS (SELECT 1 FROM vr.send_authorization z WHERE z.instruction_id = w.instruction_id) /* UNSAFE */`
+- `db/migrations/0077_restore_noticed.sql: EXISTS (SELECT 1 FROM vr.send_authorization z WHERE z.instruction_id = w.instruction_id) /* UNSAFE */`
 
 Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
 
@@ -23040,7 +23079,7 @@ AssertionError [ERR_ASSERTION]: expected VR423 /older authority epoch/, but the 
 
 Edits:
 
-- `vr_api.cancel_collection: IF x.state <> 'ACCEPTED' /* UNSAFE */ THEN`
+- `vr_api.cancel_collection: IF x.state <> 'ACCEPTED' /* UNSAFE */ OR vr.recovery_due(c.tenant_id) THEN`
 
 Probe `tests/postgres/collection-intents.test.ts` › it may have been sent in the time that the books lost: **failed**
 
@@ -26067,4 +26106,825 @@ AssertionError [ERR_ASSERTION]: a payment is another one after the restore
       movement_ref: 'm-<id>'
     }
   ]
+```
+
+## U1265 — Nobody holds the notes against the books before a payment is asked for
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `modules/execution/sender.ts: const lost: string | null = null; /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    instruction_id: '<uuid>',
+    refused: {
+      code: 'VR423',
+      message: 'check_sends: VR423 the books do not know what has left: the database was restored'
+    },
+    sent: false,
++   state: 'DISPATCH_COMMITTED'
+-   state: 'PREPARED'
+  }
+```
+
+## U1266 — A permission holds whatever books answer by now
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `modules/execution/sender.ts: const why: string | null = null; /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › a standby takes over that does not know of the permission for a payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   true,
+-   false,
+    'PREPARED',
+    {
++     code: 'VR412',
++     message: 'record_dispatch_outcome: VR412 no dispatch commitment exists for this instruction'
+-     code: 'VR423',
+-     message: 'check_sends: VR423 the books do not know what has left: the database was restored'
+    }
+  ]
+```
+
+## U1267 — The sender shows what has left, and not what is about to
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `modules/execution/sender.ts: const why = await objection(k, store, account, undefined, attempts); /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › a standby takes over that does not know of the permission for a request to a player: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   true,
+-   false,
+    'ACCEPTED',
+    {
++     code: 'VR412',
++     message: 'record_collection_outcome: VR412 this request was not handed out to be sent'
+-     code: 'VR423',
+-     message: 'check_sends: VR423 the books do not know what has left: the database was restored'
+    }
+  ]
+```
+
+## U1268 — A permission from before a recovery is still one
+
+Mirrors the foundation's control: Network boundary: "Database fencing prevents a stale process from committing a new dispatch; it cannot retract bytes already in flight or force a provider to honor an internal epoch.".
+
+Edits:
+
+- `modules/execution/sender.ts: // UNSAFE: whenever it was`
+
+Probe `tests/postgres/restored-books.test.ts` › a recovery begins after the permission for a payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   true,
++   'ACKNOWLEDGED',
++   undefined
+-   false,
+-   'DISPATCH_COMMITTED',
+-   {
+-     code: 'VR423',
+-     message: 'check_sends: VR423 a recovery has begun since the kernel permitted this'
+-   }
+  ]
+```
+
+## U1269 — The kernel does not take the report of a send, and the sender leaves it at that
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `modules/execution/sender.ts: // UNSAFE: the next send will show it`
+
+Probe `tests/postgres/restored-books.test.ts` › it takes over while a payment is on its way: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    1,
++   'ACTIVE',
++   []
+-   'PAUSED',
+-   [
+-     'PAYMENT <uuid> 1/1'
+-   ]
+  ]
+```
+
+## U1270 — The sender shows only what was written down last
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `modules/execution/sender.ts: export const LAST_SENDS = 1; // UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › the one whose payment was committed last writes it down first: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ undefined
+- 'check_sends: VR423 the books do not know what has left: the database was restored'
+```
+
+## U1271 — A payment that the books have not sent counts as sent
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.known_as_sent: /* UNSAFE: it is there */`
+
+Probe `tests/postgres/restored-books.test.ts` › what was not sent by these books is lost: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    authority_epoch: '1',
++   known: true,
+-   control_version: 3,
+-   execution_state: 'PAUSED',
+-   known: false,
+-   lost: 2,
+    show_earlier: true
+  }
+```
+
+## U1272 — A request to a player that the books have not sent counts as sent
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.known_as_sent: /* UNSAFE: it is there */`
+
+Probe `tests/postgres/restored-books.test.ts` › what was not sent by these books is lost: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    authority_epoch: '1',
+    control_version: 4,
+    execution_state: 'PAUSED',
+    known: false,
++   lost: 3,
+-   lost: 5,
+    show_earlier: true
+  }
+```
+
+## U1273 — A payment of another account counts as one of this account
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.known_as_sent: WHERE i.instruction_id = p_id /* UNSAFE: through whichever account */`
+
+Probe `tests/postgres/restored-books.test.ts` › through another account of the merchant did not leave through this one: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   undefined,
+    1,
+    1,
+    1,
+-   1
+  ]
+```
+
+## U1274 — What a recovery has made up for is held against the books for ever
+
+Mirrors the foundation's control: Failure table, recovery from a backup: "New epoch, disabled execution, external replay/reconciliation, account-by-account release".
+
+Edits:
+
+- `vr.made_up_for: SELECT false AND CASE p_kind /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'RECONSTRUCTED',
+      'MISSING_IDENTITY'
+    ],
++   'provisioning COMPLETE_RECOVERY 2'
+-   'provisioning COMPLETE_RECOVERY 0'
+  ]
+```
+
+## U1275 — A recovery makes up for a payment whose receipt nobody has seen
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.made_up_for: WHEN 'NOBODY ASKS' THEN false /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › the receipts are listed without one that the gateway names: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ undefined
+- 'check_sends: VR423 the books do not know what has left: the database was restored'
+```
+
+## U1276 — The gateway is told what the books lack, and nobody is stopped
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr_api.check_sends: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: paused, and only once
++ actual - expected
+
+  {
++   control_version: 1,
++   execution_state: 'ACTIVE',
++   paused_reason: null
+-   control_version: 2,
+-   execution_state: 'PAUSED',
+-   paused_reason: 'the books do not know what has left: the database was restored'
+  }
+```
+
+## U1277 — A merchant that is paused already keeps its control version when the loss is seen
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.check_sends: IF v_changed THEN -- UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › a proposal to resume from before the loss was noticed is void: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /control state changed after the proposal/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
+```
+
+## U1278 — Two gateways that see the loss at the same time stop the merchant twice
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.check_sends: SELECT * INTO STRICT t FROM vr.tenant WHERE tenant_id = c.tenant_id; -- UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › two senders notice it at the same moment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      authority_epoch: '1',
+      control_version: 2,
+      execution_state: 'PAUSED',
+...
+      authority_epoch: '1',
++     control_version: 3,
+-     control_version: 2,
+      execution_state: 'PAUSED',
+```
+
+## U1279 — The sender is told the epoch that was read before the recovery began
+
+Mirrors the foundation's control: Network boundary: "Database fencing prevents a stale process from committing a new dispatch; it cannot retract bytes already in flight or force a provider to honor an internal epoch.".
+
+Edits:
+
+- `vr_api.check_sends: PERFORM vr.lock_epoch(); -- UNSAFE: the epoch of before`
+
+Probe `tests/postgres/restored-books.test.ts` › a request is shown while a recovery is being declared: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
++     authority_epoch: '1',
+-     authority_epoch: '2',
+      known: true,
+      show_earlier: true
+    },
+    []
+  ]
+```
+
+## U1280 — Two people resume a merchant whose books lack something
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr_api.propose_resume: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /nobody resumes the tenant before a recovery has made up for it/, but the command succeeded: {"exposure":{"books":[{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","evidence":[{"code":"VR412","amount":"1000","assertion":"EXECUTED","movement_ref":"m-<id>","closed_reason":null,"observation_id":"<uuid>"},{"code":"VR412","amount":"0","assertion":"FEE","movement_ref":null,"closed_reason":null,"observation
+```
+
+## U1281 — Any later epoch counts as the recovery
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.made_up_for: (SELECT e.current_epoch > p_epoch FROM vr.authority_epoch e) /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › another epoch alone does not, nor an inventory without the receipt of the payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    false,
++   2,
+-   3,
+    [
+      'PAYMENT <uuid> 1/2',
+-     'REQUEST <uuid> 1/2',
+      'REQUEST <uuid> 6/2'
+    ]
+  ]
+```
+
+## U1282 — The merchant is told what became of its payments by books that lack something
+
+Mirrors the foundation's control: Failure table, recovery from a backup: "New epoch, disabled execution, external replay/reconciliation, account-by-account release".
+
+Edits:
+
+- `vr.awaits_recovery_resume: /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423, but the command succeeded: {"fee":{"charged":null,"disputed":"0"},"as_of":"<time>","attempts":["<uuid>"],"evidence":{"last_at":null,"age_seconds":null,"statements_until":null},"observed":{"debited":"0","disputed":"0","returned":"0","set_aside":"0"},"order_id":"<uuid>","direction":"PAYOUT","requested":{"amount":"1000","fee_cap":"0","asset_id":"FIAT
+```
+
+## U1283 — Until the recovery begins, the money of what may have left can be released
+
+Mirrors the foundation's control: Recovery: "After restore, all post-backup receipts are treated as potentially sent.".
+
+Edits:
+
+- `vr.restored_pending_inventory: /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /was restored from a backup and may have been dispatched after it/, but the command succeeded: {"state":"CANCELLED","order_id":"<uuid>","replayed":false,"journal_id":"<uuid>"}
+```
+
+## U1284 — Until the recovery begins, a debit of a payment that the books lack is one that nobody can explain
+
+Mirrors the foundation's control: Recovery targets: "recovery may require reconstructing missing facts from provider statements, merchant records and immutable dispatch receipts".
+
+Edits:
+
+- `vr.await_reconstruction: /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED WAITS',
++   'EXECUTED ACTED'
+-   'EXECUTED WAITS'
+  ]
+```
+
+## U1285 — Until the recovery begins, the merchant withdraws a request that a player may have seen
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr_api.cancel_collection: THEN -- UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /the player may have been asked already/, but the command succeeded: {"state":"CANCELLED","replayed":false,"intent_id":"<uuid>"}
+```
+
+## U1286 — A recovery gets the next epoch, although something has left under a later one
+
+Mirrors the foundation's control: Network boundary: "Database fencing prevents a stale process from committing a new dispatch; it cannot retract bytes already in flight or force a provider to honor an internal epoch.".
+
+Edits:
+
+- `vr_api.prov_begin_recovery: current_epoch + 1 /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › another epoch alone does not, nor an inventory without the receipt of the payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
++     epoch: 4,
+-     epoch: 7,
+      outcomes: []
+    },
++   'provisioning BEGIN_RECOVERY 2'
+-   'provisioning BEGIN_RECOVERY 1'
+  ]
+```
+
+## U1287 — The queue asks operations to resume a merchant whose books lack something
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.waiting_cases: false, /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'operations PROPOSE 2',
+-   'provisioning BEGIN_RECOVERY 2',
+    0
+  ]
+```
+
+## U1288 — Every merchant reads what the books of another one lack
+
+Edits:
+
+- `policy tenant_scope on vr.lost_send: USING (true)`
+
+Probe `tests/postgres/restored-books.test.ts` › only the gateway of the merchant shows its notes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'PAUSED',
+    'ACTIVE',
+    1,
++   1
+-   0
+  ]
+```
+
+## U1289 — The receipt of a payment through another account makes up for it
+
+Mirrors the foundation's control: RB05: "Reconcile every affected funding/obligation position".
+
+Edits:
+
+- `vr.made_up_for: WHERE x.instruction_id = p_id) /* UNSAFE: through whichever account */`
+
+Probe `tests/postgres/restored-books.test.ts` › another epoch alone does not, nor an inventory without the receipt of the payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+      epoch: 8,
+      outcomes: [
+        'MISSING_IDENTITY'
+      ]
+    },
++   'operations PROPOSE 0'
+-   'provisioning BEGIN_RECOVERY 1'
+  ]
+```
+
+## U1290 — The queue asks for another recovery while one is open
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.waiting_cases: (5 /* UNSAFE */, EXISTS (SELECT 1 FROM vr.recovery r WHERE r.completed_at IS NULL),`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'provisioning BEGIN_RECOVERY 2'
+- 'provisioning COMPLETE_RECOVERY 2'
+                ^
+```
+
+## U1291 — Nobody is told what is missing in the inventory before it is completed
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.waiting_cases: 0 /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'provisioning BEGIN_RECOVERY 0',
+-   'provisioning BEGIN_RECOVERY 2',
+    0
+  ]
+```
+
+## U1292 — What a merchant had lost once is looked at again for each of its payments
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.recovery_due: WHEN 'NEVER' THEN false ELSE EXISTS (SELECT 1 FROM vr.sends_missing(p_tenant)) END /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › among many receipts that of a payment is looked up: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'merchant_work',
+      'propose_resume',
+      'work_queue'
+    ],
++   [
++     'work_queue lost_send 100',
++     'merchant_work lost_send 100'
++   ]
+-   []
+```
+
+## U1293 — The receipt of a payment is looked for among all receipts
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.recovery_receipt_payment`
+
+Probe `tests/postgres/restored-books.test.ts` › among many receipts that of a payment is looked up: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever resumes reads all receipts for each payment that was lost
+```
+
+## U1294 — Books that were told of a request afterwards count as whole
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr.sends_missing: WHERE l.tenant_id = p_tenant AND NOT vr.known_as_sent(l.perimeter_id, l.kind, l.subject_id) /* UNSAFE */ AND NOT`
+
+Probe `tests/postgres/restored-books.test.ts` › a proposal to resume from before the loss was noticed is void: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /nobody resumes the tenant before a recovery has made up for it/, but the command succeeded: {"exposure":{"books":[{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","evidence":[],"incidents":[],"statements":{"open":[],"stops_at":null,"matched_until":null,"complete_until":null},"integration":{"status":"IN_FORCE","version":1,"asset_id":"FIAT:GHS","guarantees":{"FEE_IS_BOUNDED":"YES","SAME_REQUEST_ONCE":"YES","EXECUTION_IS_FINAL":"YES","REJE
+```
+
+## U1295 — The kernel does not ask for what left before the last hundred sends
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr_api.check_sends: RETURN jsonb_build_object('known', true, 'show_earlier', false, /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › more has left since the backup than the notes show at a time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ undefined
+- 'check_sends: VR423 the books do not know what has left: the database was restored'
+```
+
+## U1296 — The sender shows the last hundred sends and leaves it at that
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `modules/execution/sender.ts: return why; // UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › more has left since the backup than the notes show at a time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ undefined
+- 'check_sends: VR423 the books do not know what has left: the database was restored'
+```
+
+## U1297 — The sender stops at the first hundred of which something is missing
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `modules/execution/sender.ts: if (about || !books.known /* UNSAFE */ || !books.show_earlier || left.length < LAST_SENDS) return why;`
+
+Probe `tests/postgres/restored-books.test.ts` › more has left since the backup than the notes show at a time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   100,
++   'provisioning BEGIN_RECOVERY 100'
+-   152,
+-   'provisioning BEGIN_RECOVERY 152'
+  ]
+```
+
+## U1298 — Books that a receipt has told of a payment count as those that have sent it
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.handed_out: vr.known_as_sent(p_perimeter, p_kind, p_id) /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › the receipts are listed without one that the gateway names: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    authority_epoch: '3',
+    known: true,
++   show_earlier: false
+-   show_earlier: true
+  }
+```
+
+## U1299 — Books that the gateway has told of a request afterwards count as those that have sent it
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.handed_out: vr.known_as_sent(p_perimeter, p_kind, p_id) /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › a proposal to resume from before the loss was noticed is void: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    authority_epoch: '1',
+    known: true,
++   show_earlier: false
+-   show_earlier: true
+  }
+```
+
+## U1300 — What was handed out through another account counts for this one
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.handed_out: WHERE a.instruction_id = p_id) /* UNSAFE: through whichever account */`
+
+Probe `tests/postgres/restored-books.test.ts` › through another account of the merchant did not leave through this one: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   undefined,
+    1,
+    1,
+    1,
+-   1
+  ]
+```
+
+## U1301 — The queue reads all that was lost again for each payment that waits
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.waiting_payments: vr.restored_pending_inventory(i.authorization_epoch) /* UNSAFE: as in 0060 */ AS inventory`
+
+Probe `tests/postgres/restored-books.test.ts` › among many receipts that of a payment is looked up: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the queue reads all that was lost for each payment that waits
+```
+
+## U1302 — Until the recovery begins, the queue leaves it to the gateway to send what may have left
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.waiting_payments: EXISTS (SELECT 1 FROM vr.recovery y WHERE y.completed_at IS NULL AND y.recovery_epoch > i.authorization_epoch) /* UNSAFE */ AS inventory`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the queue leaves it to somebody to send what may have left
++ actual - expected
+
+  [
++   'gateway AWAIT_DISPATCH',
++   'gateway AWAIT_DISPATCH'
+-   'provisioning AWAIT_RECOVERY',
+-   'provisioning AWAIT_RECOVERY'
+  ]
+```
+
+## U1303 — The notes of one gateway can lift the epoch of all merchants as far as they like
+
+Mirrors the foundation's control: Network boundary: "Database fencing prevents a stale process from committing a new dispatch; it cannot retract bytes already in flight or force a provider to honor an internal epoch.".
+
+Edits:
+
+- `vr_api.check_sends: IF false THEN -- UNSAFE: whatever a gateway has noted`
+
+Probe `tests/postgres/restored-books.test.ts` › only the gateway of the merchant shows its notes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /an epoch that is far ahead of these books/, but the command succeeded: {"lost":1,"known":false,"show_earlier":true,"authority_epoch":"1","control_version":2,"execution_state":"PAUSED"}
 ```

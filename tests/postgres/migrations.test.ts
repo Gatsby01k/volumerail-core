@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0076).
+// rows written before them (0030 to 0077).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -1381,6 +1381,34 @@ describe('migrations', () => {
     await payout(w, { ...call, merchantRef: 'order 2', idemKey: `idem-${uid()}` });
     await assertBookIntegrity(w.book, db);
   });
+
+  test('0077 applies over payments and requests that have left: the gateway shows them from then on, and a loss that it sees stops the merchant',
+    async () => {
+      const database = await databaseAt('vr_upgrade', '0076');
+      const db = adminFor(database);
+      const w = await merchantWorld({ database });
+      await prefund(w, '1000');
+      const [sent, open, asked] = [await payout(w, { amount: '10' }), await payout(w, { amount: '10' }), await askPlayer(w)];
+      await dispatch(w, sent.instruction_id);
+      await w.gateway.call('dispatch_collection', [asked.intent_id, `send-${uid()}`]);
+      await w.ops.call('pause_tenant', ['the bank is closed']);
+      const rows = () => Promise.all(['tenant', 'collection_intent', 'payment_order', 'execution_instruction'].map((t) => rowsAsBefore(t, db)));
+      const before = await rows();
+
+      assert.equal((await migrate({ ...migrator, database })).applied[0], '0077_restore_noticed');
+      assert.deepEqual(await rows(), before);
+      const { checkerB } = await financeFor(w.tenant, database);
+      await approveResume(checkerB, await proposeResume(w)); // a stop from before it is lifted as before
+      const shows = async (...left: object[]) => {
+        const x = await w.gateway.call<{ known: boolean; show_earlier: boolean }>('check_sends', [w.perimeter, JSON.stringify(left)]);
+        return [x.known, x.show_earlier];
+      };
+      const payment = (p: { instruction_id: string }) => ({ kind: 'PAYMENT', id: p.instruction_id, epoch: '1' });
+      const all = [payment(sent), { kind: 'REQUEST', id: asked.intent_id, epoch: '1' }];
+      assert.deepEqual([await shows(...all), await shows(...all, payment(open))], [[true, false], [false, true]]);
+      await rejectsWith(proposeResume(w), 'VR423', /before a recovery has made up for it/);
+      await assertBookIntegrity(w.book, db);
+    });
 
   test('0075 applies over payments with and without a request: one waits for two people if its payer had been asked before it came', async () => {
     const database = await databaseAt('vr_upgrade', '0074');

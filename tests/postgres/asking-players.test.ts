@@ -21,7 +21,7 @@ import {
   type IntentTold, type OpenQuestions, type RequestWork,
 } from './harness.ts';
 import {
-  agrees, ask, asks, died, dispatched, hear, link, mulberry32, outcomes, pay, said, statement, unless, wants, workerOf, type Link,
+  agrees, ask, asks, died, dispatched, hear, link, mulberry32, outcomes, pay, said, statement, unless, unordered, wants, workerOf, type Link,
 } from './link.ts';
 
 const told = (c: Link, x: Asked): Promise<IntentTold> => c.w.api.call<IntentTold>('collection_intent_status', [x.intent_id]);
@@ -217,7 +217,7 @@ describe('a player is asked through a processor with its own books', { concurren
     // The restored books know nothing of a send which the notes have, and the player has paid.
     const key = `send-${uid()}`;
     await c.notes.writeKey(sent.intent_id, key, null);
-    await c.notes.useKey(sent.intent_id, key);
+    await c.notes.useKey(sent.intent_id, key, { perimeter_id: c.w.perimeter, kind: 'REQUEST', epoch: '1' });
     await c.adapter.askPlayer({
       intent_id: sent.intent_id, provider_execution_id: sent.provider_execution_id, perimeter_id: c.w.perimeter, integration: c.adapter.integration,
       direction: 'COLLECTION', amount: '1000', asset_id: 'FIAT:GHS', method: 'MTN_MOMO_GH', payer_ref: sent.payer, open_until: sent.open_until,
@@ -324,6 +324,7 @@ describe('a database that is restored from before a player was asked', () => {
       const prov = await provisioner(backup);
       const f = await financeFor(w.tenant, backup);
       const recovery = declared ? await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['primary lost; restored from the last backup']) : null;
+      if (!declared) unordered(r);
       assert.deepEqual((await work(r)).map((x) => x.next_action), declared ? [] : ['SEND', 'SEND', 'SEND'], 'the books take all three for unsent');
       // This processor takes the same request once, but the books do not know since when.
       for (const x of [pays, refuses, pays]) {
@@ -375,6 +376,7 @@ describe('a database that is restored from before a player was asked', () => {
 
     const w = await worldIn(c.w, backup);
     const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    unordered(r);
     c.forget(forgotten.intent_id, forgotten.provider_execution_id); // what the gateway had written down of this one is lost as well
     if (heard === 'the processor') await r.worker.take(messages); // they name requests that these books do not know
     if (heard === 'a statement') await statement(r); // its lines name no request

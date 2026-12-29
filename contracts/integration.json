@@ -1,6 +1,6 @@
 {
   "$comment": "What an adapter of a processor has to know and to say (migration 0048). An integration is one adapter with one version of the processor's interface and one method pack, written adapter/interface/pack. Provisioning records, version by version, what is known of its guarantees, each time with the evidence. What nobody recorded is UNKNOWN, and the kernel refuses every command that asks for a guarantee whose answer is not YES. No payment gets around that. The first adapter speaks to the fake processor of the tests and is held to this; P0 has none for a real processor. tests/contract/certification.ts tries each guarantee in a processor's sandbox. asked_by names every command that asks for a guarantee, and a test finds them in the functions of the database. Source: Master Foundation v1.2.0, system architecture §4, §5, §8 and §9, and the questions to a provider (RFI04, RFI05, RFI06 and RFI08).",
-  "version": "p0-2026-12-29.9",
+  "version": "p0-2026-12-29.10",
   "answers": {
     "YES": "documented for this integration and tested; the only answer that permits anything",
     "YES_WITH_CONDITIONS": "holds only under conditions. The kernel cannot check them, so it permits nothing; an adapter that reports only what meets them has the answer YES",
@@ -161,6 +161,30 @@
   "dispatch_receipt": {
     "$comment": "What the sender stores outside the database before a request leaves, and gives back with reconstruct_dispatch after a restore.",
     "fields": ["receipt_ref", "perimeter_id", "order_id", "instruction_id", "provider_execution_id", "amount", "payload_digest", "authorization_epoch", "integration"]
+  },
+  "sends_left": {
+    "$comment": "What the sender writes down outside the database when something leaves for the first time, and shows with check_sends. Books that lack any of it were restored, whether somebody has said so or not, and only a recovery makes up for it: for a payment with its receipt (0077).",
+    "command": "check_sends",
+    "most": 100,
+    "fields": {
+      "kind": "PAYMENT or REQUEST",
+      "id": "the instruction_id of the payment, or the intent_id of the request to a player",
+      "epoch": "the authorization_epoch of its payload"
+    },
+    "answer": {
+      "known": "whether the books know all of it as sent, or a recovery has made up for what they lack. If not, the merchant is paused, and nobody resumes it before that",
+      "show_earlier": "whether the sender shows those that left before these as well: not all of them were handed out by these books themselves, so something was lost once",
+      "authority_epoch": "the epoch of the books",
+      "lost": "how many of them the books lack",
+      "execution_state": "of the merchant",
+      "control_version": "of the merchant"
+    },
+    "rules": [
+      "The sender shows what has left last through the account: at least as many as it has senders at work at once, for one of them may write down first what the kernel permitted last.",
+      "It shows them before it asks for a send, and now and then if it has nothing to send. As long as the answer says so (show_earlier) and there are any, it shows as many that left before them.",
+      "It shows them once more when the kernel has permitted a send and nothing has left yet, and what is about to leave with them. That stays if the books do not know of it, or if their epoch is no longer the one of its payload.",
+      "What is sent again keeps its place among them: otherwise the repetitions of a bad hour would hide what the books lack."
+    ]
   },
   "events": "contracts/events.json"
 }

@@ -22,7 +22,7 @@ import {
   type Accepted, type FinancePair, type GatewayWork, type Position, type Proposed,
 } from './harness.ts';
 import {
-  agrees, ask, died, dispatched, exported, hear, link, mulberry32, outcomes, pay, said, statement, unless, workerOf, type Link,
+  agrees, ask, died, dispatched, exported, hear, link, mulberry32, outcomes, pay, said, statement, unless, unordered, workerOf, type Link,
 } from './link.ts';
 
 const ALL = GUARANTEES as Guarantee[];
@@ -679,6 +679,7 @@ describe('a database that is restored from before a payment', () => {
 
     const w = await worldIn(c.w, backup);
     const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    unordered(r);
     for (let i = 0; i < 2; i++) {
       const again = await dispatched(r, sent);
       assert.deepEqual([again.sent, again.state, again.refused?.code], [false, 'DISPATCH_COMMITTED', 'VR412']);
@@ -707,6 +708,7 @@ describe('a database that is restored from before a payment', () => {
 
     const w = await worldIn(c.w, backup);
     const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    unordered(r);
     const again = await dispatched(r, p);
     assert.equal(c.processor.debits(p.provider_execution_id).length, 1, 'the payment left a second time');
     assert.deepEqual([again.sent, again.refused?.code], [false, 'VR412']);
@@ -728,6 +730,7 @@ describe('a database that is restored from before a payment', () => {
     for (const x of calls) lost.push(await c.w.api.call<Accepted>('accept_payout', x));
     const restored = async (): Promise<Link> => {
       await dropDatabase(primary);
+      unordered(c);
       const w = await worldIn(c.w, backup);
       return { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
     };

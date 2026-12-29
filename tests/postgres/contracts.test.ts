@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { MIGRATIONS_DIR } from '../../db/migrate.ts';
+import { LAST_SENDS } from '../../modules/execution/sender.ts';
 import { COMMANDS, type Command } from '../../modules/finance/kernel.ts';
 import {
   admin, beneficiary, dispatch, merchantWorld, payout, prefund, readJson, rejectsWith, reviewOf, row, scalar, sha, uid, uuid, type WorkContract,
@@ -21,7 +22,8 @@ interface Integration {
   send: { commands: Command[]; fields: Record<string, string>; answer: string[] };
   evidence: { sources: object; authenticity: object; assertions: Record<string, { needs: string[]; refuses?: string[] }> };
   questions: { about: Record<string, { evidence: string[] }> };
-  statement: { fields: string[]; line_event_types: string[] }; dispatch_receipt: { fields: string[] }; events: string;
+  statement: { fields: string[]; line_event_types: string[] }; dispatch_receipt: { fields: string[] };
+  sends_left: { command: Command; most: number; fields: Record<string, string>; answer: Record<string, string> }; events: string;
 }
 interface Events { events: Record<string, { resource: string; schema_version: number }> }
 
@@ -267,7 +269,10 @@ describe('contracts', () => {
       assert.deepEqual([...new Set([...list.matchAll(/\(SELECT '([A-Z_]+)'/g)].map((m) => m[1]!))].sort(), Object.keys(c.next_action).sort(), name);
     }
     const [payments, requests] = [lists.dispatch_work[1].next_action, lists.collection_work[1].next_action];
-    assert.deepEqual([...new Set([payments, requests].flatMap((x) => Object.values(x)).flatMap((s) => s.commands)), ...Object.keys(lists)].sort(), granted);
+    // What has left is shown before any step.
+    const { sends_left } = readJson<Integration>('contracts/integration.json');
+    assert.deepEqual([...new Set([payments, requests].flatMap((x) => Object.values(x)).flatMap((s) => s.commands)), ...Object.keys(lists),
+                      sends_left.command].sort(), granted);
     const { queues } = readJson<{ queues: Record<string, { steps: Steps }> }>('contracts/work-queue.json');
     const left = Object.values(queues).flatMap((q) => Object.values(q.steps)).filter((s) => s.owner === 'gateway').flatMap((s) => s.commands);
     assert.deepEqual(left.sort(), [payments.SEND!, payments.RELEASE_HOLD!, requests.EXPIRE!].flatMap((s) => s.commands).sort());
@@ -306,6 +311,7 @@ describe('contracts', () => {
     assert.deepEqual(await parameters('record_statement'), c.statement.fields);
     for (const command of c.send.commands) assert.deepEqual(await parameters(command), Object.keys(c.send.fields), command);
     assert.deepEqual(await parameters('reconstruct_dispatch'), c.dispatch_receipt.fields);
+    assert.deepEqual([c.sends_left.most, c.sends_left.fields.kind], [LAST_SENDS, (await values('vr.lost_send', 'lost_send_kind_check')).join(' or ')]);
     assert.equal(c.events, 'contracts/events.json');
 
     // What no statement shows is lost with its message unless somebody asks for it. A settlement is said by the bank.
@@ -348,6 +354,13 @@ describe('contracts', () => {
       assert.deepEqual(Object.keys(sent).sort(), [...c.send.answer].sort(), command);
       assert.deepEqual(Object.keys(sent.payload).sort(), Object.keys(c.instruction.fields).sort(), command);
     }
+    // What the sender shows of it afterwards. Something that the books never heard of stops the merchant.
+    const { command, fields, answer } = c.sends_left;
+    const left = { kind: 'PAYMENT', id: again.instruction_id, epoch: '1' };
+    assert.deepEqual(Object.keys(left), Object.keys(fields));
+    const shown = async (x: object) => Object.keys(await w.gateway.call<object>(command, [w.perimeter, JSON.stringify([x])])).sort();
+    assert.deepEqual([await shown(left), await shown({ ...left, id: uuid() })],
+      [['authority_epoch', 'known', 'show_earlier'], Object.keys(answer).sort()]);
   });
 
   test('every kernel error code is documented in contracts/errors.json', () => {

@@ -22,7 +22,7 @@ export const COMMANDS = [
   'accept_collection', 'cancel_collection', 'collection_intent_status', 'payment_figures',
   // gateway
   'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold', 'dispatch_work',
-  'dispatch_collection', 'record_collection_outcome', 'expire_collection', 'collection_work',
+  'dispatch_collection', 'record_collection_outcome', 'expire_collection', 'collection_work', 'check_sends',
   // evidence
   'record_observation', 'record_observations', 'record_statement',
   // reconciliation

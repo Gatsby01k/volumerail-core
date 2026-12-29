@@ -43,6 +43,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const WORK = resolve(ROOT, '.tmp/unsafe');
 const EVIDENCE = resolve(ROOT, '.tmp/evidence');
 const DOC = resolve(ROOT, 'docs/UNSAFE-VARIANTS.md');
+/** Where Node keeps what it has compiled, so that a thousand probes do not compile the same tests and modules again. It compares the sources. */
+const COMPILED = resolve(WORK, 'compiled');
 /** What a probe needs of the repository. The packages are found above the copy, in the repository itself. */
 const SOURCES = ['adapters', 'contracts', 'db', 'modules', 'scripts', 'tests'];
 
@@ -190,7 +192,7 @@ async function runProbe({ stateFile, root }: Copy, probe: Probe, by: string): Pr
   const { status, output } = await runNode([
     '--test', '--test-concurrency=1', '--test-timeout=180000', '--test-reporter=spec',
     `--test-name-pattern=${escapeRegExp(probe.test)}`, probe.file,
-  ], { ...process.env, VR_PG_STATE: stateFile }, root);
+  ], { ...process.env, VR_PG_STATE: stateFile, ...(root === ROOT && { NODE_COMPILE_CACHE: COMPILED }) }, root);
   const count = (label: string) => Number(new RegExp(`^ℹ ${label} (\\d+)`, 'm').exec(output)?.[1] ?? 0);
   if (count('pass') + count('fail') < 1) {
     throw new Error(`${by}: probe ran no test: ${probe.file} › ${probe.test}\n${output.slice(-2000)}`);
@@ -376,6 +378,7 @@ export async function runUnsafeVariants(state: DbState, log: (line: string) => v
                                         share?: Share): Promise<UnsafeReport> {
   const limit = jobs();
   const chosen = variantsOf(share);
+  rmSync(COMPILED, { recursive: true, force: true });
   const wrong = await misfitsIn(state, chosen);
   if (wrong.length) throw new Error(`these variants no longer fit what they change:\n${wrong.join('\n')}`);
   const probes = uniqueProbes(chosen);

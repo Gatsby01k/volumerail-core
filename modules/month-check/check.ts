@@ -1,8 +1,8 @@
 // One month compared: what the merchant's own system says about every payment, and what the processor's account shows of it.
 //
 // Two rules hold everywhere (VolumeRail Master Foundation v1.2.0, "Paid merchant experiment"): an unknown payment is never called
-// failed, and a source that is missing or not whole counts as unknown, never as a success. So a finding is proved only if nothing
-// about this payment can be missing from the statement, and otherwise it says why it is not. Nothing here is a guess.
+// failed, and a source that is missing or not whole counts as unknown, never as a success. So a finding is proved only if a missing
+// line about this payment would show (statement.ts), and otherwise it says why it is not. Nothing here is a guess.
 
 import { CLOCKS, DAY, HOUR, Refused, sameId, USUAL, type Case, type Files, type Order, type OrderKind, type Receipt, type Said, type Settings, type StatementLine } from './files.ts';
 import { effect, follow, type Account, type Doubt } from './statement.ts';
@@ -62,6 +62,8 @@ export interface Settlement {
 export interface Report {
   settings: Settings;
   account: Account;
+  /** whether the amounts of the statement have signs */
+  signed: boolean;
   /** the statement speaks until here, so ages are counted to it */
   asOf: number;
   /** every payment that was ordered in the month */
@@ -297,7 +299,7 @@ export function checkMonth(files: Files): Report {
   const rank = (share: number): number => waits[Math.ceil(share * waits.length) - 1]!;
 
   return {
-    settings, account, asOf: account.to, items, elsewhere: files.elsewhere,
+    settings, account, signed: files.signed, asOf: account.to, items, elsewhere: files.elsewhere,
     unexplained, older: orphans.filter(early),
     corrections: month.filter((l) => l.kind === 'other'),
     settlements: settlements.filter((s) => inMonth(s.line.time)), strays,

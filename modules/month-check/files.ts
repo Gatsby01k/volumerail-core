@@ -19,6 +19,13 @@ export const USUAL: Record<MovementKind, 1 | -1 | 0> = {
   fee: -1, fee_return: 1, settlement: -1, settlement_return: 1, topup: 1, transfer: 0, other: 0,
 };
 
+/** What the settings may call a type. If the amounts have no signs, the name of a transfer or of another movement has to say which way it goes. */
+type Meaning = MovementKind | `${'transfer' | 'other'}_${'in' | 'out'}`;
+const MEANINGS = {
+  ...Object.fromEntries(Object.entries(USUAL).map(([kind, way]) => [kind, [kind, way]])),
+  transfer_in: ['transfer', 1], transfer_out: ['transfer', -1], other_in: ['other', 1], other_out: ['other', -1],
+} as Record<Meaning, [kind: MovementKind, way: 1 | -1 | 0]>;
+
 /** One attempt to pay or to collect, as the merchant's own system tells it. */
 export interface Order {
   line: number;
@@ -42,8 +49,8 @@ export interface StatementLine {
   type: string;
   kind: MovementKind;
   amount: bigint;
-  /** 1 into the account, -1 out of it, 0 when the file does not say */
-  sign: 1 | -1 | 0;
+  /** 1 into the account, -1 out of it: by the sign of the amount, or by the type if no amount of the file has one */
+  sign: 1 | -1;
   /** a fee that was taken in the same movement */
   fee: bigint;
   balance?: bigint;
@@ -79,7 +86,7 @@ export interface Settings {
   currency: string;
   decimals: number;
   orders: Source & { kinds: Record<string, OrderKind>; statuses: Record<string, Said>; provider?: string };
-  statement: Source & { types: Record<string, MovementKind>; opening?: bigint; closing?: bigint };
+  statement: Source & { types: Record<string, Meaning>; opening?: bigint; closing?: bigint };
   bank?: Source;
   cases?: Source;
   /** what an hour of the merchant's team costs, in minor units */
@@ -96,6 +103,8 @@ export interface Files {
   /** orders of another provider, account or currency */
   elsewhere: number;
   statement: StatementLine[];
+  /** whether the amounts of the statement have signs; if not, the types say which way each line went */
+  signed: boolean;
   bank?: Receipt[];
   cases?: Case[];
 }
@@ -114,7 +123,7 @@ export class Refused extends Error {
  * of its sandbox of 2026-12-29 (tests/fixtures/pawapay-statement.csv). A column or a type that differs from them is refused, so a mistake
  * here shows at once.
  */
-const PAWAPAY: { columns: Record<string, string>; types: Record<string, MovementKind> } = {
+const PAWAPAY: { columns: Record<string, string>; types: Record<string, Meaning> } = {
   columns: { time: 'Creation date', transaction_id: 'Transaction ID', type: 'Type', amount: 'Amount', balance: 'Balance' },
   types: {
     'Deposit': 'collection', 'Payout': 'payout', 'Failed payout refund': 'payout_return', 'Refund': 'refund', 'Failed refund reversal': 'refund_return',
@@ -126,11 +135,12 @@ const PAWAPAY: { columns: Record<string, string>; types: Record<string, Movement
     'Adjustment - Excise tax': 'fee', 'Adjustment - Withholding tax': 'fee', 'Adjustment - Bank charges': 'fee',
     'Adjustment - Pass-through fees - Rebate': 'fee_return', 'Adjustment - Pass-through fee reimbursement': 'fee_return',
     'Compensation - PawaPay fees reimbursement': 'fee_return',
-    'Top up': 'topup', 'Top up - Wallet to Wallet transfer': 'transfer',
-    'Withdrawal': 'settlement', 'Cancelled withdrawal reversal': 'settlement_return', 'Withdrawal - Wallet to Wallet transfer': 'transfer',
-    'Adjustment - Collections received': 'other', 'Adjustment - Collections not credited': 'other', 'Adjustment - Payouts not debited': 'other',
-    'Adjustment - Payouts debited in error': 'other', 'Adjustment - Payout reversal by MMO': 'other', 'Adjustment - MNO interest disbursement': 'other',
-    'Adjustment - Other (+)': 'other', 'Adjustment - Other': 'other', 'Compensation - Payouts debited in error': 'other', 'Compensation - Other': 'other',
+    'Top up': 'topup', 'Top up - Wallet to Wallet transfer': 'transfer_in',
+    'Withdrawal': 'settlement', 'Cancelled withdrawal reversal': 'settlement_return', 'Withdrawal - Wallet to Wallet transfer': 'transfer_out',
+    'Adjustment - Collections received': 'other_in', 'Adjustment - Payout reversal by MMO': 'other_in', 'Adjustment - MNO interest disbursement': 'other_in',
+    'Adjustment - Other (+)': 'other_in', 'Compensation - Payouts debited in error': 'other_in', 'Compensation - Other': 'other_in',
+    'Adjustment - Collections not credited': 'other_out', 'Adjustment - Payouts not debited': 'other_out', 'Adjustment - Payouts debited in error': 'other_out',
+    'Adjustment - Other': 'other_out',
   },
 };
 // The documentation writes PawaPay where the file has pawaPay.
@@ -319,17 +329,18 @@ export function readFiles(settingsText: string, read: (file: string) => string):
   }
 
   const statement: StatementLine[] = [];
+  let signed: boolean;
   {
     const { file, columns, types } = settings.statement;
     const { rows, get, has } = open('statement', settings.statement, read(file), problems);
     const bad = new Unreadable();
     // An export either writes what goes out with a minus, or never writes a sign.
-    const signed = rows.some((r) => get(r, 'amount').startsWith('-'));
+    signed = rows.some((r) => get(r, 'amount').startsWith('-'));
     for (const row of rows) {
       const cell = (column: string): string => get(row, column);
       const complain = (column: string, why: string): void => bad.add(columns[column]!, why, row.line);
-      const kind = types[cell('type')];
-      if (!kind) complain('type', `settings.statement.types does not say what ${label(cell('type'))} is`);
+      const means = types[cell('type')];
+      if (!means) complain('type', `settings.statement.types does not say what ${label(cell('type'))} is`);
       const amount = parseAmount(cell('amount'), decimals);
       if (amount === undefined) complain('amount', NOT_AN_AMOUNT);
       const time = parseMoment(cell('time'));
@@ -340,12 +351,11 @@ export function readFiles(settingsText: string, read: (file: string) => string):
       if (has('balance') && balance === undefined) complain('balance', NOT_AN_AMOUNT);
       if (SHORTENED.test(cell('transaction_id'))) complain('transaction_id', 'a spreadsheet has shortened the ID, so it cannot be compared');
       if (foreign(cell('currency'))) complain('currency', FOREIGN);
-      if (!kind || amount === undefined || time === undefined || fee === undefined) continue;
-      const sign = signed ? (amount < 0n ? -1 : 1) : 0;
-      if (!signed && !has('balance') && USUAL[kind] === 0) {
-        complain('type', 'neither a sign nor a balance says whether this went into the account or out of it');
-      }
-      statement.push({
+      if (!means || amount === undefined || time === undefined || fee === undefined) continue;
+      const [kind, way] = MEANINGS[means];
+      const sign = signed ? (amount < 0n ? -1 : 1) : way;
+      if (sign === 0) complain('type', `no sign says whether this went into the account or out of it. If the type always goes one way, call it ${kind}_in or ${kind}_out`);
+      else statement.push({
         line: row.line, time, transaction: cell('transaction_id'), type: cell('type'), kind, sign, balance,
         amount: amount < 0n ? -amount : amount, fee: fee < 0n ? -fee : fee,
       });
@@ -383,7 +393,7 @@ export function readFiles(settingsText: string, read: (file: string) => string):
   }
 
   if (problems.length) throw new Refused(problems);
-  return { settings, orders, elsewhere, statement, bank, cases };
+  return { settings, orders, elsewhere, statement, signed, bank, cases };
 }
 
 /** A word of the merchant's or the processor's own vocabulary. It is shown so that it can be put into the settings. */
@@ -463,7 +473,7 @@ function parseSettings(text: string, problems: string[]): Settings | undefined {
   if (format !== undefined && format !== 'pawapay') problems.push('settings.statement.format: only "pawapay" is known. For another file, name its columns and types');
   if (format === 'pawapay') Object.assign(statement.columns, PAWAPAY.columns, statement.own.columns);
   const types = words(format === 'pawapay' ? { ...PAWAPAY.types, ...statement.own.types as object } : statement.own.types,
-    'settings.statement.types', Object.keys(USUAL) as MovementKind[]);
+    'settings.statement.types', Object.keys(MEANINGS) as Meaning[]);
   for (const [name, f] of [['orders', orders], ['statement', statement]] as const) {
     if (month && (f.from > from || f.to < to)) problems.push(`settings.${name}: the file has to cover the whole month`);
   }

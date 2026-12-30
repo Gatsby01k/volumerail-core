@@ -127,7 +127,8 @@ describe('a request to a player that nobody answers', { concurrency: 8 }, () => 
     assert.deepEqual([figures.books[0]!.requests.asked, figures.books[0]!.requests.unclear, figures.books[0]!.requests.not_paid],
                      [one, one, { requests: 0, amount: '0' }], 'nobody knows whether it was paid');
     const { rows: events } = await admin.query('SELECT payload FROM vr.outbox WHERE tenant_id = $1', [w.tenant]);
-    assert.doesNotMatch(JSON.stringify([await told(w, x), list, found, figures, events]), /lost its records/);
+    // U1209 keeps what is said here, so it names no day: the figures begin yesterday.
+    assert.doesNotMatch(JSON.stringify([await told(w, x), list, found, figures, events]).replace(/"\d{4}-\d\d-\d\d"/g, '"<day>"'), /lost its records/);
     await assertBookIntegrity(w.book);
   });
 

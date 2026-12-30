@@ -9,9 +9,9 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { checkMonth, standing, type Item, type Report } from '../../modules/month-check/check.ts';
 import { CsvError, parseCsv, writeCsv } from '../../modules/month-check/csv.ts';
-import { parseAmount, parseTime, readFiles, Refused } from '../../modules/month-check/files.ts';
+import { parseAmount, parseTime, readFiles, Refused, type StatementLine } from '../../modules/month-check/files.ts';
 import { renderList, renderPage } from '../../modules/month-check/page.ts';
-import { movements } from '../../modules/month-check/statement.ts';
+import { follow, movements } from '../../modules/month-check/statement.ts';
 import { committable, run } from '../../scripts/month-check.ts';
 import { inventMonth, type Line, type Month } from '../fixtures/month.ts';
 
@@ -74,7 +74,7 @@ describe('a month of payments: the files', () => {
   });
 
   test('what is not known, not needed or not whole is refused: with the file, the column and the line, and without the value', () => {
-    const { settings, files } = inventMonth(1, { payouts: 20, deposits: 20, troubles: 1 });
+    const { settings, files, lines, statement } = inventMonth(1, { payouts: 20, deposits: 20, troubles: 1 });
     const cell = (file: string, line: number, column: string, value: string): Files => {
       const { header, rows } = parseCsv(files[file]!);
       rows.find((r) => r.line === line)!.cells[header.indexOf(column)] = value;
@@ -133,6 +133,9 @@ describe('a month of payments: the files', () => {
       ...[null, [], 'orders.csv'].map((source): [string, object, Files, RegExp] => [`orders: ${JSON.stringify(source)}`, { ...settings, orders: source }, files, /settings\.orders has to be an object/]),
       ['columns that are a list', { ...settings, orders: { ...orders, columns: ['order_id'] } }, files, /^settings\.orders\.columns has to be an object$/],
       ['kinds that are a word', { ...settings, orders: { ...orders, kinds: 'payout' } }, files, /settings\.orders\.kinds is missing: say for each word of the file which of payout, refund, collection it is/],
+      ['a type that goes both ways, and no sign', { ...settings, statement: { ...settings.statement, types: { 'Adjustment - Other': 'other' } } }, files,
+        /^statement\.csv, column "Type": no sign says whether this went into the account or out of it\. If the type always goes one way, call it other_in or other_out \(line \d+\)$/],
+      ['a transfer, and no sign', { ...settings, statement: { ...settings.statement, types: { Withdrawal: 'transfer' } } }, files, /call it transfer_in or transfer_out \(line/],
       ['lines that go nowhere', { ...settings, statement: { ...settings.statement, types: { Payout: 'other' } } },
         { ...files, 'statement.csv': inventMonth(1).statement(inventMonth(1).lines, { balances: false }).replace('MNO', 'MNO') }, /no column called "Balance"/],
     ];
@@ -142,6 +145,8 @@ describe('a month of payments: the files', () => {
       ['an ID that is no card but for the sum of its digits', settings, { ...files, 'cases.csv': `transaction_id,minutes\n${card},5\n` }],
       ['nothing at the bank, and nothing for the team', settings, { ...files, 'bank.csv': 'date,amount,reference\n', 'cases.csv': 'transaction_id,minutes\n' }],
       ['a case that took no time', settings, cell('cases.csv', 2, 'minutes', '0')],
+      ['types that go both ways, with signs', { ...settings, statement: { ...settings.statement, types: { 'Adjustment - Other': 'other', Withdrawal: 'transfer' } } },
+        { ...files, 'statement.csv': statement(lines, { signed: true }) }],
       ...[0, 60].map((days): [string, object, Files] => [`${days} days`, { ...settings, settlement_days: days }, files]),
     ];
     for (const [name, s, f] of accepted) assert.equal(refusal(s, f), 'accepted', name);
@@ -284,8 +289,116 @@ describe('a month of payments: what the account shows', () => {
     assert.deepEqual(of(account(later, open)), { gaps: [], repeated: 0, lines: later.length }, 'also in the first second, when nobody has read the balance before it');
 
     const signs = (a: Report['account']): string => a.lines.map((l) => l.sign * Number(l.amount)).join();
-    assert.equal(signs(account(lines)), lines.map((l) => l.effect).join(), 'the balances say which way each line went');
+    assert.equal(signs(account(lines)), lines.map((l) => l.effect).join(), 'the types say which way each line went');
     assert.equal(signs(account(lines, settings.statement, { signed: true })), lines.map((l) => l.effect).join());
+  });
+
+  const orders = <T>(all: readonly T[]): T[][] => all.length < 2 ? [[...all]] : all.flatMap((x, i) => orders(all.toSpliced(i, 1)).map((rest) => [x, ...rest]));
+
+  test('the lines of one second may stand in any order: what came back in the second in which it left is no gap', () => {
+    const [settings, files] = byHand([['W-1', 'a', 'payout', '10.00', '11-05 10:00:00', 'failed'], ['W-2', 'b', 'payout', '20.00', '11-05 10:00:00', 'failed'],
+      ['W-3', 'c', 'payout', '5.00', '11-05 10:00:00', 'paid'], ['W-4', 'd', 'payout', '30.00', '11-05 10:00:00', 'failed']], [
+      ['11-05 10:01:00', 'a', 'Payout', -10], ['11-05 10:01:00', 'a', 'Failed payout refund', 10],
+      ['11-05 10:01:01', 'b', 'Payout', -20], ['11-05 10:01:01', 'b', 'Failed payout refund', 20],
+      ['11-05 10:01:02', 'c', 'Payout', -5], ['11-05 10:01:02', 'd', 'Payout', -30], ['11-05 10:01:02', 'd', 'Failed payout refund', 30]]);
+    const [head, ...rows] = files['statement.csv']!.trimEnd().split('\r\n');
+    const read = (s: string[], opening?: string): Report =>
+      check({ ...settings, statement: { ...(settings as { statement: object }).statement, opening } }, { ...files, 'statement.csv': [head, ...s, ''].join('\r\n') });
+    for (const x of orders(rows.slice(0, 2))) for (const y of orders(rows.slice(2, 4))) for (const z of orders(rows.slice(4))) {
+      const all = [...x, ...y, ...z], [known, unknown] = [read(all, '1000.00'), read(all)], what = `the lines ${all.map((row) => rows.indexOf(row) + 1).join(' ')}`;
+      assert.deepEqual(known.account.gaps, [], what);
+      assert.deepEqual(shape(known), ['a AGREED proved 0', 'b AGREED proved 0', 'c AGREED proved 0', 'd AGREED proved 0'], what);
+      // Nobody has read the first balance, and the first two seconds go round. The third one says where they began.
+      assert.deepEqual([unknown.account.gaps, unknown.account.opening, unknown.account.closing], [[], 100_000n, 99_500n], what);
+    }
+  });
+
+  test('small accounts are read as they were, in whatever order the lines of a second stand', () => {
+    // What each second did to 1000. A line in brackets is missing.
+    for (const [what, known, seconds] of [
+      ['nobody has read a balance, and the first second goes round', '', '10 -10 / -10 -10'],
+      ['the only second goes round, and the last balance says where it began', 'closing', '5 10 -10 -5'],
+      ['two seconds go round', 'closing', '-10 10 / -10 10'],
+      ['one second goes round twice', 'opening closing', '5 -5 7 -7'],
+      ['a line is missing in the first second', 'opening', '(10) / -5'],
+      ['the line behind the gap goes the other way', 'opening', '-20 (30) 10'],
+      ['the balance before the gap occurs again after it', 'opening closing', '-10 (-40) 40 -20 / -5'],
+      ['three ways and two gaps between them', 'opening closing', '-10 (-40) -10 -5 (-35) -20 / -5'],
+      ['what went round hangs nowhere', 'opening closing', '-10 (-40) -7 7 (-20) -3 3 / -5'],
+      ['a gap, and nobody has read the first balance', 'closing', '-10 (-40) -10 / -5'],
+      ['the same, and the balance before the gap occurs again', 'closing', '30 10 (30) -10 / 20'],
+      ['a gap, and what goes round behind it', 'closing', '-20 (-20) -5 5'],
+      ['one gap in the middle and one at the end', 'opening closing', '-20 / (-10) -20 -30 (10)'],
+    ] as const) {
+      let balance = 1000n, line = 0;
+      const moments = seconds.split(' / ').map((s, second) => s.split(' ').map((text) => {
+        const effect = BigInt(text.replace(/[()]/g, '')), before = balance, kind = effect < 0n ? 'payout' : 'collection';
+        balance += effect;
+        return { gone: text.startsWith('('), before, on: { line: ++line, time: second * 1000, transaction: `${line}`, type: kind, kind,
+          amount: effect < 0n ? -effect : effect, sign: effect < 0n ? -1 : 1, balance, fee: 0n } satisfies StatementLine };
+      }).filter((l) => !l.gone));
+      const settings = { from: 0, to: 60_000, opening: known.includes('opening') ? 1000n : undefined, closing: known.includes('closing') ? balance : undefined };
+      const gaps: bigint[] = [];
+      let at = settings.opening;
+      for (const l of moments.flat()) {
+        if (at !== undefined && at !== l.before) gaps.push(l.before - at);
+        at = l.on.balance;
+      }
+      if (settings.closing !== undefined && at !== settings.closing) gaps.push(settings.closing - at!);
+      const sum = (all: bigint[]): bigint => all.reduce((a, b) => a + b, 0n);
+      for (const file of moments.reduce<(typeof moments)[number][]>((some, m) => some.flatMap((s) => orders(m).map((o) => [...s, ...o])), [[]])) {
+        const account = follow(file.map((l) => l.on), settings as Parameters<typeof follow>[1], 24), listed = file.map((l) => l.on.line).join(' ');
+        assert.deepEqual([account.gaps.length, sum(account.gaps.map((g) => g.missing))], [gaps.length, sum(gaps)], `${what}: ${listed}`);
+        // If the lines lead on as the file lists them, from the first balance to the last, that is their order.
+        const whole = file.every((l, i) => l.before === (i > 0 ? file[i - 1]!.on.balance : settings.opening ?? l.before)) && (settings.closing ?? file.at(-1)!.on.balance) === file.at(-1)!.on.balance;
+        if (whole) assert.equal(account.lines.map((l) => l.line).join(' '), listed, what);
+      }
+    }
+  });
+
+  test('a line without a sign goes the way of its type, and is never turned round to hide a missing one of twice its amount', () => {
+    // Of a payout of 20 and a deposit of 10 only the deposit is in the file. The balance fell by 10, as if the deposit had been taken back.
+    const orders = [['m', 'payout', '20.00'], ['l', 'collection', '10.00'], ['n', 'collection', '10.00']]
+      .map(([id, kind, amount], i): Parameters<typeof byHand>[0][number] => [`W-${id}`, id!, kind!, amount!, `11-05 1${i}:00:00`, 'paid']);
+    const [settings, files] = byHand([...orders, ['W-o', 'o', 'payout', '5.00', '11-06 10:00:00', 'paid']],
+      [['11-05 10:01:00', 'm', 'Payout', -20], ['11-05 11:01:00', 'l', 'Deposit', 10], ['11-05 12:01:00', 'n', 'Deposit', 10], ['11-06 10:01:00', 'o', 'Payout', -5]]);
+    const cut = check(settings, { ...files, 'statement.csv': files['statement.csv']!.split('\r\n').filter((l) => !l.includes(',m,')).join('\r\n') });
+    assert.deepEqual(shape(cut), ['m PAID_NOT_THERE gap 2000', 'l AGREED gap 0', 'n AGREED proved 0', 'o AGREED proved 0']);
+    assert.deepEqual(cut.account.gaps.map((g) => [g.before, g.missing]), [[2, -2000n]]);
+
+    // A sign is believed, also against the type.
+    const signed = check({ ...settings, bank: undefined, statement: { file: 'statement.csv', format: 'pawapay', opening: '1000.00', closing: '970.00' } }, { ...files, 'statement.csv': writeCsv([
+      ['Creation date', 'Transaction ID', 'Type', 'Amount', 'Balance'], ['2026-11-05 10:01:00', 'm', 'Payout', '-20.00', '980.00'], ['2026-11-05 11:01:00', 'l', 'Deposit', '10.00', '990.00'],
+      ['2026-11-05 12:01:00', 'l', 'Deposit', '-10.00', '980.00'], ['2026-11-05 13:01:00', 's', 'Withdrawal', '-30.00', '950.00'], ['2026-11-05 14:01:00', 's', 'Withdrawal', '30.00', '980.00'],
+      ['2026-11-05 15:01:00', '', 'Top up', '-10.00', '970.00']]) });
+    assert.deepEqual([shape(signed).slice(0, 2), signed.settlements.map((x) => x.outcome), signed.account.gaps], [['m AGREED proved 0', 'l TAKEN_BACK proved 1000'], ['returned'], []]);
+    assert.deepEqual(movements(signed.account).map((k) => `${k.kind} ${k.sum}`), ['payout -2000', 'collection 1000', 'collection_return -1000', 'settlement -3000', 'settlement_return 3000', 'other -1000']);
+
+    // pawaPay's statement has no signs. This is what its documentation says of each type.
+    const adds = ['Deposit', 'Failed payout refund', 'Failed refund reversal', 'Failed remittance refund', 'Top up', 'Top up - Wallet to Wallet transfer', 'Cancelled withdrawal reversal',
+      'Adjustment - Collections received', 'Adjustment - Payout reversal by MMO', 'Adjustment - MNO interest disbursement', 'Adjustment - Pass-through fees - Rebate',
+      'Adjustment - Pass-through fee reimbursement', 'Adjustment - Other (+)', 'Compensation - Payouts debited in error', 'Compensation - PawaPay fees reimbursement', 'Compensation - Other'];
+    const deducts = ['Payout', 'Refund', 'Remittance', 'Deposit pass through fees', 'Payout pass through fees', 'Refund pass-through fees', 'Remittance pass-through fees',
+      'Deposit PawaPay fees', 'Payout PawaPay fees', 'PawaPay refund fee', 'PawaPay remittance fee', 'Withdrawal', 'Withdrawal - Wallet to Wallet transfer',
+      'Adjustment - Collections not credited', 'Adjustment - Payouts not debited', 'Adjustment - Payouts debited in error', 'Adjustment - Excise tax', 'Adjustment - Withholding tax',
+      'Adjustment - Bank charges', 'Adjustment - Other', 'Manual pass-through fee deduction', 'Manual PawaPay fee deduction'];
+    const each = [...adds, ...deducts].map((type, i): Parameters<typeof byHand>[1][number] => [`11-05 10:00:${10 + i}`, `t${i}`, type, i < adds.length ? 1 : -1]);
+    assert.deepEqual(check(...byHand(orders, each)).account.gaps, []);
+  });
+
+  test('a statement that writes down every six hours what has happened is read as it was, with the lines of each payment together', () => {
+    for (let seed = 1; seed <= 24; seed++) {
+      const { settings, files, lines, statement, truth } = inventMonth(seed, { payouts: 60, deposits: 60 });
+      const rough = lines.map((l) => ({ ...l, time: Math.ceil(l.time / 21_600_000) * 21_600_000 }));
+      const read = (some: Line[]): Report => check({ ...settings, statement: { ...settings.statement, to: '2026-12-03' } },
+        { ...files, 'statement.csv': statement(some, { signed: seed % 2 === 0 }) });
+      const jumbled = [...Map.groupBy(rough, (l) => l.time).values()].flatMap((m) => m.toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : b.balance - a.balance)));
+      const whole = read(jumbled);
+      assert.deepEqual(whole.account.gaps, [], `month ${seed}`);
+      assert.deepEqual(whole.items.filter((i) => i.code !== truth.codes.get(i.order.transaction)).map((i) => `${i.order.transaction} ${i.code}`), [], `month ${seed}`);
+      const gone = jumbled[(seed * 37) % jumbled.length]!;
+      assert.deepEqual(read(jumbled.filter((l) => l !== gone)).account.gaps.map((g) => Number(g.missing)), [gone.effect], `month ${seed} without a line`);
+    }
   });
 
   test('every way in which the two sides can disagree has its name and its sum', () => {
@@ -293,7 +406,7 @@ describe('a month of payments: what the account shows', () => {
     const out = said.flatMap((s) => ['none', 'once', 'back', 'twice', 'less'].map((w): [string, string] => [s, w]));
     const orders = out.flatMap(([s, w], i) => [
       [`P-${i}`, `out-${s}-${w}`, 'payout', '20.00', '11-05 10:00:00', s], [`D-${i}`, `in-${s}-${w}`, 'collection', '20.00', '11-05 10:00:00', s]] as [string, string, string, string, string, string][]);
-    const lines = out.flatMap(([s, w]) => [['out', 'Payout', 'Failed payout refund', -1], ['in', 'Deposit', 'Deposit', 1]].flatMap(([side, type, back, sign]) => {
+    const lines = out.flatMap(([s, w]) => [['out', 'Payout', 'Failed payout refund', -1], ['in', 'Deposit', 'Adjustment - Collections not credited', 1]].flatMap(([side, type, back, sign]) => {
       const line = (at: string, what: unknown, effect: number): [string, string, string, number] => [`11-05 ${at}`, `${side}-${s}-${w}`, String(what), effect * Number(sign)];
       return w === 'none' ? [] : w === 'less' ? [line('11:00:00', type, 15)] : [line('11:00:00', type, 20),
         ...(w === 'back' ? [line('12:00:00', back, -20)] : w === 'twice' ? [line('12:00:00', type, 20)] : [])];
@@ -319,7 +432,7 @@ describe('a month of payments: what the account shows', () => {
       for (const [side, kind, sign] of [['out', 'payout', -1], ['in', 'collection', 1]] as const) {
         orders.push([`${side}-${id}`, `${side}-${id}`, kind, '20.00', '11-05 10:00:00', said]);
         moved.set(`${side}-${id}`, way);
-        way.forEach((m, k) => lines.push([`11-05 1${k + 1}:00:00`, `${side}-${id}`, side === 'in' ? 'Deposit' : m > 0 ? 'Payout' : 'Failed payout refund', m * sign]));
+        way.forEach((m, k) => lines.push([`11-05 1${k + 1}:00:00`, `${side}-${id}`, side === 'in' ? (m > 0 ? 'Deposit' : 'Adjustment - Collections not credited') : m > 0 ? 'Payout' : 'Failed payout refund', m * sign]));
       }
     };
     ways.forEach((way, n) => ['paid', 'failed', 'open'].forEach((said) => pay(`${said}-${n}`, said, way)));
@@ -347,7 +460,7 @@ describe('a month of payments: what the account shows', () => {
 
   test('a correction by the provider that names a payment is a part of it, and a tax is not', () => {
     const orders = [['a', 'failed'], ['b', 'paid']].map(([id, said]): [string, string, string, string, string, string] => [`W-${id}`, id!, 'payout', '20.00', '11-05 10:00:00', said!]);
-    const r = check(...byHand(orders, [['11-05 10:01:00', 'a', 'Payout', -20], ['11-07 10:00:00', 'A', 'Adjustment - Payouts debited in error', 20], ['11-08 10:00:00', 'b', 'Adjustment - Payouts not debited', -20],
+    const r = check(...byHand(orders, [['11-05 10:01:00', 'a', 'Payout', -20], ['11-07 10:00:00', 'A', 'Compensation - Payouts debited in error', 20], ['11-08 10:00:00', 'b', 'Adjustment - Payouts not debited', -20],
       ['11-08 11:00:00', 'b', 'Adjustment - Excise tax', -0.5], ['11-09 11:00:00', '', 'Compensation - PawaPay fees reimbursement', 0.2]]));
     assert.deepEqual(shape(r), ['a AGREED proved 0', 'b AGREED proved 0']);
     assert.deepEqual([r.corrections.length, r.unexplained.length, r.fees.map((f) => Number(f.sum))], [2, 0, [50, -20]]);
@@ -449,7 +562,7 @@ describe('a month of payments: what the account shows', () => {
     const stranger = (at: string, type: string, effect: number): string[] => shape(check(...byHand(all.with(0, order('a', '11-02 10:00:00', '20.00', 'failed')), [...lines, [at, 'x', type, effect]]))).map((s) => s.split(' ').slice(0, 3).join(' '));
     assert.deepEqual(stranger('12-01 09:00:00', 'Failed payout refund', 20), ['a FAILED_BUT_LEFT stranger', ...proved.slice(1)], 'a return that names no payout could be the one');
     assert.deepEqual(stranger('12-01 09:00:00', 'Failed payout refund', 21), ['a FAILED_BUT_LEFT proved', ...proved.slice(1)], 'one of another amount could not');
-    assert.deepEqual(stranger('12-01 09:00:00', 'Adjustment - Other', 20), ['a FAILED_BUT_LEFT stranger', ...proved.slice(1)], 'so could a correction');
+    assert.deepEqual(stranger('12-01 09:00:00', 'Adjustment - Other (+)', 20), ['a FAILED_BUT_LEFT stranger', ...proved.slice(1)], 'so could a correction');
     assert.deepEqual(stranger('12-01 09:00:00', 'Deposit', 20), ['a FAILED_BUT_LEFT proved', ...proved.slice(1)], 'a deposit is no return of a payout');
     assert.deepEqual(shape(check(...byHand([order('a', '11-02 10:00:00')], [['11-03 10:00:00', 'x', 'Payout', -20]]))), ['a PAID_NOT_THERE stranger 2000'], 'the payout may be there under another ID');
     assert.deepEqual(shape(check(...byHand([order('a', '11-02 10:00:00')], [['11-03 10:00:01', 'x', 'Payout', -20]]))), ['a PAID_NOT_THERE proved 2000'], 'but not after more than a day');
@@ -561,7 +674,7 @@ function troubledMonth(): [object, Files] {
   ];
   const lines = [
     ['11-01 11:00:00', 'old-1', 'Payout', '-1.00'], ['11-01 12:00:00', 'old-2', 'Deposit', '2.00'], ['11-03 10:01:00', 'before-1', 'Payout', '-12.00'], ['11-04 09:00:00', 'MISSING', 'Payout', '-7.00'],
-    ['11-06 10:01:00', 'before-2', 'Payout', '-13.00'], ['11-07 09:00:00', 'MISSING', 'Deposit', '8.50'], ['11-09 09:00:00', 'set-1', 'Withdrawal', '-100.00'], ['11-11 09:00:00', 'half', 'Failed payout refund', '15.00'],
+    ['11-06 10:01:00', 'before-2', 'Payout', '-13.00'], ['11-07 09:00:00', 'MISSING', 'Deposit', '200.00'], ['11-09 09:00:00', 'set-1', 'Withdrawal', '-100.00'], ['11-11 09:00:00', 'half', 'Failed payout refund', '15.00'],
     ['11-11 10:30:00', 'nobody', 'Payout', '-16.00'], ['11-12 09:00:00', 'set-2', 'Withdrawal', '-90.00'], ['11-12 10:01:00', 'twice', 'Payout', '-1800.00'], ['11-12 10:02:00', 'twice', 'Payout', '-1800.00'],
     ['11-12 11:01:00', 'again-1', 'Payout', '-19.00'], ['11-12 12:01:00', 'again-2', 'Payout', '-19.00'], ['11-13 10:01:00', 'open-1', 'Payout', '-20.00'], ['11-13 12:01:00', 'fine', 'Payout', '-22.00'],
     ['11-13 12:01:01', 'fine', 'Payout pass through fees', '-0.25'], ['11-13 12:01:01', 'fine', 'Payout PawaPay fees', '-0.10'], ['11-14 13:30:00', 'unnoticed', 'Deposit', '33.00'], ['11-14 14:01:00', 'taken', 'Deposit', '34.00'],
@@ -586,14 +699,14 @@ function troubledMonth(): [object, Files] {
   }];
 }
 
-/** The month of a processor whose statement shows no balances. If it shows no signs either, it has no corrections: they would be refused. */
+/** The month of a processor whose statement shows no balances. If it shows no signs either, the settings have to say which way each type goes. */
 function withoutBalances(m: Month, signed: boolean): [object, Files] {
   const { opening, closing, format, ...statement } = m.settings.statement;
-  const types = { ...Object.fromEntries(m.lines.map((l) => [l.type, / fees$| tax$/.test(l.type) ? 'fee' : 'other'])), 'Payout': 'payout', 'Failed payout refund': 'payout_return',
+  const other = (l: Line): string => (signed ? 'other' : l.effect > 0 ? 'other_in' : 'other_out');
+  const types = { ...Object.fromEntries(m.lines.map((l) => [l.type, / fees$| tax$/.test(l.type) ? 'fee' : other(l)])), 'Payout': 'payout', 'Failed payout refund': 'payout_return',
     'Refund': 'refund', 'Failed refund reversal': 'refund_return', 'Deposit': 'collection', 'Top up': 'topup', 'Withdrawal': 'settlement' };
   const columns = { time: 'Creation date', transaction_id: 'Transaction ID', type: 'Type', amount: 'Amount' };
-  const lines = m.lines.filter((l) => signed || !l.type.startsWith('Adjustment'));
-  return [{ ...m.settings, statement: { ...statement, columns, types } }, { ...m.files, 'statement.csv': m.statement(lines, { signed, balances: false }) }];
+  return [{ ...m.settings, statement: { ...statement, columns, types } }, { ...m.files, 'statement.csv': m.statement(m.lines, { signed, balances: false }) }];
 }
 
 describe('a month of payments: the truth', () => {
@@ -613,9 +726,9 @@ describe('a month of payments: the truth', () => {
       const added = (all: Line[], name: (l: Line) => string): string[] => [...Map.groupBy(all, name)].map(([what, some]) => `${what}: ${some.length}, ${some.reduce((sum, l) => sum + l.effect, 0)}`).sort();
       const cost = (l: Line): boolean => / fees$| tax$/.test(l.type);
       assert.deepEqual(r.fees.map((f) => `${f.type}: ${f.count}, ${-f.sum}`).sort(), added(m.lines.filter((l) => cost(l) && l.time < r.settings.to), (l) => l.type), where);
-      const KINDS: Record<string, string> = { 'Payout': 'payout', 'Failed payout refund': 'payout_return', 'Refund': 'refund', 'Failed refund reversal': 'refund_return', 'Top up': 'topup', 'Withdrawal': 'settlement' };
+      const KINDS: Record<string, string> = { 'Payout': 'payout', 'Failed payout refund': 'payout_return', 'Refund': 'refund', 'Failed refund reversal': 'refund_return', 'Deposit': 'collection', 'Top up': 'topup', 'Withdrawal': 'settlement' };
       assert.deepEqual(movements(r.account).map((k) => `${k.kind}: ${k.count}, ${k.sum}`).sort(),
-        added(m.lines, (l) => cost(l) ? 'fee' : l.type === 'Deposit' ? (l.effect > 0 ? 'collection' : 'collection_return') : KINDS[l.type] ?? 'other'), where);
+        added(m.lines, (l) => cost(l) ? 'fee' : KINDS[l.type] ?? 'other'), where);
       assert.ok(renderPage(r).includes('need an answer'), where); // it adds the account up, and throws if the sums do not meet
     }
   });
@@ -641,23 +754,99 @@ describe('a month of payments: the truth', () => {
     assert.ok(proved > 1_000 && doubted > 1_000, `${proved} proved and ${doubted} not: the test does not see both`);
   });
 
+  test('whichever line is missing from a small account, or whichever two, nothing that they could change is called proved', () => {
+    // Few amounts, so that a missing line is often twice the next one, and many lines in one second, so that they often go round.
+    let [files, proved, doubted] = [0, 0, 0];
+    for (let seed = 1; seed <= 100; seed++) {
+      let a = seed * 7_919;
+      const pick = <T>(...all: T[]): T => all[Math.floor((a = (a * 48_271) % 2_147_483_647) / 2_147_483_647 * all.length)]!;
+      const orders: Parameters<typeof byHand>[0] = [], lines: Parameters<typeof byHand>[1] = [];
+      const time = (seconds: number): string => new Date(Date.UTC(2026, 10, 5, 10) + seconds * 1000).toISOString().slice(5, 19).replace('T', ' ');
+      for (let i = 0, at = 0; i < 5; i++, at += pick(0, 1, 30 * 3600, 40 * 3600)) {
+        const [kind, type, back, sign] = pick(['payout', 'Payout', 'Failed payout refund', -1] as const, ['collection', 'Deposit', 'Adjustment - Collections not credited', 1] as const);
+        const amount = pick(10, 20, 40), became = pick('once', 'once', 'back', 'twice', 'nothing');
+        orders.push([`W-${i}`, `p${i}`, kind, `${amount}.00`, time(at), pick('paid', 'failed', 'open')]);
+        if (became !== 'nothing') lines.push([time(at + pick(0, 1, 2)), `p${i}`, type, sign * amount]);
+        if (became === 'back' || became === 'twice') lines.push([time(at + pick(2, 3, 4)), `p${i}`, became === 'back' ? back : type, (became === 'back' ? -sign : sign) * amount]);
+      }
+      lines.sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0));
+      if (lines.length < 3) continue;
+      const truth = new Map(check(...byHand(orders, lines)).items.map((i) => [i.order.transaction, `${i.code} ${i.net}`]));
+      for (const ends of [{}, { opening: undefined }, { closing: undefined }, { opening: undefined, closing: undefined }]) {
+        const [settings, whole] = byHand(orders, lines, {}, ends);
+        const [head, ...rows] = whole['statement.csv']!.trimEnd().split('\r\n');
+        for (const [i, one] of lines.entries()) for (const other of lines.slice(i)) {
+          // Two lines that cancel each other leave no trace.
+          if (one !== other && one[3] + other[3] === 0) continue;
+          files++;
+          const kept = rows.filter((_, k) => lines[k] !== one && lines[k] !== other);
+          for (const p of check(settings, { ...whole, 'statement.csv': [head, ...kept, ''].join('\r\n') }).items) {
+            if (p.doubt) { doubted++; continue; }
+            proved++;
+            assert.equal(`${p.code} ${p.net}`, truth.get(p.order.transaction), `account ${seed}, ends ${Object.keys(ends)}, without ${one.join(' ')} and ${other.join(' ')}: ${p.order.transaction}`);
+          }
+        }
+      }
+    }
+    assert.ok(files > 5_000 && proved > 1_000 && doubted > 1_000, `${files} files, ${proved} proved and ${doubted} not: the test does not see both`);
+  });
+
+  test('a payment is not proved while the balance is not known for sure: at an end that nobody has read, and beside lines that go round or a gap among them', () => {
+    type Lines = Parameters<typeof byHand>[1];
+    const opening = { opening: undefined }, closing = { closing: undefined };
+    const round = (at: string): Lines => [[at, 'a', 'Deposit', 10], [at, 'b', 'Payout', -10]];
+    const late = ['11-08 10:01:00', 'c', 'Deposit', 40] as Lines[number], early = ['11-05 09:00:00', 'c', 'Deposit', 40] as Lines[number];
+    // The lines called x and y are missing. Of the payment x the merchant's system says that it was paid.
+    for (const [what, kind, at, lines, ends, doubt] of [
+      ['the first second begins at 1000 or at 1010, so it fits also what comes after the missing line', 'collection', '11-07 10:00:00',
+        [...round('11-05 10:01:00'), ['11-07 10:01:00', 'x', 'Deposit', 10], late], opening, 'early'],
+      ['the same, but somebody has read the first balance', 'collection', '11-07 10:00:00', [...round('11-05 10:01:00'), ['11-07 10:01:00', 'x', 'Deposit', 10], late], {}, 'gap'],
+      ['another line of the first second may be missing, and the clocks differ by five minutes', 'collection', '11-08 10:06:00', [['11-08 10:01:00', 'x', 'Deposit', 10], late], opening, 'early'],
+      ['the last second begins at 1050 or at 1040, so it fits also what comes before the missing line', 'collection', '11-07 10:00:00',
+        [early, ['11-07 10:01:00', 'x', 'Deposit', 10], ...round('11-20 10:01:00').toReversed()], closing, 'late'],
+      ['all that there is goes round', 'collection', '11-07 10:00:00', [...round('11-05 10:01:00'), ['11-07 10:01:00', 'x', 'Deposit', 10]], closing, 'late'],
+      ['another line of the last second may be missing, a day after the order', 'collection', '11-07 10:01:00', [early, late, ['11-08 10:01:00', 'x', 'Deposit', 10]], closing, 'late'],
+      ['two payouts of 10 are missing, one before a second that goes round and one after it, and one gap of 20 would do', 'payout', '11-07 10:00:00',
+        [['11-05 09:00:00', 'y', 'Payout', -10], ...round('11-05 10:01:00'), ['11-07 10:01:00', 'x', 'Payout', -10], late], {}, 'gap'],
+      ['two lines are missing, one among those of the first second and one after them, and one gap among them would do', 'payout', '11-07 10:00:00',
+        [['11-05 10:01:00', 'a', 'Deposit', 10], ['11-05 10:01:00', 'y', 'Deposit', 20], ['11-05 10:01:00', 'b', 'Deposit', 40], ['11-07 10:01:00', 'x', 'Payout', -60], late, ['11-09 10:01:00', 'd', 'Payout', -5]], opening, 'early'],
+    ] as [string, string, string, Lines, object, string][]) {
+      const [settings, files] = byHand([['W', 'x', kind, `${Math.abs(lines.find((l) => l[1] === 'x')![3])}.00`, at, 'paid']], [...lines, ['11-30 09:00:00', '', 'Top up', 1]].slice(0, ends === closing ? -1 : undefined) as Lines, {}, ends);
+      const kept = files['statement.csv']!.split('\r\n').filter((l) => !/,[xy],/.test(l));
+      const i = check(settings, { ...files, 'statement.csv': kept.join('\r\n') }).items[0]!;
+      assert.deepEqual([i.lines, i.doubt], [[], doubt], what);
+    }
+    // What is missing lies between the two moments at which the balance is known, and not only beside the place where it shows.
+    const [settings, files] = byHand([['W', 'c', 'collection', '40.00', '11-05 08:59:00', 'paid']],
+      [early, ['11-06 10:01:00', 'x', 'Deposit', 10], ...round('11-07 10:01:00').toReversed(), late]);
+    const cut = check(settings, { ...files, 'statement.csv': files['statement.csv']!.split('\r\n').filter((l) => !l.includes(',x,')).join('\r\n') });
+    assert.deepEqual(cut.account.gaps, [{ after: 3, before: 5, from: Date.UTC(2026, 10, 5, 9), to: Date.UTC(2026, 10, 8, 10, 1), missing: 1000n }]);
+  });
+
   test('without balances the report finds the same, and calls none of it proved', () => {
     for (let seed = 1; seed <= 8; seed++) {
       const signed = seed % 2 === 0;
       const m = inventMonth(seed, { payouts: 60, deposits: 60, troubles: 2, signed });
       const r = check(...withoutBalances(m, signed));
-      // A deposit that is taken back is only a second deposit, if neither a sign nor a balance says which way it went.
-      const code = (i: Item): string => (!signed && m.truth.codes.get(i.order.transaction) === 'TAKEN_BACK' ? 'RECEIVED_TWICE' : m.truth.codes.get(i.order.transaction)!);
-      assert.deepEqual(r.items.filter((i) => i.code !== code(i) || i.doubt !== 'balances').map((i) => `${i.order.transaction} ${i.code} ${i.doubt}`), [], `month ${seed}`);
+      assert.deepEqual(r.items.filter((i) => i.code !== m.truth.codes.get(i.order.transaction) || i.doubt !== 'balances').map((i) => `${i.order.transaction} ${i.code} ${i.doubt}`), [], `month ${seed}`);
     }
   });
 
-  test('two missing lines that stood together and cancel each other leave no trace, and change no sum', () => {
-    const [settings, files] = byHand([['W-1', 'a', 'payout', '20.00', '11-05 10:00:00', 'paid']],
-      [['11-05 10:01:00', 'a', 'Payout', -20], ['11-05 10:02:00', 'a', 'Failed payout refund', 20], ['11-06 10:00:00', 'b', 'Payout', -5]]);
-    const cut = { ...files, 'statement.csv': files['statement.csv']!.split('\r\n').toSpliced(1, 2).join('\r\n') };
-    assert.deepEqual([check(settings, files), check(settings, cut)].map((r) => [shape(r)[0], r.account.gaps.length]),
-      [['a PAID_CAME_BACK proved 2000', 0], ['a PAID_NOT_THERE proved 2000', 0]]);
+  test('missing lines that cancel each other out leave no trace, and the page says that its word on their payments is wrong then', () => {
+    const without = ([settings, files]: [object, Files]): Report[] => [files, {
+      ...files, 'statement.csv': files['statement.csv']!.split('\r\n').toSpliced(1, 2).join('\r\n'),
+    }].map((f) => check(settings, f));
+    const said = (all: Report[]): unknown => all.map((r) => [...shape(r), r.account.gaps.length]);
+    const later: [string, string, string, number] = ['11-06 10:00:00', 'c', 'Payout', -5];
+    // Of one payment: another finding, with the same sum.
+    assert.deepEqual(said(without(byHand([['W-1', 'a', 'payout', '20.00', '11-05 10:00:00', 'paid']],
+      [['11-05 10:01:00', 'a', 'Payout', -20], ['11-05 10:02:00', 'a', 'Failed payout refund', 20], later]))),
+    [['a PAID_CAME_BACK proved 2000', 0], ['a PAID_NOT_THERE proved 2000', 0]]);
+    // Of two payments: both are called wrong, and nothing was.
+    const two = without(byHand([['W-1', 'a', 'payout', '20.00', '11-05 10:00:00', 'paid'], ['D-1', 'b', 'collection', '20.00', '11-05 10:00:30', 'paid']],
+      [['11-05 10:01:00', 'a', 'Payout', -20], ['11-05 10:02:00', 'b', 'Deposit', 20], later, ['11-06 11:00:00', 'd', 'Deposit', 7]]));
+    assert.deepEqual(said(two), [['a AGREED proved 0', 'b AGREED proved 0', 0], ['a PAID_NOT_THERE proved 2000', 'b CREDITED_NO_MONEY proved 2000', 0]]);
+    for (const r of two) assert.match(renderPage(r), /Missing lines that cancel each other out may not show in the balances.* What this report says of their payments would then be wrong\./);
   });
 
   test('the team\'s time counts as answered only where the statement had the answer', () => {
@@ -727,7 +916,7 @@ describe('a month of payments: the report', () => {
     for (const [asked, ordered, others, all, agreed, unproved, idle] of boxes as [number, number, number, number, number, number, number][]) {
       assert.deepEqual([ordered + others, ordered + agreed + unproved + idle], [asked, all], 'the numbers of the first box do not add up');
     }
-    says(text(whole), /Is the statement complete\? Yes\./);
+    says(text(whole), /Is the statement complete\? Yes, as far as its balances can show it\./);
     const small = inventMonth(4, { payouts: 30, deposits: 30, troubles: 1 });
     const unsure = [whole, check(small.settings, small.files)].map((r) => [r.items.some((i) => i.doubt && i.code !== 'AGREED'), / Finding Proved GHS at stake Not proved GHS at stake /.test(text(r)), / Finding Payments GHS at stake /.test(text(r))]);
     assert.deepEqual(unsure, [[true, true, false], [false, false, true]], 'the columns for what is not proved stand there only if something is not');
@@ -756,6 +945,15 @@ describe('a month of payments: the report', () => {
     const both = [paid, ['X', 'b', 'payout', '2.00', '11-09 10:00:00', 'paid']] as (typeof paid)[];
     says(text(check(...byHand(both, [['11-09 10:00:10', 'b', 'Payout', -2]]))), / 1 payment needs an answer GHS 1\.00 is at stake\. For 1 of the 2 payments .* The findings one by one Paid in your system, but not on the account /);
     says(month(['11-10 09:00:00', '', 'Top up', 7]), / The statement shows no payment of this kind at all, so they may be on another account 1 1\.00 The statement of that account /);
+  });
+
+  test('where a line without a sign could explain a gap by itself, the page does not say for sure that others are missing', () => {
+    // The balance fell by 10 on a top up of 10. It went out, or 20 are missing before it. A sign would say which.
+    const page = (sign: string): string => text(check({ merchant: 'M', provider: 'P', month: '2026-11', currency: 'GHS', orders: { file: 'orders.csv' }, statement: { file: 'statement.csv', format: 'pawapay' } }, {
+      'orders.csv': 'order_id,transaction_id,kind,amount,created_at,status\nW,a,payout,1.00,2026-11-02 10:00:00,paid\n',
+      'statement.csv': `Creation date,Transaction ID,Type,Amount,Balance\n2026-11-02 10:00:10,a,Payout,${sign}1.00,1010.00\n2026-11-03 10:00:10,,Top up,10.00,1000.00\n` }));
+    const either = / 3 Nov, 10:00 or the line of 10\.00 here went the other way than its type says .20\.00 /, unsigned = / The amounts on the statement have no signs\. Which way each line went was taken from its type\. /;
+    assert.deepEqual(['', '-'].map((sign) => [either, unsigned].map((what) => what.test(page(sign)))), [[true, true], [false, false]]);
   });
 
   test('of the bank the page says only what the bank\'s file shows, and of one thing it does not speak as of many', () => {

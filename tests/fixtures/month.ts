@@ -16,7 +16,7 @@ export interface Shape {
   deposits?: number;
   /** how many of each kind of trouble */
   troubles?: number;
-  /** a minus before what goes out; without it only the balances say which way a line went */
+  /** a minus before what goes out; without it only the type says which way a line went */
   signed?: boolean;
 }
 
@@ -174,8 +174,7 @@ export function inventMonth(seed: number, shape: Shape = {}): Month {
       case 'ARRIVED_UNNOTICED': came(soon + between(5, 600) * MINUTE); say(pick(['failed', 'open'])); investigate(id, 0.9, 10, 45); break;
       case 'TAKEN_BACK':
         came(soon);
-        // The documentation has no type for it. The balance falls on a line that is called a deposit.
-        move(soon + between(30, 900) * MINUTE, id, 'Deposit', -amount);
+        move(soon + between(30, 900) * MINUTE, id, 'Adjustment - Collections not credited', -amount);
         net.set(id, 0);
         say('paid');
         investigate(id, 0.7, 15, 40);
@@ -261,6 +260,6 @@ export function inventMonth(seed: number, shape: Shape = {}): Month {
       'cases.csv': writeCsv([['transaction_id', 'minutes'], ...cases]),
     },
     lines, statement,
-    truth: { codes, net, unexplained, corrections: 2, settlements, strays: 1 },
+    truth: { codes, net, unexplained, corrections: lines.filter((l) => /^Adjustment - (?!Excise tax)/.test(l.type) && l.time < END).length, settlements, strays: 1 },
   };
 }

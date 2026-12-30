@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1326 killed, 67 held, 1393 in total.**
+**Result: every variant behaved as expected — 1338 killed, 67 held, 1405 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1408,6 +1408,18 @@ These variants show that these particular defects are detected. They do not show
 | U1391 | Any answer 404 says that the processor does not know the payment | Only the word of the processor that it does not know the payment counts, from after nothing of it could arrive any more | KILLED | **KILLED** |
 | U1392 | Any word of the processor but a yes says that it did not take the request | What is not known to have stayed counts as having left | KILLED | **KILLED** |
 | U1393 | A refusal that comes with an error counts as the word of the processor | What is not known to have stayed counts as having left | KILLED | **KILLED** |
+| U1394 | The lines of one second are read as the file lists them | What came back in the second in which it left is no gap, whatever the order of the two lines | KILLED | **KILLED** |
+| U1395 | The way through a second ends where no line leads on | Among lines that go round, the one that is taken first decides nothing | KILLED | **KILLED** |
+| U1396 | A second that goes round begins with its first line | If nobody has read the balance before a second that goes round, the next one says where it began | KILLED | **KILLED** |
+| U1397 | A second ends wherever its lines lead | If a line is missing, the second still ends where the next one begins, so there is one gap and not two | KILLED | **KILLED** |
+| U1398 | What a second ends with is read before a gap in it | What goes round at the balance where the next second begins stands at the end, so there are not more gaps than missing lines | KILLED | **KILLED** |
+| U1399 | A line without a sign goes whichever way leads on | A line goes the way that its sign or its type says. One that is turned round to fit the balances hides a missing one of twice its amount | KILLED | **KILLED** |
+| U1400 | A line of which nothing says where it went has come into the account | If neither a sign nor the type says which way a line went, the file is refused | KILLED | **KILLED** |
+| U1401 | A deposit that the provider takes back is read as one that it adds | Each type of the provider goes the way that its documentation says | KILLED | **KILLED** |
+| U1402 | A file speaks from its first line on | If nobody has read the first balance, a line may be missing unseen until the lines lead from one balance to another | KILLED | **KILLED** |
+| U1403 | A file speaks to its last line | If nobody has read the last balance, a line may be missing unseen after the lines last led from one balance to another | KILLED | **KILLED** |
+| U1404 | Behind the next line a gap is over | After a gap the balance is known again only where lines lead without a gap from one balance to another | KILLED | **KILLED** |
+| U1405 | The page says for sure that lines are missing | Where a line without a sign could explain the gap by itself, the page says so | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -16690,7 +16702,9 @@ Edits:
 Probe `tests/unit/month-check.test.ts` › what the report calls proved stays true when lines are missing from the statement: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: seed 6
+AssertionError [ERR_ASSERTION]: seed 17, 132e7b67: AGREED, but it was PAID_TWICE
+
+19500 !== 39000
 ```
 
 ## U803 — A statement speaks for the payments of its last hours
@@ -16739,8 +16753,8 @@ AssertionError [ERR_ASSERTION]: a statement without balances proves nothing
 
   [
 +   'early',
-+   'proved',
-+   'late'
++   'early',
++   'early'
 -   'balances',
 -   'balances',
 -   'balances'
@@ -16788,7 +16802,7 @@ Mirrors the foundation's control: Financial specification: "Validate opening + c
 
 Edits:
 
-- `modules/month-check/statement.ts: moment.push(l); // UNSAFE: the provider writes nothing twice`
+- `modules/month-check/statement.ts: /* UNSAFE: the provider writes nothing twice */ if`
 
 Probe `tests/unit/month-check.test.ts` › a missing line is noticed by the balances: **failed**
 
@@ -16837,7 +16851,7 @@ Mirrors the foundation's control: Financial specification: "Unknown records go t
 
 Edits:
 
-- `modules/month-check/files.ts: const kind = types[cell('type')] ?? 'other'; // UNSAFE: whatever it is, it is not a payment`
+- `modules/month-check/files.ts: const means = types[cell('type')] ?? 'other_out'; // UNSAFE: whatever it is, it is not a payment`
 
 Probe `tests/unit/month-check.test.ts` › what is not known, not needed or not whole is refused: **failed**
 
@@ -17283,7 +17297,7 @@ Mirrors the foundation's control: Paid merchant experiment: "Missing source cove
 
 Edits:
 
-- `modules/month-check/statement.ts: ordered + hoursToShow * HOUR > to /* UNSAFE: it left when it was ordered */`
+- `modules/month-check/statement.ts: ordered + hoursToShow * HOUR > until /* UNSAFE: it left when it was ordered */`
 
 Probe `tests/unit/month-check.test.ts` › a payment is not proved, and the report says why: **failed**
 
@@ -25182,7 +25196,7 @@ Probe `tests/postgres/closed-requests.test.ts` › the merchant is told that it 
 ```text
 AssertionError [ERR_ASSERTION]: The input was expected to not match the regular expression /lost its records/. Input:
 
-'[{"as_of":"<time>","amount":"700","method":"MTN_MOMO_GH","status":"CLOSED","book_id":"<uuid>","differs":[],"asked_at":"<time>","asset_id":"FIAT:GHS","payments":[],"received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","next_action":"DECIDE","recorded_at":"<time>","merchant_ref":"request-<id>","next_action_by":"MERCHANT","may_still_arrive":true},{"kind":"REQUEST","more":false,"as_of":"<time>","book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[{"amount":"700","method":"MTN_MOMO_GH","status":"CLOSED","differs":[],"asked_at":"<time>","received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","next_action":"DECIDE","recorded_at":"<time>","merchant_ref":"request-<id>","next_action_by":"MERCHANT","may_still_arrive":true}]},{"as_of":"<time>","payments":[{"kind":"REQUEST","book_id":"<uuid>","payment":{"amount":"700","method":"MTN_MOMO_GH","status":"CLOSED","differs":[],"asked_at":"<time>","received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","next_action":"DECIDE","recorded_at":"<time>","merchant_ref":"request-<id>","next_action_by":"MERCHANT","may_still_arrive":true},"asset_id":"FIAT:GHS","found_by":["EXECUTION"]}]},{"to":"2026-12-29","from":"2026-12-28","as_of":"<time>","books":[{"days":[{"day":"2026-12-29","payouts":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"refunds":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"requests":{"paid":{"amount":"0","requests":0},"asked":{"amount":"700","requests":1},"matched":{"amount":"0","requests":0},"unclear":{"amount":"700","requests":1},"waiting":{"amount":"0","requests":0},"accepted":{"amount":"700","requests":1},"not_paid":{"amount":"0","requests":0},"received":{"amount":"0","requests":0},"cancelled":{"amount":"0","requests":0},"not_asked":{"amount":"0","requests":0},"contradicted":{"amount":"0","requests":0},"not_compared":{"amount":"0","requests":0}}}],"book_id":"<uuid>","payouts":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"refunds":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"asset_id":"FIAT:GHS","requests":{"paid":{"amount":"0","requests":0},"asked":{"amount":"700","requests":1},"matched":{"amount":"0","requests":0},"unclear":{"amount":"700","requests":1},"waiting":{"amount":"0","requests":0},"accepted":{"amount":"700","requests":1},"not_paid":{"amount":"0","requests":0},"received":{"amount":"0","requests":0},"cancelled":{"amount":"0","requests":0},"not_asked":{"amount":"0","requests":0},"contradicted":{"amount":"0","requests":0},"not_compared":{"amount":"0","requests":0}},"statements_until":null}]},[{"payload":{"scopes":["collection","payout","read"],"login_id":"<uuid>"}},{"payload":{"state":"ACCEPTED","intent_id":"<uuid>"}},{"payload":{"state":"DISPATCH_COMMITTED","intent_id":"<uuid>"}},{"payload":{"state":"CLOSED","reason":"the processor lost its records","intent_id":"<uuid>"}}]]'
+'[{"as_of":"<time>","amount":"700","method":"MTN_MOMO_GH","status":"CLOSED","book_id":"<uuid>","differs":[],"asked_at":"<time>","asset_id":"FIAT:GHS","payments":[],"received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","next_action":"DECIDE","recorded_at":"<time>","merchant_ref":"request-<id>","next_action_by":"MERCHANT","may_still_arrive":true},{"kind":"REQUEST","more":false,"as_of":"<time>","book_id":"<uuid>","asset_id":"FIAT:GHS","payments":[{"amount":"700","method":"MTN_MOMO_GH","status":"CLOSED","differs":[],"asked_at":"<time>","received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","next_action":"DECIDE","recorded_at":"<time>","merchant_ref":"request-<id>","next_action_by":"MERCHANT","may_still_arrive":true}]},{"as_of":"<time>","payments":[{"kind":"REQUEST","book_id":"<uuid>","payment":{"amount":"700","method":"MTN_MOMO_GH","status":"CLOSED","differs":[],"asked_at":"<time>","received":"0","intent_id":"<uuid>","payer_ref":"<hex>","open_until":"<time>","next_action":"DECIDE","recorded_at":"<time>","merchant_ref":"request-<id>","next_action_by":"MERCHANT","may_still_arrive":true},"asset_id":"FIAT:GHS","found_by":["EXECUTION"]}]},{"to":"<day>","from":"<day>","as_of":"<time>","books":[{"days":[{"day":"<day>","payouts":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"refunds":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"requests":{"paid":{"amount":"0","requests":0},"asked":{"amount":"700","requests":1},"matched":{"amount":"0","requests":0},"unclear":{"amount":"700","requests":1},"waiting":{"amount":"0","requests":0},"accepted":{"amount":"700","requests":1},"not_paid":{"amount":"0","requests":0},"received":{"amount":"0","requests":0},"cancelled":{"amount":"0","requests":0},"not_asked":{"amount":"0","requests":0},"contradicted":{"amount":"0","requests":0},"not_compared":{"amount":"0","requests":0}}}],"book_id":"<uuid>","payouts":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"refunds":{"sent":{"amount":"0","orders":0},"matched":{"amount":"0","orders":0},"unclear":{"amount":"0","orders":0},"accepted":{"amount":"0","orders":0},"executed":{"amount":"0","orders":0},"not_sent":{"amount":"0","orders":0},"returned":{"amount":"0","orders":0},"cancelled":{"amount":"0","orders":0},"contradicted":{"amount":"0","orders":0},"not_compared":{"amount":"0","orders":0},"not_executed":{"amount":"0","orders":0}},"asset_id":"FIAT:GHS","requests":{"paid":{"amount":"0","requests":0},"asked":{"amount":"700","requests":1},"matched":{"amount":"0","requests":0},"unclear":{"amount":"700","requests":1},"waiting":{"amount":"0","requests":0},"accepted":{"amount":"700","requests":1},"not_paid":{"amount":"0","requests":0},"received":{"amount":"0","requests":0},"cancelled":{"amount":"0","requests":0},"not_asked":{"amount":"0","requests":0},"contradicted":{"amount":"0","requests":0},"not_compared":{"amount":"0","requests":0}},"statements_until":null}]},[{"payload":{"scopes":["collection","payout","read"],"login_id":"<uuid>"}},{"payload":{"state":"ACCEPTED","intent_id":"<uuid>"}},{"payload":{"state":"DISPATCH_COMMITTED","intent_id":"<uuid>"}},{"payload":{"state":"CLOSED","reason":"the processor lost its records","intent_id":"<uuid>"}}]]'
 ```
 
 ## U1210 — A gateway that comes late with its notes about a closed request is refused
@@ -28845,4 +28859,338 @@ AssertionError [ERR_ASSERTION]: 400 {"payoutId":"vr-<uuid>","status":"REJECTED"}
 
 + 'NOT_TAKEN'
 - 'UNKNOWN'
+```
+
+## U1394 — The lines of one second are read as the file lists them
+
+Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `modules/month-check/statement.ts: const way = moment; // UNSAFE: the file has the order of the account`
+
+Probe `tests/unit/month-check.test.ts` › the lines of one second may stand in any order: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the lines 1 2 3 4 5 7 6
++ actual - expected
+
++ [
++   {
++     after: 6,
++     before: 7,
++     from: 1793491200000,
++     missing: -3000n,
++     to: 1796256000000
++   },
++   {
++     after: 8,
++     before: undefined,
+```
+
+Probe `tests/unit/month-check.test.ts` › small accounts are read as they were: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has read a balance, and the first second goes round: 1 2 4 3
++ actual - expected
+
+  [
++   2,
++   10n
+-   0,
+-   0n
+  ]
+```
+
+Probe `tests/unit/month-check.test.ts` › a statement that writes down every six hours what has happened: **failed**
+
+```text
+Refused: statement.csv: in 89 of 337 lines the balance does not follow from the amount. So many cannot be missing lines: a column or a type must mean something else than the settings say
+```
+
+## U1395 — The way through a second ends where no line leads on
+
+Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `modules/month-check/statement.ts: return open; // UNSAFE: the rest is not on the way`
+
+Probe `tests/unit/month-check.test.ts` › small accounts are read as they were: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the only second goes round, and the last balance says where it began: 1 3 4 2
++ actual - expected
+
+  [
++   1,
++   -15n
+-   0,
+-   0n
+  ]
+```
+
+## U1396 — A second that goes round begins with its first line
+
+Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `modules/month-check/statement.ts: /* UNSAFE */ all]`
+
+Probe `tests/unit/month-check.test.ts` › the lines of one second may stand in any order: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the lines 2 1 3 4 5 6 7
++ actual - expected
+
+  [
++   [
++     {
++       after: 3,
++       before: 4,
++       from: 1793491200000,
++       missing: 1000n,
++       to: 1793872862000
++     }
++   ],
++   99000n,
+```
+
+Probe `tests/unit/month-check.test.ts` › small accounts are read as they were: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has read a balance, and the first second goes round: 2 1 3 4
++ actual - expected
+
+  [
++   1,
++   -10n
+-   0,
+-   0n
+  ]
+```
+
+## U1397 — A second ends wherever its lines lead
+
+Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `modules/month-check/statement.ts: const end = ends[0]!; // UNSAFE: the first will do`
+
+Probe `tests/unit/month-check.test.ts` › small accounts are read as they were: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the balance before the gap occurs again after it: 1 3 4 5
++ actual - expected
+
+  [
++   2,
+-   1,
+    -40n
+  ]
+```
+
+## U1398 — What a second ends with is read before a gap in it
+
+Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `modules/month-check/statement.ts: [rounds([]), rounds([...next ?? [], ...steps.map((s) => s.from)])] /* UNSAFE */`
+
+Probe `tests/unit/month-check.test.ts` › small accounts are read as they were: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: what went round hangs nowhere: 1 3 4 6 7 8
++ actual - expected
+
+  [
++   3,
+-   2,
+    -60n
+  ]
+```
+
+## U1399 — A line without a sign goes whichever way leads on
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/statement.ts: // UNSAFE: the balances say which way it went`
+
+Probe `tests/unit/month-check.test.ts` › a line without a sign goes the way of its type: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'm PAID_NOT_THERE proved 2000',
++   'l TAKEN_BACK half 1000',
+-   'm PAID_NOT_THERE gap 2000',
+-   'l AGREED gap 0',
+    'n AGREED proved 0',
+    'o AGREED proved 0'
+  ]
+```
+
+Probe `tests/unit/month-check.test.ts` › whichever line is missing from a small account, or whichever two: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: account 4, ends , without 11-05 10:00:02 p0 Deposit 20 and 11-07 02:00:05 p3 Failed payout refund 20: p3
++ actual - expected
+
++ 'FAILED_BUT_LEFT 2000'
+- 'AGREED 0'
+```
+
+## U1400 — A line of which nothing says where it went has come into the account
+
+Mirrors the foundation's control: Financial specification: "Unknown records go to suspense".
+
+Edits:
+
+- `modules/month-check/files.ts: const sign = signed ? (amount < 0n ? -1 : 1) : way || 1; // UNSAFE: what is not taken is given`
+
+Probe `tests/unit/month-check.test.ts` › what is not known, not needed or not whole is refused: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a type that goes both ways, and no sign
+```
+
+## U1401 — A deposit that the provider takes back is read as one that it adds
+
+Mirrors the foundation's control: Financial specification: "Validate opening + credits - debits = closing in provider-native units; detect missing intervals, changed pages and duplicate IDs".
+
+Edits:
+
+- `modules/month-check/files.ts: 'Adjustment - Collections not credited': 'other_in' /* UNSAFE: a collection comes in */`
+
+Probe `tests/unit/month-check.test.ts` › a line without a sign goes the way of its type: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ [
++   {
++     after: 30,
++     before: 31,
++     from: 1793872838000,
++     missing: -200n,
++     to: 1793872839000
++   }
++ ]
+- []
+```
+
+Probe `tests/unit/month-check.test.ts` › every way in which the two sides can disagree has its name and its sum: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'out-paid-none PAID_NOT_THERE gap 2000',
++   'in-paid-none CREDITED_NO_MONEY gap 2000',
++   'out-paid-once AGREED gap 0',
++   'in-paid-once AGREED gap 0',
++   'out-paid-back PAID_CAME_BACK gap 2000',
++   'in-paid-back RECEIVED_TWICE gap 2000',
++   'out-paid-twice PAID_TWICE gap 2000',
++   'in-paid-twice RECEIVED_TWICE gap 2000',
++   'out-paid-less OTHER_AMOUNT gap 500',
++   'in-paid-less OTHER_AMOUNT gap 500',
+```
+
+## U1402 — A file speaks from its first line on
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/statement.ts: if (earliest < from) return 'early'; // UNSAFE: the first line says where the account began`
+
+Probe `tests/unit/month-check.test.ts` › a payment is not proved while the balance is not known for sure: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the first second begins at 1000 or at 1010, so it fits also what comes after the missing line
++ actual - expected
+
+  [
+    [],
++   undefined
+-   'early'
+  ]
+```
+
+## U1403 — A file speaks to its last line
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/statement.ts: hoursToShow * HOUR > to ? 'late' : undefined; // UNSAFE: the last line says where the account ended`
+
+Probe `tests/unit/month-check.test.ts` › a payment is not proved while the balance is not known for sure: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the last second begins at 1050 or at 1040, so it fits also what comes before the missing line
++ actual - expected
+
+  [
+    [],
++   undefined
+-   'late'
+  ]
+```
+
+## U1404 — Behind the next line a gap is over
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/statement.ts: // UNSAFE: every line has a balance`
+
+Probe `tests/unit/month-check.test.ts` › a payment is not proved while the balance is not known for sure: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the first second begins at 1000 or at 1010, so it fits also what comes after the missing line
++ actual - expected
+
+  [
+    [],
++   undefined
+-   'early'
+  ]
+```
+
+## U1405 — The page says for sure that lines are missing
+
+Mirrors the foundation's control: Paid merchant experiment: "Missing source coverage counts as unknown, not a success".
+
+Edits:
+
+- `modules/month-check/page.ts: return false /* UNSAFE: the type is right */ && l && gap.missing === -2n * BigInt(l.sign) * l.amount ?`
+
+Probe `tests/unit/month-check.test.ts` › where a line without a sign could explain a gap by itself: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     false,
+      true,
+-     true
+    ],
+    [
+      false,
+      false
+    ]
 ```

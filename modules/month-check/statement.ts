@@ -1,7 +1,9 @@
 // The processor's account, followed from balance to balance. Every line has to begin where the one before it ended. Where it does
 // not, lines are missing, and the difference is the money that they moved. So a statement with balances can prove that a payment
-// is NOT on the account, which a list of movements never can. Two missing lines that cancel each other and stood next to each
-// other leave no trace, and change no sum either.
+// is NOT on the account, which a list of movements never can. Missing lines that cancel each other out leave no trace if they stood
+// next to each other, or if all that stood between them goes round, back to where it began. Then what is said of their payments is
+// wrong, and nothing here can know it. Which way a line went is never read from the balances: a line that is turned round to fit
+// them hides a missing one of twice its amount.
 
 import { CLOCKS, HOUR, USUAL, type MovementKind, type Settings, type StatementLine } from './files.ts';
 
@@ -9,6 +11,7 @@ export interface Gap {
   /** the lines of the file on both sides; none at the beginning or the end of the file */
   after?: number;
   before?: number;
+  /** the lines are missing between these two moments: the last before it and the first behind it at which the balance is known for sure */
   from: number;
   to: number;
   /** what the missing lines moved, taken together */
@@ -19,14 +22,14 @@ export interface Gap {
 export type Doubt =
   | 'account' // it shows no payment of this kind at all, so they may be on another account
   | 'balances' // it has no balances, so a missing line would not show
-  | 'early' // the payment was ordered before the statement begins
-  | 'gap' // lines are missing after it
+  | 'early' // the payment was ordered before the statement begins, or before a missing line would show
+  | 'gap' // lines are missing, and they could be from after it
   | 'late' // the statement ends too soon after it
   | 'half' // money came back, but the statement does not show that it left
   | 'stranger'; // a movement that names no order has the same amount, and could belong to it
 
 export interface Account {
-  /** the lines in the order of the account, each with its direction, without the repeated ones */
+  /** the lines in the order of the account, without the repeated ones */
   lines: StatementLine[];
   /** lines of the file that stand in it already, word for word */
   repeated: number[];
@@ -51,12 +54,70 @@ const AGAINST: Record<MovementKind, MovementKind> = {
   settlement: 'settlement_return', settlement_return: 'settlement', topup: 'other', transfer: 'transfer', other: 'other',
 };
 
-export const effect = (l: StatementLine, sign: number = l.sign): bigint => BigInt(sign) * l.amount - l.fee;
+export const effect = (l: StatementLine): bigint => BigInt(l.sign) * l.amount - l.fee;
 
-/** The direction in which a line leads from this balance to its own, if there is one. */
-function leads(before: bigint, l: StatementLine): 1 | -1 | undefined {
-  const usual = l.sign || USUAL[l.kind] || 1;
-  return ([usual, ...(l.sign ? [] : [-usual])] as (1 | -1)[]).find((sign) => before + effect(l, sign) === l.balance);
+/** A line leads from the balance before it to its own. */
+interface Step { line: StatementLine; from: bigint; to: bigint }
+/** Lines are missing between a balance from which nothing leads on and one to which nothing leads. */
+interface Hole { line?: undefined; from: bigint; to: bigint }
+
+/** How many more steps begin at a balance than end there, in the order in which the balances occur. The account comes in at the start. */
+function surplus(steps: Step[], start?: bigint): Map<bigint, number> {
+  const more = new Map<bigint, number>(start === undefined ? [] : [[start, -1]]);
+  const add = (at: bigint, n: number): void => { more.set(at, (more.get(at) ?? 0) + n); };
+  for (const s of steps) { add(s.from, 1); add(s.to, -1); }
+  return more;
+}
+
+/** The balances at which the lines of one moment can begin: more of them begin there than end there. If there is none, they go round, and begin where
+ *  those of the next moment do, if they come by there. */
+function begins(steps: Step[], next?: ReadonlySet<bigint>): ReadonlySet<bigint> {
+  const all = [...surplus(steps)];
+  const may = [all.filter(([, n]) => n > 0), all.filter(([at]) => next?.has(at)), all].find((some) => some.length > 0)!;
+  return new Set(may.map(([at]) => at));
+}
+
+/** The lines of one moment, which may stand in the file in any order, in the one that begins at `start` and ends where the next moment can begin. */
+function inOrder(steps: Step[], start: bigint | undefined, next: ReadonlySet<bigint> | undefined): Step[] {
+  const begin = start ?? [...begins(steps, next)][0]!;
+  // The account goes out where the next moment begins. Wherever else more steps end than begin, lines are missing.
+  const more = surplus(steps, begin);
+  const ends = [...more].filter(([, n]) => n < 0).map(([at]) => at);
+  const end = ends.find((at) => next?.has(at)) ?? ends.at(-1)!;
+  more.set(end, more.get(end)! + 1);
+  const [last, first] = [-1, 1].map((sign) => [...more].flatMap(([at, n]) => Array<bigint>(Math.max(0, sign * n)).fill(at))) as [bigint[], bigint[]];
+  const holes = last.map((from, i): Hole => ({ from, to: first[i]! }));
+  // What leads on from each balance: the lines as they are listed, and a hole last.
+  const leave = Map.groupBy<bigint, Step | Hole>([...steps, ...holes].reverse(), (s) => s.from);
+  /** Goes on until nothing leads on, and puts in, wherever it came by, what goes round from there (Hierholzer). */
+  const walk = (at: bigint): (Step | Hole)[] => {
+    const open: (Step | Hole)[] = [], done: (Step | Hole)[] = [];
+    for (;;) {
+      const on = leave.get(at)?.pop();
+      if (on) {
+        open.push(on);
+        at = on.to;
+        continue;
+      }
+      const back = open.pop();
+      if (!back) return done.reverse();
+      done.push(back);
+      at = back.from;
+    }
+  };
+  /** What goes round from these balances by itself. If there is a hole in it, it begins behind that. */
+  const rounds = (from: Iterable<bigint>): (Step | Hole)[] => [...from].flatMap((at) => {
+    const round = walk(at);
+    const cut = round.findIndex((s) => !s.line) + 1;
+    return [...round.slice(cut), ...round.slice(0, cut)];
+  });
+  const way = walk(begin);
+  // What the way did not come by stands where lines are missing anyway: at the end if the next moment begins there, before the first line that nobody
+  // has read a balance for, or in a hole of the way.
+  const [behind, beside] = [rounds(next ?? []), rounds(steps.map((s) => s.from))];
+  const hole = start === undefined ? 0 : way.findIndex((s) => !s.line);
+  const at = hole < 0 ? way.length : hole;
+  return [...way.slice(0, at), ...beside, ...way.slice(at), ...behind].filter((s): s is Step => s.line !== undefined);
 }
 
 const same = (l: StatementLine): string => JSON.stringify([l.time, l.transaction, l.type, `${l.amount}`, l.sign, `${l.fee}`, `${l.balance}`]);
@@ -71,49 +132,57 @@ export function follow(file: StatementLine[], settings: Settings['statement'], h
   const seen = new Set<string>();
   let current = balances ? settings.opening : undefined;
   let latest = -Infinity;
+  // Between these two a missing line would be seen. If nobody has read the first or the last balance, the lines have to say when.
+  let [since, until] = [settings.opening === undefined ? Infinity : settings.from, settings.closing === undefined ? -Infinity : settings.to];
+  let sure = settings.from;
 
-  const place = (l: StatementLine, sign: 1 | -1 | 0): void => {
-    const usual = USUAL[l.kind];
-    lines.push({ ...l, sign, kind: usual !== 0 && sign === -usual ? AGAINST[l.kind] : l.kind });
+  const place = (l: StatementLine): void => {
+    lines.push({ ...l, kind: l.sign === -USUAL[l.kind] ? AGAINST[l.kind] : l.kind });
     current = l.balance;
     latest = Math.max(latest, l.time);
   };
-  const missing = (upTo: number, balance: bigint, before?: number): void => {
-    gaps.push({ after: lines.at(-1)?.line, before, from: lines.at(-1)?.time ?? settings.from, to: Math.max(upTo, latest), missing: balance - current! });
+  const missing = (balance: bigint, before?: number): void => {
+    gaps.push({ after: lines.at(-1)?.line, before, from: sure, to: settings.to, missing: balance - current! });
   };
 
-  for (let i = 0; i < ordered.length;) {
-    // Lines of the same moment may stand in any order.
-    const moment: StatementLine[] = [];
-    for (const { time } = ordered[i]!; i < ordered.length && ordered[i]!.time === time; i++) {
-      const l = ordered[i]!;
-      if (seen.has(same(l))) repeated.push(l.line);
-      else moment.push(l);
-      seen.add(same(l));
-    }
-    while (moment.length > 0) {
-      const next = (n: number): StatementLine => moment.splice(n, 1)[0]!;
-      if (!balances) {
-        const l = next(0);
-        place(l, l.sign || USUAL[l.kind]);
-      } else if (current === undefined) {
-        // The very first line is the one that none of its moment leads to.
-        const start = moment.findIndex((l) => !moment.some((o) => o !== l && leads(o.balance!, l)));
-        const l = next(Math.max(0, start));
-        place(l, l.sign || USUAL[l.kind]);
-      } else {
-        const from = current;
-        const fits = moment.findIndex((l) => leads(from, l) !== undefined);
-        const l = next(Math.max(0, fits));
-        const sign = fits < 0 ? l.sign || USUAL[l.kind] : leads(from, l)!;
-        if (fits < 0) missing(l.time, l.balance! - effect(l, sign), l.line);
-        place(l, sign);
-      }
-    }
+  const moments: StatementLine[][] = [];
+  for (const l of ordered) {
+    if (seen.has(same(l))) repeated.push(l.line);
+    else if (moments.at(-1)?.[0]!.time === l.time) moments.at(-1)!.push(l);
+    else moments.push([l]);
+    seen.add(same(l));
   }
+  if (balances) {
+    const steps = moments.map((moment) => moment.map((line): Step => ({ line, from: line.balance! - effect(line), to: line.balance! })));
+    // Where a moment ends is also said by the one after it.
+    const next: (ReadonlySet<bigint> | undefined)[] = [];
+    let after: ReadonlySet<bigint> | undefined = settings.closing === undefined ? undefined : new Set([settings.closing]);
+    for (let i = steps.length - 1; i >= 0; i--) {
+      next[i] = after;
+      after = begins(steps[i]!, after);
+    }
+    let settled = 0;
+    for (const [i, moment] of steps.entries()) {
+      const way = inOrder(moment, current, next[i]);
+      for (const { line, from } of way) {
+        if (current !== undefined && from !== current) missing(from, line.line);
+        place(line);
+      }
+      // If its lines lead without a gap from one balance to another, the moment began and ended there, whatever is missing beside it. If they go
+      // round, it could have begun at each of its balances, and a line that is missing before it may show only after it.
+      if (way[0]!.from === current || way.some(({ from }, k) => k > 0 && from !== way[k - 1]!.to)) continue;
+      for (const gap of gaps.slice(settled)) gap.to = latest;
+      settled = gaps.length;
+      sure = latest;
+      // Before the first of its lines, or after the last, another one of the same moment may be missing.
+      if (since === Infinity) since = latest + 1;
+      if (settings.closing === undefined) until = moment[0]!.line.time - 1;
+    }
+  } else for (const l of moments.flat()) place(l);
+
   const opened = balances && settings.opening !== undefined;
   const closed = balances && settings.closing !== undefined;
-  if (closed && current !== settings.closing) missing(settings.to, settings.closing!);
+  if (closed && current !== settings.closing) missing(settings.closing!);
 
   const first = lines[0];
   const from = opened ? settings.from : first?.time ?? settings.from;
@@ -126,10 +195,10 @@ export function follow(file: StatementLine[], settings: Settings['statement'], h
       // The merchant's clock may be ahead of the processor's.
       const earliest = ordered - CLOCKS;
       if (!balances) return 'balances';
-      if (earliest < from) return 'early';
+      if (earliest < since) return 'early';
       if (gaps.some((g) => g.to >= earliest)) return 'gap';
       // What was sent long after it was ordered is on the statement later too.
-      return Math.max(ordered, finished) + hoursToShow * HOUR > to ? 'late' : undefined;
+      return Math.max(ordered, finished) + hoursToShow * HOUR > until ? 'late' : undefined;
     },
   };
 }

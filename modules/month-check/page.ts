@@ -5,7 +5,7 @@
 import { standing, type Code, type Item, type Report, type Settlement, type Standing } from './check.ts';
 import { writeCsv } from './csv.ts';
 import { DAY, HOUR, USUAL, type MovementKind, type Said, type StatementLine } from './files.ts';
-import { movements, type Doubt } from './statement.ts';
+import { movements, type Doubt, type Gap } from './statement.ts';
 
 /** What each finding is called, what it means, and what to do about it. The order is the order in which to look at them. */
 const FINDINGS: [Exclude<Code, 'AGREED'>, title: string, means: string, next: string][] = [
@@ -67,8 +67,8 @@ const KINDS: [MovementKind | 'missing', string][] = [
 const DOUBTS: Record<Doubt, [why: string, settles: string]> = {
   account: ['The statement shows no payment of this kind at all, so they may be on another account', 'The statement of that account'],
   balances: ['The statement has no balances, so a missing line would not show', 'A statement with the balance on every line'],
-  early: ['It was ordered before the statement begins, or only minutes after', 'A statement that begins earlier'],
-  gap: ['Lines are missing from the statement after it was ordered, or only minutes before', 'A new export without the gaps'],
+  early: ['It was ordered before the statement begins, or so soon after that a missing line would not show', 'A statement that begins earlier'],
+  gap: ['Lines are missing from the statement, and they could be from after it was ordered', 'A new export without the gaps'],
   late: ['The statement ends too soon after it was ordered or finished', 'A statement that goes on for a few days more'],
   half: ['Money came back, but the statement does not show that it left', 'A statement that begins earlier'],
   stranger: ['A movement that names no order has the same amount, and could belong to it', 'The provider\'s answer about that movement'],
@@ -207,7 +207,7 @@ ${table(HEAD, f.unsure.slice(0, SHOWN).map(item))}${more(f.unsure.length)}` : ''
 <p class="next">${f.next}</p>
 </section>`).join('\n');
 
-  const movement = (l: StatementLine): Cell[] => [moment(l.time), h(l.type), `<span class="id">${h(l.transaction) || 'none'}</span>`, { n: l.sign === 0 ? money(l.amount) : signed(BigInt(l.sign) * l.amount) }];
+  const movement = (l: StatementLine): Cell[] => [moment(l.time), h(l.type), `<span class="id">${h(l.transaction) || 'none'}</span>`, { n: signed(BigInt(l.sign) * l.amount) }];
   const MOVED: Cell[] = ['When', 'The provider calls it', 'Transaction', { n: h(s.currency) }];
   const largest = (all: StatementLine[]): StatementLine[] => all.toSorted((a, b) => (a.amount < b.amount ? 1 : a.amount > b.amount ? -1 : a.time - b.time)).slice(0, SHOWN);
   const unexplained = `${r.unexplained.length ? `
@@ -225,12 +225,17 @@ ${table(MOVED, largest(r.unexplained).map(movement))}${more(r.unexplained.length
     ...(account.closed ? [] : [`${cash(account.closing!)} after ${moment(account.to)}`]),
   ].join(', and ');
   const ends = dashboard && `<p>Lines could still be missing at the ${account.opened ? 'end' : account.closed ? 'beginning' : 'beginning or the end'}. Please compare with your provider's dashboard: the balance should be ${dashboard}.</p>`;
+  // Without a sign the type of a line says which way it went. If a line behind a gap went the other way, nothing may be missing there.
+  const turned = (gap: Gap): string => {
+    const l = r.signed ? undefined : account.lines.find((x) => x.line === gap.before);
+    return l && gap.missing === -2n * BigInt(l.sign) * l.amount ? `<small>or the line of ${money(l.amount)} here went the other way than its type says</small>` : '';
+  };
   const trust = account.opening === undefined
     ? '<p><b>It does not show whether it is complete.</b> The statement has no balances, so nobody would notice a missing line. That is why nothing in this report counts as proved.</p>'
     : account.gaps.length
       ? `<p><b>Not everywhere.</b> At ${many(account.gaps.length, 'place')} the balance does not follow from the line before, so lines are missing there. What happened to a payment that was ordered before ${account.gaps.length === 1 ? 'it' : 'the last of these places'} cannot be proved. A new export would settle it.</p>${
-        table(['Between', 'and', { n: 'The missing lines moved' }], account.gaps.slice(0, SHOWN).map((g) => [moment(g.from), moment(g.to), { n: signed(g.missing) }]))}${ends}`
-      : `<p><b>Yes.</b> Each of its ${many(n, 'line')} begins with the balance at which the line before it ended. A missing line would have been noticed.</p>${ends}`;
+        table(['Between', 'and', { n: 'The missing lines moved' }], account.gaps.slice(0, SHOWN).map((g) => [moment(g.from), moment(g.to) + turned(g), { n: signed(g.missing) }]))}${ends}`
+      : `<p><b>Yes, as far as its balances can show it.</b> Each of its ${many(n, 'line')} begins with the balance at which the line before it ended. A single missing line would have been noticed.</p>${ends}`;
   const repeated = account.repeated.length ? `<p>${many(account.repeated.length, 'line')} ${account.repeated.length === 1 ? 'stands' : 'stand'} in the file twice, word for word. We counted ${account.repeated.length === 1 ? 'it' : 'them'} once.</p>` : '';
   const moved = new Map(movements(account).map((m) => [m.kind, m]));
   const sheet = table(['The account', { n: 'Lines' }, { n: h(s.currency) }], [
@@ -276,8 +281,9 @@ ${r.cases?.count ? `<p>For <b>${count(r.cases.answered.count)} of the ${many(r.c
     `The statement ends on ${moment(r.asOf)}. What came back after that is not in this report.`,
     `A payment that was not on the statement ${many(s.hoursToShow, 'hour')} after it was ordered or finished was taken as not there. Payments from the last ${many(s.hoursToShow, 'hour')} of the statement are therefore not proved.`,
     'We took your orders as your system wrote them. A payment that is in neither file does not appear here.',
+    ...(r.signed ? [] : ['The amounts on the statement have no signs. Which way each line went was taken from its type.']),
     ...(r.elsewhere ? [`${many(r.elsewhere, 'order')} of another provider, account or currency ${r.elsewhere === 1 ? 'was' : 'were'} left out.`] : []),
-    ...(account.opening === undefined ? [] : ['Two missing lines that stood next to each other and cancelled each other out would not show in the balances, and would change no sum.']),
+    ...(account.opening === undefined ? [] : ['Missing lines that cancel each other out may not show in the balances, such as a payout and a deposit of the same amount right after it. What this report says of their payments would then be wrong. If your provider counts its lines, compare them with the table of the account above.']),
     ...(s.bank && r.settlements.length ? ['The bank\'s file has no balances. A receipt that is missing from it looks like a settlement that never arrived. A receipt that names no settlement was matched by its amount and its day.'] : []),
     ...(r.cases ? [] : ['Nobody told us how long your team worked on these payments, so the full cost is unknown.']),
     'All times are UTC. The clocks of the two systems were taken to differ by no more than five minutes.',
@@ -388,7 +394,7 @@ export function renderList(r: Report): string {
       'Looks right, but these files cannot prove it', proved(i), i.order.order, i.order.transaction, i.order.kind, i.order.said, money(i.order.amount), money(i.net), '',
       iso(i.order.created), at(i.lines), '', '']),
     ...r.unexplained.map((l) => ['A movement that no order explains', 'yes', '', l.transaction, l.kind, '', '', money(l.amount), money(l.amount), iso(l.time), String(l.line), '', '']),
-    ...r.corrections.map((l) => ['A correction by the provider', 'yes', '', l.transaction, l.type, '', '', money(BigInt(l.sign || 1) * l.amount), money(l.amount), iso(l.time), String(l.line), '', '']),
+    ...r.corrections.map((l) => ['A correction by the provider', 'yes', '', l.transaction, l.type, '', '', money(BigInt(l.sign) * l.amount), money(l.amount), iso(l.time), String(l.line), '', '']),
     ...r.settlements.filter((x) => AMISS.has(x.outcome)).map((x) => [
       `A settlement: ${OUTCOMES[x.outcome]}`, x.outcome === 'missing' || x.outcome === 'differs' ? 'no: a receipt could be missing from the bank\'s file' : 'yes', '', x.line.transaction, 'settlement', '',
       money(x.line.amount), money(x.received), money(x.outcome === 'returned' ? 0n : x.line.amount - x.received), iso(x.line.time), String(x.line.line), '', '']),

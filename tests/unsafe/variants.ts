@@ -1183,6 +1183,13 @@ const NO_IDENTITY = 'Paid merchant experiment: "No customer credentials or unnec
 const FEWER_MINUTES = 'Paid merchant experiment: "at least 30% fewer investigation minutes at equal or better financial accuracy"';
 const ESCAPED_EXPORTS = 'Threat model, report injection: "escaped exports"';
 const SUSPENSE = 'Financial specification: "Unknown records go to suspense"';
+const ANY_ORDER = { file: T.month, test: 'the lines of one second may stand in any order' };
+const SMALL_ACCOUNTS = { file: T.month, test: 'small accounts are read as they were' };
+const SIX_HOURS = { file: T.month, test: 'a statement that writes down every six hours what has happened' };
+const ITS_OWN_WAY = { file: T.month, test: 'a line without a sign goes the way of its type' };
+const WHICHEVER_LINE = { file: T.month, test: 'whichever line is missing from a small account, or whichever two' };
+const KNOWN_FOR_SURE = { file: T.month, test: 'a payment is not proved while the balance is not known for sure' };
+const EITHER = { file: T.month, test: 'where a line without a sign could explain a gap by itself' };
 const STAYS_TRUE = { file: T.month, test: 'what the report calls proved stays true when lines are missing from the statement' };
 const NOT_PROVED = { file: T.month, test: 'a payment is not proved, and the report says why' };
 const FROM_BALANCE_TO_BALANCE = { file: T.month, test: 'a missing line is noticed by the balances' };
@@ -11370,7 +11377,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: UNKNOWN_IS_NOT_FAILED,
     edits: [{
       kind: 'source', file: MONTH.statement,
-      find: "return Math.max(ordered, finished) + hoursToShow * HOUR > to ? 'late' : undefined;",
+      find: "return Math.max(ordered, finished) + hoursToShow * HOUR > until ? 'late' : undefined;",
       replace: 'return undefined; // UNSAFE: what is not there yet will not come',
     }],
     probes: [STAYS_TRUE, NOT_PROVED],
@@ -11396,7 +11403,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: WHOLE_STATEMENT,
     edits: [{
       kind: 'source', file: MONTH.statement,
-      find: 'if (closed && current !== settings.closing) missing(settings.to, settings.closing!);',
+      find: 'if (closed && current !== settings.closing) missing(settings.closing!);',
       replace: '// UNSAFE: the file ends where the month ends',
     }],
     probes: [FROM_BALANCE_TO_BALANCE],
@@ -11409,8 +11416,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: WHOLE_STATEMENT,
     edits: [{
       kind: 'source', file: MONTH.statement,
-      find: 'if (seen.has(same(l))) repeated.push(l.line);\n      else moment.push(l);',
-      replace: 'moment.push(l); // UNSAFE: the provider writes nothing twice',
+      find: 'if (seen.has(same(l))) repeated.push(l.line);\n    else if',
+      replace: '/* UNSAFE: the provider writes nothing twice */ if',
     }],
     probes: [FROM_BALANCE_TO_BALANCE],
     expect: 'killed',
@@ -11435,8 +11442,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: SUSPENSE,
     edits: [{
       kind: 'source', file: MONTH.files,
-      find: "const kind = types[cell('type')];",
-      replace: "const kind = types[cell('type')] ?? 'other'; // UNSAFE: whatever it is, it is not a payment",
+      find: "const means = types[cell('type')];",
+      replace: "const means = types[cell('type')] ?? 'other_out'; // UNSAFE: whatever it is, it is not a payment",
     }],
     probes: [REFUSED_FILES],
     expect: 'killed',
@@ -11747,8 +11754,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: UNKNOWN_IS_NO_SUCCESS,
     edits: [{
       kind: 'source', file: MONTH.statement,
-      find: 'Math.max(ordered, finished) + hoursToShow * HOUR > to',
-      replace: 'ordered + hoursToShow * HOUR > to /* UNSAFE: it left when it was ordered */',
+      find: 'Math.max(ordered, finished) + hoursToShow * HOUR > until',
+      replace: 'ordered + hoursToShow * HOUR > until /* UNSAFE: it left when it was ordered */',
     }],
     probes: [NOT_PROVED],
     expect: 'killed',
@@ -18723,6 +18730,162 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
       replace: "const said = a.status === 200 || a.status === 202 || /* UNSAFE */ a.body.includes('REJECTED') ? parse(a.body) : null;",
     }],
     probes: [ACKNOWLEDGES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1394',
+    title: 'The lines of one second are read as the file lists them',
+    property: 'What came back in the second in which it left is no gap, whatever the order of the two lines',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: 'const way = inOrder(moment, current, next[i]);',
+      replace: 'const way = moment; // UNSAFE: the file has the order of the account',
+    }],
+    probes: [ANY_ORDER, SMALL_ACCOUNTS, SIX_HOURS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1395',
+    title: 'The way through a second ends where no line leads on',
+    property: 'Among lines that go round, the one that is taken first decides nothing',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: '      const back = open.pop();\n      if (!back) return done.reverse();\n',
+      replace: '      return open; // UNSAFE: the rest is not on the way\n      const back = open.pop()!;\n',
+    }],
+    probes: [SMALL_ACCOUNTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1396',
+    title: 'A second that goes round begins with its first line',
+    property: 'If nobody has read the balance before a second that goes round, the next one says where it began',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: 'all.filter(([at]) => next?.has(at)), all]',
+      replace: '/* UNSAFE */ all]',
+    }],
+    probes: [ANY_ORDER, SMALL_ACCOUNTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1397',
+    title: 'A second ends wherever its lines lead',
+    property: 'If a line is missing, the second still ends where the next one begins, so there is one gap and not two',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: '  const end = ends.find((at) => next?.has(at)) ?? ends.at(-1)!;',
+      replace: '  const end = ends[0]!; // UNSAFE: the first will do',
+    }],
+    probes: [SMALL_ACCOUNTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1398',
+    title: 'What a second ends with is read before a gap in it',
+    property: 'What goes round at the balance where the next second begins stands at the end, so there are not more gaps than missing lines',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: '[rounds(next ?? []), rounds(steps.map((s) => s.from))]',
+      replace: '[rounds([]), rounds([...next ?? [], ...steps.map((s) => s.from)])] /* UNSAFE */',
+    }],
+    probes: [SMALL_ACCOUNTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1399',
+    title: 'A line without a sign goes whichever way leads on',
+    property: 'A line goes the way that its sign or its type says. One that is turned round to fit the balances hides a missing one of twice its amount',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: '        if (current !== undefined && from !== current) missing(from, line.line);\n',
+      replace: '        // UNSAFE: the balances say which way it went\n        if (from !== current && current === line.balance! + BigInt(line.sign) * line.amount) { place({ ...line, sign: -line.sign as 1 | -1 }); continue; }\n        if (current !== undefined && from !== current) missing(from, line.line);\n',
+    }],
+    probes: [ITS_OWN_WAY, WHICHEVER_LINE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1400',
+    title: 'A line of which nothing says where it went has come into the account',
+    property: 'If neither a sign nor the type says which way a line went, the file is refused',
+    foundation: SUSPENSE,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: 'const sign = signed ? (amount < 0n ? -1 : 1) : way;',
+      replace: 'const sign = signed ? (amount < 0n ? -1 : 1) : way || 1; // UNSAFE: what is not taken is given',
+    }],
+    probes: [REFUSED_FILES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1401',
+    title: 'A deposit that the provider takes back is read as one that it adds',
+    property: 'Each type of the provider goes the way that its documentation says',
+    foundation: WHOLE_STATEMENT,
+    edits: [{
+      kind: 'source', file: MONTH.files,
+      find: "'Adjustment - Collections not credited': 'other_out'",
+      replace: "'Adjustment - Collections not credited': 'other_in' /* UNSAFE: a collection comes in */",
+    }],
+    probes: [ITS_OWN_WAY, EVERY_DISAGREEMENT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1402',
+    title: 'A file speaks from its first line on',
+    property: 'If nobody has read the first balance, a line may be missing unseen until the lines lead from one balance to another',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: "if (earliest < since) return 'early';",
+      replace: "if (earliest < from) return 'early'; // UNSAFE: the first line says where the account began",
+    }],
+    probes: [KNOWN_FOR_SURE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1403',
+    title: 'A file speaks to its last line',
+    property: 'If nobody has read the last balance, a line may be missing unseen after the lines last led from one balance to another',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: "hoursToShow * HOUR > until ? 'late' : undefined;",
+      replace: "hoursToShow * HOUR > to ? 'late' : undefined; // UNSAFE: the last line says where the account ended",
+    }],
+    probes: [KNOWN_FOR_SURE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1404',
+    title: 'Behind the next line a gap is over',
+    property: 'After a gap the balance is known again only where lines lead without a gap from one balance to another',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.statement,
+      find: 'if (way[0]!.from === current || way.some(({ from }, k) => k > 0 && from !== way[k - 1]!.to)) continue;',
+      replace: '// UNSAFE: every line has a balance',
+    }],
+    probes: [KNOWN_FOR_SURE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1405',
+    title: 'The page says for sure that lines are missing',
+    property: 'Where a line without a sign could explain the gap by itself, the page says so',
+    foundation: UNKNOWN_IS_NO_SUCCESS,
+    edits: [{
+      kind: 'source', file: MONTH.page,
+      find: 'return l && gap.missing === -2n * BigInt(l.sign) * l.amount ?',
+      replace: 'return false /* UNSAFE: the type is right */ && l && gap.missing === -2n * BigInt(l.sign) * l.amount ?',
+    }],
+    probes: [EITHER],
     expect: 'killed',
   },
 ];

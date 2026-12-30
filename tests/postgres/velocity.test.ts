@@ -13,7 +13,7 @@ import {
   notExecuted, payout, person, prefund, provisioner, rejectsWith, reviewOf, row, scalar, sleep, uid, waitsForLock, type Accepted,
   type MerchantWorld,
 } from './harness.ts';
-import { ADD_UP_PAYOUTS } from './history.ts';
+import { ADD_UP_ORDERS, ADD_UP_PAYOUTS } from './history.ts';
 
 interface Headroom {
   book_id: string; as_of: string; payout_review_from: string; new_beneficiary_review_from: string;
@@ -220,7 +220,8 @@ describe('payout velocity caps', () => {
       `UPDATE vr.payment_order o SET created_at = date_bin('1 hour', now(), 'epoch') + m.at
          FROM unnest($1::uuid[], $2::interval[]) AS m (order_id, at) WHERE o.order_id = m.order_id`,
       [earlier.map((p) => p.order_id), moments]);
-    await behindTheTriggers(ADD_UP_PAYOUTS, []);
+    // In the first hours of a day (UTC) some of them belong to the day before.
+    for (const sums of [ADD_UP_PAYOUTS, ADD_UP_ORDERS]) await behindTheTriggers(sums, []);
     await assertVelocity(w.book, admin, moments.length);
     // All but the last one are within the five hours.
     assert.deepEqual((await taken(w)).slice(0, 2), [String(16 * 101 + 15 * 8), 16]);

@@ -7,7 +7,7 @@
 // that is not known to be final or, after a restore, a debit of a payment that the backup did not have.
 //
 // A message can also be lost. A statement shows every movement, so the worker asks the processor for the rest: that a payment
-// failed or cost nothing, and that the money of a payer can be used.
+// failed or cost nothing, and that the money of a payer can be used. What is still open the kernel tells it (open_questions, 0069).
 //
 // Whether evidence is refused is the kernel's answer. An error of a command says that it failed, or that nobody knows what
 // became of it, and nothing about the evidence, which stays open.
@@ -43,6 +43,12 @@ export interface Compared {
   waiting: number;
 }
 
+/** What the books do not know yet (contracts/open-questions.json): what became of a payment, what it cost, or whether the money of a payer
+ *  can be used now. */
+export type Question = { subject_id: string; since: string } & (
+  | { about: 'RESULT' | 'FEE'; provider_execution_id: string; movement_ref: null }
+  | { about: 'RELEASE'; provider_execution_id: null; movement_ref: string });
+
 /** What the kernel says when it has recorded evidence: OPEN if the books do not hold it yet, nothing if nobody has proved it. */
 interface Recorded {
   observation_id: string;
@@ -52,31 +58,31 @@ interface Recorded {
 /** How many lines of a statement are recorded at once. */
 const GROUP = 500;
 
+/** The kernel does not take these facts as they are written: another try would end the same way. */
+const malformed = (err: unknown): boolean => err instanceof KernelError && ['VR409', 'VR422'].includes(err.code);
+
 const fields = (o: Observation): Record<string, string | null | undefined> => ({
   source: o.source, message_id: o.message_id, assertion: o.assertion, asset_id: o.asset_id, amount: o.amount, movement_ref: o.movement_ref,
   provider_execution_id: o.provider_execution_id, related_movement_ref: o.related_movement_ref, payer_ref: o.payer_ref,
   raw_hash: o.raw_hash, authenticity: o.authenticity,
 });
 
-/** Before the first credit. */
-const OLDEST = { at: '-infinity', id: '00000000-0000-0000-0000-000000000000' };
-
 export class EvidenceWorker {
   private readonly evidence: Kernel;
   private readonly recon: Kernel;
   private readonly perimeterId: string;
   private readonly accountRef: string;
-  private readonly credits: number;
-  /** The last credit that was asked about. A worker that starts anew begins with the oldest and loses nothing. */
-  private last = OLDEST;
+  private readonly questions: number;
+  /** The last question of each kind that the kernel named, while more wait behind it. A worker that starts anew begins with the oldest. */
+  private last: Record<Question['about'], string | null> = { RESULT: null, FEE: null, RELEASE: null };
 
-  /** `credits`: how many credits one round of questions is about. Money of payers can be pending for days, so there may be many. */
-  constructor(evidence: Kernel, recon: Kernel, account: { perimeter_id: string; account_ref: string }, o: { credits?: number } = {}) {
+  /** `questions`: how many questions of each kind one round is about. Some of them stay open for days, so there may be many. */
+  constructor(evidence: Kernel, recon: Kernel, account: { perimeter_id: string; account_ref: string }, o: { questions?: number } = {}) {
     this.evidence = evidence;
     this.recon = recon;
     this.perimeterId = account.perimeter_id;
     this.accountRef = account.account_ref;
-    this.credits = o.credits ?? 100;
+    this.questions = o.questions ?? 100;
   }
 
   /** What one message says. Each fact is recorded and acted on by itself, so a good one does not wait for one that is refused. */
@@ -103,7 +109,7 @@ export class EvidenceWorker {
         ({ observations: recorded } = await this.evidence.call<{ observations: Recorded[] }>('record_observations',
           [this.perimeterId, JSON.stringify(group.map(fields))]));
       } catch (err) {
-        if (!(err instanceof KernelError) || !['VR409', 'VR422'].includes(err.code)) throw err;
+        if (!malformed(err)) throw err;
         taken.push(...await this.take(group));
         continue;
       }
@@ -124,40 +130,41 @@ export class EvidenceWorker {
   }
 
   /**
-   * Asks the processor about every payment that was sent and has not ended, and about every one whose fee is not known: a
-   * payment that cost nothing has no line in a statement that says so. Then about credits whose money cannot be used yet, because
-   * no statement shows when it can: the next ones after the last round, and after the newest the oldest again. One that the
-   * processor does not answer about, or answers in words that the adapter cannot read, proves nothing and does not hold up the
-   * others.
+   * Asks the processor about payments that were sent and have not ended, and about those whose fee is not known: a payment that cost
+   * nothing has no line in a statement that says so. Then about credits whose money cannot be used yet, because no statement shows
+   * when it can. A round is about a few of each kind: the next ones after the last round, and after the newest the oldest again. One
+   * that the processor does not answer about, or answers in words that the adapter or the kernel cannot read, proves nothing and does
+   * not hold up the others. `due` leaves out what it is too early to ask about again.
    */
-  async ask(adapter: Adapter): Promise<Asked> {
-    const open = await this.recon.pool.query<{ provider_execution_id: string }>(
-      `SELECT i.provider_execution_id FROM vr.execution_instruction i JOIN vr.reservation r USING (reservation_id)
-        WHERE i.perimeter_id = $1 AND i.dispatch_committed_at IS NOT NULL AND (i.terminal_at IS NULL OR r.fee_state = 'HELD')
-        ORDER BY i.dispatch_committed_at`, [this.perimeterId]);
-    const questions = [...open.rows, ...await this.pending()];
+  async ask(adapter: Adapter, o: { due?: (q: Question) => boolean } = {}): Promise<Asked> {
+    // A database that was restored may not know the payment behind which this round goes on. So the round after one that failed begins
+    // with the oldest.
+    const { RESULT, FEE, RELEASE } = this.last;
+    this.last = { RESULT: null, FEE: null, RELEASE: null };
+    const { questions, more } = await this.recon.call<{ questions: Question[]; more: Question['about'][] }>('open_questions', {
+      p_perimeter_id: this.perimeterId, p_result_after: RESULT, p_fee_after: FEE, p_release_after: RELEASE, p_limit: this.questions });
+    for (const about of more) this.last[about] = questions.findLast((q) => q.about === about)!.subject_id;
     const asked: Asked = { taken: [], unanswered: [] };
-    for (const about of questions) {
+    for (const q of questions.filter((x) => o.due?.(x) ?? true)) {
+      const unanswered = (err: unknown): void => {
+        const what = q.about === 'RELEASE' ? { movement_ref: q.movement_ref } : { provider_execution_id: q.provider_execution_id };
+        asked.unanswered.push({ ...what, why: (err as Error).message });
+      };
       let answer: Answer;
       try {
-        answer = await ('movement_ref' in about ? adapter.queryCollection(about.movement_ref) : adapter.query(about.provider_execution_id));
+        answer = await (q.about === 'RELEASE' ? adapter.queryCollection(q.movement_ref) : adapter.query(q.provider_execution_id));
       } catch (err) {
-        asked.unanswered.push({ ...about, why: (err as Error).message });
+        unanswered(err);
         continue;
       }
-      asked.taken.push(...await this.take(answer.observations));
+      try {
+        asked.taken.push(...await this.take(answer.observations));
+      } catch (err) {
+        if (!malformed(err)) throw err;
+        unanswered(err);
+      }
     }
     return asked;
-  }
-
-  /** The credits that this round is about. */
-  private async pending(): Promise<{ movement_ref: string }[]> {
-    const { rows } = await this.recon.pool.query<{ movement_ref: string; at: string; id: string }>(
-      `SELECT c.movement_ref, c.created_at::text AS at, c.collection_id::text AS id FROM vr.collection c
-        WHERE c.perimeter_id = $1 AND c.state = 'PROVISIONAL' AND (c.created_at, c.collection_id) > ($2::timestamptz, $3::uuid)
-        ORDER BY c.created_at, c.collection_id LIMIT $4`, [this.perimeterId, this.last.at, this.last.id, this.credits]);
-    this.last = rows.length < this.credits ? OLDEST : rows.at(-1)!;
-    return rows.map(({ movement_ref }) => ({ movement_ref }));
   }
 
   /**

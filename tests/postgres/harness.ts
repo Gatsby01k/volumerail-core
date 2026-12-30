@@ -18,6 +18,7 @@ import pg from 'pg';
 import { createKernelDatabase, databaseAccessSql, purposeGroup, type Purpose } from '../../db/bootstrap.ts';
 import { loadMigrations, migrate } from '../../db/migrate.ts';
 import { scramVerifier } from '../../db/scram.ts';
+import type { Question } from '../../modules/execution/evidence.ts';
 import { type Command, Kernel, KernelError, type KernelOptions } from '../../modules/finance/kernel.ts';
 import { readState } from '../../scripts/db.ts';
 import { COMPLETE_STATEMENTS, EXECUTION_DAYS, FEE_DAYS, ORDER_DAYS } from './history.ts';
@@ -1065,6 +1066,18 @@ export const feeConsumed = (orderId: string, db: pg.Pool = admin): Promise<strin
 // Assertions and global reads (superuser, read-only)
 // ---------------------------------------------------------------------------------------------
 
+/** Two lists name the same things, in whatever order. What is missing and what is too much is told by itself: a place in a list that goes by
+ *  random ids would be another one in each run. */
+export function sameThings(told: readonly string[], held: readonly string[], message: string): void {
+  const missing = [...held];
+  const extra = told.filter((x) => {
+    const at = missing.indexOf(x);
+    if (at >= 0) missing.splice(at, 1);
+    return at < 0;
+  });
+  assert.deepEqual({ missing: missing.sort(), extra: extra.sort() }, { missing: [], extra: [] }, message);
+}
+
 export async function rejectsWith(p: Promise<unknown>, code: string, message?: RegExp): Promise<Error & { code?: string }> {
   let result: unknown;
   try {
@@ -1213,6 +1226,7 @@ async function assertSettlements(book: string, db: pg.Pool): Promise<void> {
  *  - what is said to have become of the evidence is what the books show (0056);
  *  - whatever waits too long is told, once for each step, with what it all comes to (0065);
  *  - the merchant is told what the books hold, and that the book is closed exactly when nothing goes out (0059);
+ *  - a gateway is told of exactly those payments that its commands take, and the queue leaves the same ones to it (0068);
  *  - what the merchant is told of its fees, its payments and its settlements, and of how many payments succeeded, is what the books,
  *    the evidence and the statements come to (0061 to 0064).
  */
@@ -1263,6 +1277,8 @@ export async function assertBookIntegrity(book: string, db: pg.Pool = admin, sta
   await assertLate(book, db);
   await assertPosition(book, db);
   await assertMerchantWork(book, db);
+  await assertGatewayWork(book, db);
+  await assertOpenQuestions(book, db);
   await assertFees(book, db);
   await assertLists(book, db);
   await assertFigures(book, db);
@@ -1393,6 +1409,114 @@ export async function assertMerchantWork(book: string, db: pg.Pool = admin): Pro
   }
 }
 
+/** What a gateway is told to do in one account, as dispatch_work shows it (0068). */
+export type GatewayStep = 'SEND' | 'SEND_AGAIN' | 'REPORT' | 'RELEASE_HOLD';
+export interface GatewayWork {
+  as_of: string; book_id: string; closed_by: string[]; more: GatewayStep[];
+  payments: { instruction_id: string; provider_execution_id: string; next_action: GatewayStep; until: string | null }[];
+}
+/** What a command of the gateway says to a payment, in a part of the transaction that is undone: null if it takes it. */
+const TRIED = `
+  CREATE FUNCTION pg_temp.tried(p_step text, p_instruction uuid) RETURNS text LANGUAGE plpgsql AS $f$
+  BEGIN
+    CASE p_step WHEN 'SEND' THEN PERFORM vr_api.commit_dispatch(p_instruction, 'tried-' || gen_random_uuid());
+                WHEN 'SEND_AGAIN' THEN PERFORM vr_api.authorize_send(p_instruction, 'tried-' || gen_random_uuid());
+                WHEN 'REPORT' THEN PERFORM vr_api.record_dispatch_outcome(p_instruction, 'UNKNOWN');
+                WHEN 'RELEASE_HOLD' THEN PERFORM vr_api.expire_hold(p_instruction); END CASE;
+    RAISE EXCEPTION USING ERRCODE = 'UNDO1';
+  EXCEPTION WHEN SQLSTATE 'UNDO1' THEN RETURN NULL; WHEN OTHERS THEN RETURN SQLSTATE || ' ' || SQLERRM;
+  END $f$`;
+
+/** What a gateway is told to do (0068), against its own commands: each of the payments that it is told of is taken by the command of its
+ *  step, and each other one that has not ended is refused. The queue of operations leaves the same ones to the gateway, but for those that
+ *  wait until the account is open again. Of the payments that wait it tries the first `n` in each state. */
+export async function assertGatewayWork(book: string, db: pg.Pool = admin, n = 40): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.dispatch_work') IS NOT NULL`, [], db)) return; // a database before 0068
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN');
+    const { rows: [r] } = await c.query<{ perimeter: string; gateway: string | null }>(`
+      SELECT b.perimeter_id AS perimeter, (SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
+                                            WHERE l.tenant_id = b.tenant_id AND l.purpose = 'gateway') AS gateway
+        FROM vr.book b WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
+    if (!r?.gateway) return;
+    await c.query(TRIED);
+    const { rows: open } = await c.query<{ id: string; steps: GatewayStep[] }>(`
+      SELECT id, steps FROM (
+        SELECT i.instruction_id AS id, row_number() OVER (PARTITION BY i.state ORDER BY i.created_at, i.instruction_id) AS place,
+               CASE WHEN i.state = 'PREPARED' THEN ARRAY['SEND', 'RELEASE_HOLD'] WHEN i.state = 'UNKNOWN' THEN ARRAY['SEND_AGAIN']
+                    WHEN a.instruction_id IS NULL THEN ARRAY['SEND', 'REPORT'] ELSE ARRAY['REPORT'] END AS steps
+          FROM vr.execution_instruction i LEFT JOIN vr.send_authorization a USING (instruction_id)
+         WHERE i.book_id = $1 AND i.state IN ('PREPARED', 'DISPATCH_COMMITTED', 'UNKNOWN')) x WHERE place <= $2`, [book, n]);
+    const { rows: queue } = await c.query<{ id: string; step: string }>(`
+      SELECT i.instruction_id AS id, q->>'next_action' AS step
+        FROM vr.book b JOIN vr.tenant t USING (tenant_id),
+             jsonb_array_elements(vr.work_of_book(t, b, clock_timestamp(), '7 days', '7 days', 100000)->'items') q
+             JOIN vr.execution_instruction i ON i.order_id = (q->>'subject_id')::uuid
+       WHERE b.book_id = $1 AND q->>'owner' = 'gateway'`, [book]);
+    await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(r.gateway)}`);
+    const told = (await c.query<{ a: GatewayWork }>(`SELECT vr_api.dispatch_work($1, '{}', 0, 1000) AS a`, [r.perimeter])).rows[0]!.a;
+    const tried = new Map<string, string | null>();
+    for (const { id, steps } of open) {
+      for (const step of steps) {
+        tried.set(`${step} ${id}`, (await c.query<{ said: string | null }>('SELECT pg_temp.tried($1, $2) AS said', [step, id])).rows[0]!.said);
+      }
+    }
+    await c.query('SET LOCAL SESSION AUTHORIZATION DEFAULT');
+    // The clock went on: a command knows the time at which its transaction began, and what ends in between is one thing now and another then.
+    const { rows: ending } = await c.query<{ id: string }>(`
+      SELECT i.instruction_id AS id FROM vr.execution_instruction i JOIN vr.reservation r USING (reservation_id)
+        LEFT JOIN vr.send_authorization a USING (instruction_id), vr.integration_in_force(i.perimeter_id) v
+       WHERE i.book_id = $1 AND (r.expires_at BETWEEN now() AND clock_timestamp()
+                                 OR a.authorized_at + make_interval(secs => v.resend_seconds) BETWEEN now() AND clock_timestamp())`, [book]);
+    const still = (x: string) => !ending.some(({ id }) => x.endsWith(id));
+    const named = told.payments.map((p) => `${p.next_action} ${p.instruction_id}`).filter(still);
+    const taken = [...tried].filter(([x, said]) => said === null && still(x)).map(([x]) => x);
+    for (const x of named) assert.ok(!tried.get(x), `a gateway is told to ${x}, and the command says: ${tried.get(x)}`);
+    const all = open.length < n && told.more.length === 0;
+    if (all) sameThings(named, taken, 'a gateway is not told of everything that its commands take');
+    const inQueue = queue.map((q) => `${q.step === 'AWAIT_DISPATCH' ? 'SEND' : q.step} ${q.id}`).filter(still)
+      .filter((x) => told.closed_by.length === 0 || !x.startsWith('SEND '));
+    const waiting = new Set(open.filter((x) => x.steps.includes('RELEASE_HOLD')).map((x) => x.id));
+    if (all) sameThings(named.filter((x) => waiting.has(x.split(' ')[1]!)), inQueue, 'the queue leaves other payments to the gateway');
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
+}
+
+/** What the worker that asks a processor is told (contracts/open-questions.json). */
+export interface OpenQuestions { as_of: string; book_id: string; questions: Question[]; more: Question['about'][] }
+export type { Question };
+
+/** What a processor has to be asked about (0069): what waits in these queues of operations, and nothing else. */
+const QUEUES = { UNKNOWN_RESULT: 'RESULT', FEE: 'FEE', COLLECTION: 'RELEASE' };
+export async function assertOpenQuestions(book: string, db: pg.Pool = admin): Promise<void> {
+  if (!await scalar<boolean>(`SELECT to_regproc('vr_api.open_questions') IS NOT NULL`, [], db)) return; // a database before 0069
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const { rows: [r] } = await c.query<{ perimeter: string; recon: string | null; queue: string[] }>(`
+      SELECT b.perimeter_id AS perimeter,
+             (SELECT min(l.login_name::text) FROM vr.login_binding l JOIN pg_roles ON rolname = l.login_name
+               WHERE l.tenant_id = b.tenant_id AND l.purpose = 'reconciliation') AS recon,
+             ARRAY(SELECT ($2::jsonb->>(q->>'queue')) || ' ' || coalesce(i.instruction_id::text, q->>'subject_id')
+                     FROM jsonb_array_elements(vr.work_of_book(t, b, clock_timestamp(), '7 days', '7 days', 100000)->'items') q
+                          LEFT JOIN vr.execution_instruction i ON i.order_id = (q->>'subject_id')::uuid
+                    WHERE $2::jsonb ? (q->>'queue')) AS queue
+        FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book, JSON.stringify(QUEUES)]);
+    if (!r?.recon) return;
+    await c.query(`SET LOCAL SESSION AUTHORIZATION ${pg.escapeIdentifier(r.recon)}`);
+    const { rows: [told] } = await c.query<{ a: OpenQuestions }>('SELECT vr_api.open_questions($1, p_limit => 1000) AS a', [r.perimeter]);
+    const { questions, more } = told!.a;
+    if (more.length > 0) return;
+    sameThings(questions.map((q) => `${q.about} ${q.subject_id}`), r.queue, 'the queue waits for other answers of the processor');
+  } finally {
+    await c.query('ROLLBACK');
+    c.release();
+  }
+}
+
 /** What the processor took as fees (0061): as the kernel adds it up for each day, against the journals of that day, against what each payment
  *  has consumed of its cap, and against what the merchant's own key is told of the last year. */
 export async function assertFees(book: string, db: pg.Pool = admin): Promise<void> {
@@ -1487,6 +1611,30 @@ const SETTLEMENTS_WENT = `
              FROM vr.obligation o WHERE o.settlement_batch_id = b.batch_id) AS lines
     FROM vr.settlement_batch b WHERE b.book_id = $1 ORDER BY b.approved_at DESC, b.batch_id DESC LIMIT 5`;
 
+/** What find_payments (0070) says of a payment that has a name: its account, which of its names it is, and the line of its list. */
+export interface Found { kind: Listed; found_by: string[]; book_id: string; asset_id: string; payment: Record<string, unknown> }
+/** Every name of everything that the merchant of a book has. A movement belongs to the payment that the processor named with it. */
+const NAMES = `
+  WITH t AS (SELECT tenant_id FROM vr.book WHERE book_id = $1), m AS (
+    SELECT x.perimeter_id, x.movement_ref, o.assertion, o.provider_execution_id, o.related_movement_ref
+      FROM vr.external_movement x JOIN t USING (tenant_id) JOIN vr.observation o ON o.observation_id = x.first_observation_id)
+  SELECT x.name, x.id::text AS id, array_agg(DISTINCT x.word ORDER BY x.word) AS found_by FROM (
+    SELECT o.merchant_ref AS name, o.order_id AS id, 'REFERENCE' AS word FROM vr.payment_order o JOIN t USING (tenant_id)
+    UNION ALL SELECT i.provider_execution_id::text, i.order_id, 'EXECUTION' FROM vr.execution_instruction i JOIN t USING (tenant_id)
+    UNION ALL SELECT m.movement_ref, i.order_id, 'MOVEMENT' FROM m JOIN vr.execution_instruction i USING (perimeter_id, provider_execution_id)
+    UNION ALL SELECT m.movement_ref, c.collection_id, 'MOVEMENT' FROM m JOIN vr.collection c ON c.perimeter_id = m.perimeter_id
+                 AND c.movement_ref = CASE m.assertion WHEN 'COLLECTION_CREDIT' THEN m.movement_ref WHEN 'COLLECTION_FEE' THEN m.related_movement_ref END
+    UNION ALL SELECT r.movement_ref, coalesce(r.order_id, o.settlement_batch_id), 'MOVEMENT' FROM vr.payment_reversal r JOIN t USING (tenant_id)
+                LEFT JOIN vr.obligation o USING (obligation_id) WHERE r.state <> 'REJECTED_EVIDENCE'
+    UNION ALL SELECT b.movement_ref, o.settlement_batch_id, 'BANK' FROM vr.bank_receipt b JOIN t USING (tenant_id)
+                JOIN vr.discharge d USING (receipt_id) JOIN vr.obligation o USING (obligation_id)
+    UNION ALL SELECT i.order_id::text, i.order_id, 'ID' FROM vr.execution_instruction i JOIN t USING (tenant_id)
+    UNION ALL SELECT i.instruction_id::text, i.order_id, 'ID' FROM vr.execution_instruction i JOIN t USING (tenant_id)
+    UNION ALL SELECT c.collection_id::text, c.collection_id, 'ID' FROM vr.collection c JOIN t USING (tenant_id)
+    UNION ALL SELECT s.batch_id::text, s.batch_id, 'ID' FROM vr.settlement_batch s JOIN t USING (tenant_id)
+    UNION ALL SELECT o.obligation_id::text, o.settlement_batch_id, 'ID' FROM vr.obligation o JOIN t USING (tenant_id)) x
+   WHERE x.name IS NOT NULL AND x.id IS NOT NULL GROUP BY x.name, x.id`;
+
 /** What a merchant's own key is told of its payments, one page after another, and of the last payments of players and settlements (0063),
  *  against the rows, the journals, the receipts and the statements. */
 export async function assertLists(book: string, db: pg.Pool = admin): Promise<void> {
@@ -1557,6 +1705,17 @@ export async function assertLists(book: string, db: pg.Pool = admin): Promise<vo
         execution_status: x.execution_status, refund_of_collection_id: x.refund_of_collection_id, reissue_of_order_id: x.reissue_of_order_id },
         'a list says something else of a payment than payment_status');
       assert.ok(!has_financial_exception || x.has_financial_exception, 'a list knows of a dispute that payment_status does not');
+    }
+    // The newest of each list are found by every name that they have, together with whatever else of the merchant has it (0070).
+    if (!await scalar<boolean>(`SELECT to_regproc('vr_api.find_payments') IS NOT NULL`, [], db)) return;
+    const named = (await c.query<{ name: string; id: string; found_by: string[] }>(NAMES, [book])).rows;
+    const newest = new Set((Object.keys(LISTS) as Listed[]).flatMap((kind) => r![kind].slice(0, 2)));
+    for (const name of new Set(named.filter((x) => newest.has(x.id)).map((x) => x.name))) {
+      const { payments }: { payments: Found[] } = await toldTo<{ payments: Found[] }>(c, key, `find_payments(${pg.escapeLiteral(name)})`);
+      const found = payments.map((x) => ({ x, id: x.payment[LISTS[x.kind]] as string }));
+      sameThings(found.map(({ x, id }) => `${x.found_by.join(' ')} ${id}`),
+        named.filter((x) => x.name === name).map((x) => `${x.found_by.join(' ')} ${x.id}`), 'a name does not find what has it');
+      for (const { x, id } of found) if (listed.has(id)) alike(id, x.payment);
     }
   } finally {
     await c.query('ROLLBACK');
@@ -1826,8 +1985,7 @@ export async function assertQueue(book: string, db: pg.Pool = admin): Promise<vo
        FROM vr.book b JOIN vr.tenant t USING (tenant_id) WHERE b.book_id = $1 AND b.book_class = 'SERVICING'`, [book]);
   if (!r) return; // a book of VolumeRail itself
   assert.deepEqual(r.q.explained, r.q.not_available, 'what waits does not add up to the money that the merchant cannot use');
-  assert.deepEqual(r.q.items.filter((i) => i.queue !== 'STATEMENT').map((i) => `${i.queue} ${i.subject_id}`).sort(), [...r.open].sort(),
-    'the work queue does not show what is open');
+  sameThings(r.q.items.filter((i) => i.queue !== 'STATEMENT').map((i) => `${i.queue} ${i.subject_id}`), r.open, 'the work queue does not show what is open');
   const { queues } = readJson<WorkContract>('contracts/work-queue.json');
   for (const i of r.q.items) {
     const what = `${i.queue}: ${i.owner} ${i.next_action}`;

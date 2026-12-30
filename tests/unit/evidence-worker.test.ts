@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { Observation, StatementExport } from '../../modules/execution/adapter.ts';
+import type { Adapter, Observation, StatementExport } from '../../modules/execution/adapter.ts';
 import { EvidenceWorker } from '../../modules/execution/evidence.ts';
 import { KernelError, OutcomeUnknownError, type Kernel } from '../../modules/finance/kernel.ts';
 
@@ -55,6 +55,33 @@ function worker(...ends: (Error | object)[]) {
     },
   };
   return { w: new EvidenceWorker(evidence as unknown as Kernel, recon as unknown as Kernel, { perimeter_id: 'p', account_ref: 'account' }), asked, open, known, groups, malformed };
+}
+
+/** A worker that is told of so many of these payments in a round, and a processor that knows them all. */
+function asking(payments: string[], questions: number) {
+  const asked: string[] = [];
+  const evidence = {
+    call: async (_: string, { p_message_id: id }: { p_message_id: string }) => {
+      if (id === 'malformed') throw new KernelError('record_observation', 'VR422', 'no');
+      return { observation_id: id, state: 'DONE' };
+    },
+  };
+  const recon = {
+    call: async (_: string, { p_result_after: after }: { p_result_after: string | null }) => {
+      if (after !== null && !payments.includes(after)) throw new KernelError('open_questions', 'VR403', 'no');
+      const rest = payments.slice(after === null ? 0 : payments.indexOf(after) + 1);
+      return { questions: rest.slice(0, questions).map((id) => ({ about: 'RESULT', subject_id: id, provider_execution_id: id, movement_ref: null })),
+               more: rest.length > questions ? ['RESULT'] : [] };
+    },
+  };
+  const adapter = {
+    query: async (id: string) => {
+      asked.push(id);
+      return { found: true, observations: [{ ...PAID, message_id: id }] };
+    },
+  };
+  const w = new EvidenceWorker(evidence as unknown as Kernel, recon as unknown as Kernel, { perimeter_id: 'p', account_ref: 'account' }, { questions });
+  return { ask: () => w.ask(adapter as unknown as Adapter), asked };
 }
 const PAYMENT = 'recognize_observation m-1';
 const DUE = 'open_observations p false ';
@@ -145,6 +172,24 @@ describe('evidence worker', () => {
     await assert.rejects(w.take(foreign), /another account/);
     await assert.rejects(w.statement({ account_ref: 'account', lines: [], observations: foreign } as unknown as StatementExport), /another account/);
     assert.deepEqual([open.size, groups], [0, []]);
+  });
+
+  test('an answer of the processor that the kernel does not take holds up no question behind it', async () => {
+    const { ask, asked } = asking(['m-1', 'malformed', 'm-3'], 10);
+    const { taken, unanswered } = await ask();
+    assert.deepEqual([asked, taken.map((t) => t.observation_id)], [['m-1', 'malformed', 'm-3'], ['m-1', 'm-3']]);
+    assert.deepEqual(unanswered, [{ provider_execution_id: 'malformed', why: 'record_observation: VR422 no' }]);
+  });
+
+  test('after a round that failed it begins with the oldest again: a restored database may not know the payment that it goes on behind', async () => {
+    const payments = ['m-1', 'm-2', 'm-3'];
+    const { ask, asked } = asking(payments, 1);
+    await ask();
+    await ask();
+    payments.splice(1, 1); // the database was restored from before the second payment
+    await assert.rejects(ask(), (e: Error) => e instanceof KernelError && e.code === 'VR403');
+    await ask();
+    assert.deepEqual(asked, ['m-1', 'm-2', 'm-1']);
   });
 
   test('a mistake of the program is neither', async () => {

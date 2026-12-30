@@ -13,7 +13,7 @@ import { EvidenceWorker } from '../../modules/execution/evidence.ts';
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume,
-  approveUnfreeze, askAll, assertBookIntegrity, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount,
+  approveUnfreeze, askAll, assertBookIntegrity, assertGatewayWork, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount,
   collectionFee, collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime,
   debitStatement, dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, feeStatement, FIGURES, financeFor,
   IDENTITY_COLUMNS_SQL, integrate, integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted,
@@ -780,14 +780,14 @@ describe('migrations', () => {
     const seen = await observe(w, { assertion: 'PREFUND_RECEIPT', amount: '5000', movementRef: movement_ref });
     await w.recon.call('recognize_prefund', [seen]);
     await compareStatement(w, await exportStatement(w, [fund], { db }));
-    const [held, committed, sent, unknown, failed, paid] = [
+    const [held, committed, sent, unknown, failed, paid, unsent] = [
       await payout(w, { amount: '10' }), await payout(w, { amount: '20' }), await payout(w, { amount: '30' }),
-      await payout(w, { amount: '40' }), await payout(w, { amount: '50' }), await payout(w, { amount: '60' })];
+      await payout(w, { amount: '40' }), await payout(w, { amount: '50' }), await payout(w, { amount: '60' }), await payout(w, { amount: '70' })];
     const send = (p: Accepted, key?: string) => w.gateway.call<{ exchange?: number; payload: Record<string, unknown> }>(
       'authorize_send', [p.instruction_id, ...(key ? [key] : [])]);
     await dispatch(w, committed.instruction_id, null);
     for (const p of [unknown, failed, paid]) await dispatch(w, p.instruction_id, 'UNKNOWN');
-    await w.gateway.call('commit_dispatch', [sent.instruction_id]);
+    for (const p of [sent, unsent]) await w.gateway.call('commit_dispatch', [p.instruction_id]);
     await send(sent);
     await notExecuted(w, failed.provider_execution_id);
     const debit = await observe(w, {
@@ -819,6 +819,8 @@ describe('migrations', () => {
     const prov = await provisioner(database);
     const now = await payout(w, { amount: '1' });
     await integrate(prov, w.processorParty, w.asset, { integration: 'fake-processor/v2/test-pack' });
+    await w.gateway.call('record_dispatch_outcome', [sent.instruction_id, 'UNKNOWN']);
+    await assertGatewayWork(w.book, db); // all but one of them are from before
     await w.gateway.call('commit_dispatch', [held.instruction_id]);
     const first = await send(held);
     assert.deepEqual([first.exchange, 'integration' in first.payload], [1, false]);

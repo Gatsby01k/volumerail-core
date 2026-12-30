@@ -18,9 +18,9 @@ export const COMMANDS = [
   // api
   'register_beneficiary', 'accept_payout', 'accept_refund', 'cancel_order', 'approve_payout', 'reject_payout',
   'payout_headroom', 'payment_status', 'merchant_position', 'merchant_work', 'merchant_fees',
-  'collection_status', 'settlement_status', 'merchant_payments', 'payment_figures',
+  'collection_status', 'settlement_status', 'merchant_payments', 'find_payments', 'payment_figures',
   // gateway
-  'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold',
+  'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold', 'dispatch_work',
   // evidence
   'record_observation', 'record_observations', 'record_statement',
   // reconciliation
@@ -29,7 +29,7 @@ export const COMMANDS = [
   'reconstruct_dispatch', 'reconstruct_settlement', 'claim_notifications', 'report_notification',
   'report_payment_reversal', 'report_settlement_reversal', 'compare_statement', 'check_statement_coverage', 'check_overdue_work',
   'announce_late_work',
-  'recognize_observation', 'open_observations',
+  'recognize_observation', 'open_questions', 'open_observations',
   // operations
   'pause_tenant', 'commit_settlement', 'apply_freeze', 'revoke_settlement_destination', 'propose_resume',
   'propose_unfreeze', 'propose_payout_limits', 'lower_payout_limits', 'disable_notification_channel',

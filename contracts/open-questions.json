@@ -1,0 +1,22 @@
+{
+  "$comment": "What vr_api.open_questions (migration 0069) answers the worker that asks a processor about one account of a merchant: what the books do not know yet, of one moment (as_of). The answer of the processor is evidence like any other: it is recorded, and the kernel says what follows from it. The same payments and credits wait in the queues UNKNOWN_RESULT, FEE and COLLECTION of the work queue (contracts/work-queue.json), whoever takes the next step there. Each kind has an order and a limit of its own, the oldest first. A question may stay open for hours or days, so whoever asks goes on behind the last one of each kind that it was told of, and begins with the oldest again when no more wait. Times are UTC. Source: Master Foundation v1.2.0, \"Query/investigate; resend only existing identity under verified guarantee\" and \"Recognize once from trusted query/evidence; reconcile\".",
+  "version": "p0-2026-12-29.3",
+  "answer": {
+    "as_of": "the time of the answer, by the clock of the database",
+    "book_id": "the book of this account",
+    "questions": "what the processor has to be asked about, by kind and in the order of the kind",
+    "more": "the kinds of which more questions wait than are named"
+  },
+  "question": {
+    "about": "one of about",
+    "subject_id": "the instruction or the collection, and what the next answer goes on behind",
+    "provider_execution_id": "the name under which the processor knows the payment; null for a credit",
+    "movement_ref": "the processor's own name for the credit; null for a payment",
+    "since": "since when nobody knows it: since the payment was committed, since it ended, or since the credit was recorded"
+  },
+  "about": {
+    "RESULT": { "queue": "UNKNOWN_RESULT", "what": "a payment that was sent and has not ended: what became of it" },
+    "FEE": { "queue": "FEE", "what": "a payment that has ended while money is still held for its fee: what it cost, or that it cost nothing" },
+    "RELEASE": { "queue": "COLLECTION", "what": "money of a payer that cannot be used yet: whether it can be used now" }
+  }
+}

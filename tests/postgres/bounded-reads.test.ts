@@ -11,7 +11,8 @@
 //
 // Two more are about statements. In one an account has fifteen hundred periods behind it, and a thousand others have statements of
 // the same days, when a statement is compared and when a payment is made. In the other the processor gives the lines of five
-// hundred accounts the same names. And in one PostgreSQL last looked at the payments when none was open.
+// hundred accounts the same names. In one PostgreSQL last looked at the payments when none was open. And in one eleven hundred payments
+// wait for each step of a gateway, which is told of sixteen of them, behind three hundred that it has to wait for.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -20,13 +21,13 @@ import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kerne
 import { moment, repeat, type Span } from './history.ts';
 import { Reads } from './reads.ts';
 import {
-  admin, adminFor, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, beneficiary, bound,
+  admin, adminFor, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary, bound,
   collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout,
   exportStatement, fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS,
   person, prefund, proposeBatch, proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, recognize,
-  recordGroup, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, type Accepted, type Compared,
-  type MerchantWorld, type Page, type Proposed, type StatementLine,
+  recordGroup, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, type Accepted, type Compared, type GatewayWork,
+  type MerchantWorld, type OpenQuestions, type Page, type Proposed, type StatementLine,
 } from './harness.ts';
 
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
@@ -143,6 +144,7 @@ async function pay(m: Merchant): Promise<void> {
   await executed(w, refund.provider_execution_id, '300');
   await asked(refund);
   await w.api.call('collection_status', [c.collectionId]);
+  for (const name of [refund.provider_execution_id, c.movementRef, refund.order_id]) await w.api.call('find_payments', [name]);
   // The first page, the next one and the last one of each list.
   for (const kind of ['PAYOUT', 'REFUND', 'COLLECTION']) await pages(w, kind);
 }
@@ -190,7 +192,8 @@ async function settle(m: Merchant): Promise<void> {
   const p = await proposeBatch(m.maker, w.book, m.destination, ['200', '100', '50']);
   await approveBatch(m.checker, p);
   const b = await commitBatch(w.ops, p.proposal_id, p.payload_digest);
-  const credit = await observe(w, { source: 'BANK', assertion: 'BANK_CREDIT', amount: '200', movementRef: `bank-${uid()}` });
+  const bank = `bank-${uid()}`;
+  const credit = await observe(w, { source: 'BANK', assertion: 'BANK_CREDIT', amount: '200', movementRef: bank });
   const r = await w.recon.call<{ receipt_id: string }>('register_bank_receipt', [credit]);
   await w.recon.call('allocate_receipt', [r.receipt_id, b.lines[0]!.obligation_id, '200', `al-${uid()}`]);
   // One line is on its way, and the bank did not take the last one.
@@ -198,6 +201,7 @@ async function settle(m: Merchant): Promise<void> {
   await approve(m, 'approve_payment_reversal',
     await m.maker.call<Proposed>('propose_payment_reversal', [reversal_id, 'the bank did not take it', 600]));
   await w.api.call('settlement_status', [b.batch_id]);
+  for (const name of [bank, b.lines[2]!.obligation_id]) await w.api.call('find_payments', [name]);
   await pages(w, 'SETTLEMENT');
 }
 
@@ -249,6 +253,8 @@ async function work(m: Merchant, payments: number): Promise<void> {
   await hear(m);
   await show(m);
   await expired;
+  const waiting = await m.w.gateway.call<GatewayWork>('dispatch_work', [m.w.perimeter]);
+  assert.ok(waiting.payments.some((p) => p.next_action === 'RELEASE_HOLD' && p.instruction_id === late.instruction_id));
   await m.w.gateway.call('expire_hold', [late.instruction_id]);
 }
 
@@ -287,6 +293,7 @@ async function attend(m: Merchant): Promise<void> {
   await w.recon.call('check_statement_coverage', []);
   await w.recon.call('check_overdue_work', []);
   await w.recon.call('announce_late_work', [1, 1]);
+  await w.recon.call('open_questions', [w.perimeter]);
   await w.ops.call('work_queue', []);
   const due = await w.recon.call<{ delivery_id: string; lease_token: string }[]>('claim_notifications', [10, 60]);
   assert.equal(due.length, 10);
@@ -335,9 +342,12 @@ async function readTooMuch(m: Merchant, command: Command, t: { diagnostic: (mess
   return read.filter(([, n]) => n > most).map(([table]) => table).sort();
 }
 
+/** What counts here is how much is read, and not how long that takes: on a computer that has other work it took more than two minutes. */
+const LONG = { timeout: 300_000 };
+
 describe('what a command reads', () => {
   test('does not grow with what the merchant has done before, nor with what others have: at most a thousand rows of a table, '
-     + 'next to one merchant with many thousands', { timeout: 120_000 }, async (t) => {
+     + 'next to one merchant with many thousands', LONG, async (t) => {
     const name = await copyDatabase('vr_reads');
     const db = adminFor(name);
 
@@ -382,7 +392,7 @@ describe('what a command reads', () => {
     }
   });
 
-  test('a comparison reads its own period, and a payment the statements around it, after fifteen hundred others', { timeout: 120_000 }, async (t) => {
+  test('a comparison reads its own period, and a payment the statements around it, after fifteen hundred others', LONG, async (t) => {
     const name = await copyDatabase('vr_reads');
     const db = adminFor(name);
     const outcome = (r: Compared) => [r.state, r.gaps, r.breaks];
@@ -492,7 +502,7 @@ describe('what a command reads', () => {
     }
   });
 
-  test('a line is looked up among those of its merchant, also if five hundred others have one of the same name', { timeout: 120_000 }, async (t) => {
+  test('a line is looked up among those of its merchant, also if five hundred others have one of the same name', LONG, async (t) => {
     const name = await copyDatabase('vr_reads');
     const db = adminFor(name);
     const begun = await moment(db);
@@ -536,7 +546,7 @@ describe('what a command reads', () => {
     }
   });
 
-  test('nor in a new database, for a session that made its plans when the tables were empty', { timeout: 120_000 }, async (t) => {
+  test('nor in a new database, for a session that made its plans when the tables were empty', LONG, async (t) => {
     const name = await databaseAt('vr_new');
     const db = adminFor(name);
     // Nobody looks at the tables in the meantime, as in the first minute of a database.
@@ -565,15 +575,15 @@ describe('what a command reads', () => {
     const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
     const over = most.filter(([what, n]) => n > LIMIT + (what.split(' ')[0]! in GROWS_WITH_ITS_OWN ? 10 * waiting : 0));
     t.diagnostic(`${waiting} wait: ${[...new Set([...over, ...most.slice(0, 4)])].map(([what, n]) => `${what} ${n}`).join(', ')}`);
-    // The diagnostic names the tables: with bad plans some are close to the limit, and not the same ones are above it in every run.
-    assert.ok(over.length === 0, `commands read more than ${LIMIT} rows of a table until PostgreSQL has looked at it`);
-    // So every table that was empty counts as one that nobody has looked at, and what a plan has to expect there is said.
+    // Every table that was empty counts as one that nobody has looked at, and what a plan has to expect there is said.
     const unsaid = (await adminFor(await databaseAt('vr_new')).query<{ name: string }>(`
       SELECT c.relname || '.' || a.attname AS name FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
        WHERE c.relnamespace = 'vr'::regnamespace AND c.relkind = 'r' AND a.attoptions::text[] @> ARRAY['n_distinct=1']
          AND NOT (c.reltuples = -1 AND EXISTS (SELECT 1 FROM pg_statistic s
                    WHERE s.starelid = c.oid AND s.staattnum = a.attnum AND s.stadistinct = 1)) ORDER BY 1`)).rows;
     assert.deepEqual(unsaid.map((x) => x.name), [], 'a migration that analyzes an empty table has to say this again, as 0054 does');
+    // The diagnostic names the tables: with bad plans some are close to the limit, and not the same ones are above it in every run.
+    assert.ok(over.length === 0, `commands read more than ${LIMIT} rows of a table until PostgreSQL has looked at it`);
   });
 
   test('an acceptance reads no payment of others, also if PostgreSQL last looked when none was open', async (t) => {
@@ -594,6 +604,101 @@ describe('what a command reads', () => {
     const most = [...m.reads.most].filter(([what]) => what.startsWith('accept_payout ')).sort((x, y) => y[1] - x[1]);
     t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [], 'an acceptance reads more than a thousand rows');
+  });
+
+  test('a gateway is told what ends first, and not by looking at all that waits', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    await prefund(m.w, '1000100');
+    // Before the others there are three hundred that wait for a person, and three hundred that are in doubt although the processor says that
+    // they were executed. Each of them is passed over with a look, and not with all the questions that its command would ask.
+    const first = await moment(db);
+    await payout(m.w, { amount: '1000000', holdSeconds: 600 });
+    const reported = await payout(m.w, { amount: '10' });
+    await dispatch(m.w, reported.instruction_id, 'UNKNOWN');
+    await observe(m.w, { assertion: 'EXECUTED', amount: '10', providerExecutionId: reported.provider_execution_id, movementRef: `exec-${uid()}` });
+    await repeat(db, [[first, await moment(db)]], 300);
+    const since = await moment(db);
+    const [, late, doubt] = [await payout(m.w, { amount: '10' }), await payout(m.w, { amount: '10' }), await payout(m.w, { amount: '10' })];
+    await behindTheTriggers('UPDATE vr.reservation SET expires_at = clock_timestamp() WHERE order_id = $1', [late.order_id], db);
+    await dispatch(m.w, doubt.instruction_id, 'UNKNOWN');
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    await db.query('VACUUM ANALYZE');
+    const { rows: [asked] } = await db.query<{ id: string }>(
+      `SELECT instruction_id AS id FROM vr.execution_instruction WHERE book_id = $1 AND state = 'UNKNOWN'
+        ORDER BY dispatch_committed_at DESC, instruction_id DESC OFFSET 5 LIMIT 1`, [m.w.book]);
+
+    m.reads.counting = true;
+    for (let i = 0; i < 6; i++) {
+      const { payments, more } = await m.w.gateway.call<GatewayWork>('dispatch_work', [m.w.perimeter]);
+      assert.deepEqual([payments.length, more], [48, ['RELEASE_HOLD', 'SEND', 'SEND_AGAIN']]);
+      // One that has asked about nearly all of those in doubt goes on behind them.
+      const last = await m.w.gateway.call<GatewayWork>('dispatch_work', { p_perimeter_id: m.w.perimeter, p_again_after: asked!.id });
+      assert.deepEqual([last.payments.length, last.more], [37, ['RELEASE_HOLD', 'SEND']]);
+    }
+    m.reads.counting = false;
+    const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [], 'a gateway that is told of sixteen reads them all');
+  });
+
+  test('a worker is told of the oldest questions, and not by looking at all that are open', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    await prefund(m.w, '100');
+    // Before them came as many that have an end and a known fee, and as many credits whose money can be used.
+    const first = await moment(db);
+    const known = await payout(m.w, { amount: '10', feeCap: '5' });
+    await dispatch(m.w, known.instruction_id);
+    await executed(m.w, known.provider_execution_id, '10');
+    await fee(m.w, known.provider_execution_id, '2');
+    await collect(m.w, '10');
+    await repeat(db, [[first, await moment(db)]], LIMIT + 100);
+    const since = await moment(db);
+    const [doubt, paid] = [await payout(m.w, { amount: '10' }), await payout(m.w, { amount: '10', feeCap: '5' })];
+    await dispatch(m.w, doubt.instruction_id, 'UNKNOWN');
+    await dispatch(m.w, paid.instruction_id);
+    await executed(m.w, paid.provider_execution_id, '10');
+    await collect(m.w, '10', false);
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    await db.query('VACUUM ANALYZE');
+    const ask = async (o: Record<string, unknown> = {}): Promise<OpenQuestions> =>
+      m.w.recon.call('open_questions', { p_perimeter_id: m.w.perimeter, ...o });
+    const { questions } = await ask({ p_limit: 1000 });
+    const last = (about: string) => questions.findLast((q) => q.about === about)!.subject_id;
+    const behind = { p_result_after: last('RESULT'), p_fee_after: last('FEE'), p_release_after: last('RELEASE') };
+
+    m.reads.counting = true;
+    for (let i = 0; i < 6; i++) {
+      for (const o of [{}, behind]) {
+        const a = await ask(o);
+        assert.deepEqual([a.questions.length, a.more], [300, ['FEE', 'RELEASE', 'RESULT']]);
+      }
+    }
+    m.reads.counting = false;
+    const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [], 'a worker that is told of a hundred reads them all');
+  });
+
+  test('a name of the bank is looked up, and not compared with the credits that have paid other settlements', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    await prefund(m.w, '1000');
+    const since = await moment(db);
+    await settle(m);
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    await db.query('VACUUM ANALYZE');
+
+    m.reads.counting = true;
+    await settle(m);
+    m.reads.counting = false;
+    const most = [...m.reads.most].filter(([what]) => what.startsWith('find_payments ')).sort((x, y) => y[1] - x[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [], 'whoever looks for one name reads what every other one has');
   });
 
   test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT, and no server '

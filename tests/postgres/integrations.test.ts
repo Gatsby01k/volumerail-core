@@ -7,7 +7,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   admin, adminFor, anotherAccount, approveBatch, approveReconstruction, approveResume, approveUnfreeze, askAll,
-  assertBookIntegrity,
+  assertBookIntegrity, assertGatewayWork,
   behindTheTriggers, beneficiary, bindProvisioner, bound, collect, commitBatch, compareStatement, copyDatabase, dbTime,
   debitStatement, dispatch, dispatchReceipt, dropDatabase, executed, executedPayout, exportStatement, fee, financeFor,
   GUARANTEES, INTEGRATION, integrate, merchantWorld, nonZero, notExecuted, observe, orderFacts, orderState, payout, person,
@@ -205,12 +205,14 @@ describe('what is known of a processor decides', { concurrency: 6 }, () => {
     assert.deepEqual([second.exchange, second.replayed, second.payload], [2, false, first.payload]);
     await w.gateway.call('record_dispatch_outcome', [p.instruction_id, 'UNKNOWN']);
     await sentAgo(p, 3590);
+    await assertGatewayWork(w.book);
     assert.deepEqual([(await send(w, p, keys[2])).exchange, (await send(w, p)).exchange, (await send(w, p, keys[1])).replayed],
                      [3, 4, true]);
     assert.equal(await sends(p), 4);
     await sentAgo(p, 3600);
     const over = /takes the same request once only for 3600 seconds after it was first sent: ask for its status/;
     for (const key of [...keys, null]) await rejectsWith(send(w, p, key), 'VR412', over);
+    await assertGatewayWork(w.book);
 
     // The only send of a payment, whose sender did not get the answer, is still the first one after any time.
     const q = await committed(w);
@@ -276,6 +278,7 @@ describe('what is known of a processor decides', { concurrency: 6 }, () => {
     await send(w, p, key);
     await w.ops.call('pause_tenant', ['the merchant reports a stolen key']);
     await rejectsWith(send(w, p, key), 'VR423', /paused/);
+    await assertGatewayWork(w.book);
     // Whoever approves the resume saw what was known of the processor when it was proposed, or decides again.
     const proposal = await proposeResume(w);
     await answers(w, { REJECTION_IS_FINAL: 'NO' });
@@ -284,9 +287,11 @@ describe('what is known of a processor decides', { concurrency: 6 }, () => {
     assert.equal((await send(w, p, key)).replayed, true);
     await retire(w);
     await rejectsWith(send(w, p, key), 'VR423', NONE);
+    await assertGatewayWork(w.book);
     await answers(w, {});
     await executed(w, uuid(), '5');
     await rejectsWith(send(w, p, key), 'VR423', /frozen/);
+    await assertGatewayWork(w.book);
   });
 
   test('a rejection releases the hold only if it is known to be final; until then the debt is not paid again', async () => {
@@ -425,6 +430,7 @@ describe('a payment whose money has moved is not sent', { concurrency: 6 }, () =
       for (const p of [held, reviewed]) await rejectsWith(dispatched(w, p), 'VR412', MOVED);
       for (const [p, k] of [[waiting, null], [inHand, key], [inHand, null], [unknown, null], [charged, null], [back, null]] as
         [Sent, string | null][]) await rejectsWith(send(w, p, k), 'VR412', MOVED);
+      await assertGatewayWork(w.book);
       return [await says(w, held), await says(w, reviewed)];
     };
     assert.deepEqual(await refused(),
@@ -449,13 +455,14 @@ describe('a payment whose money has moved is not sent', { concurrency: 6 }, () =
                                   amount: '100' };
     await w.recon.call('recognize_prefund',
       [await observe(w, { assertion: 'PREFUND_RECEIPT', amount: '100', movementRef: fund.movement_ref })]);
-    const [held, inHand, elsewhere, named] = [await payout(w, { amount: '10' }), await committed(w), await committed(w),
-                                              await committed(w)];
+    const [held, inHand, elsewhere, named, doubted] = [await payout(w, { amount: '10' }), await committed(w), await committed(w),
+                                                       await committed(w), await committed(w)];
     const key = `send-${uid()}`;
-    for (const p of [inHand, elsewhere]) await send(w, p, key);
+    for (const p of [inHand, elsewhere, doubted]) await send(w, p, key);
+    await w.gateway.call('record_dispatch_outcome', [doubted.instruction_id, 'UNKNOWN']);
     const reports = (at: MerchantWorld, p: Accepted, o: Partial<ObservationInput> = {}) => observe(at, {
       assertion: 'EXECUTED', amount: '10', providerExecutionId: p.provider_execution_id, movementRef: `exec-${uid()}`, ...o });
-    await reports(w, held, { authenticity: 'UNVERIFIED' });
+    for (const p of [held, doubted]) await reports(w, p, { authenticity: 'UNVERIFIED' });
     // The kernel has refused this one: another movement has its reference.
     assert.equal((await recognize(w, await reports(w, inHand, { assertion: 'FEE', amount: '1', movementRef: fund.movement_ref }))).outcome,
                  'REFUSED');
@@ -463,10 +470,11 @@ describe('a payment whose money has moved is not sent', { concurrency: 6 }, () =
     assert.equal(there.outcome, 'UNKNOWN_IDENTITY_DEBIT');
     const refused = async (...payments: Accepted[]) => {
       for (const p of payments) {
-        await rejectsWith(p === held ? dispatched(w, p) : send(w, p, p === named ? null : key), 'VR412', MOVED);
+        await rejectsWith(p === held ? dispatched(w, p) : send(w, p, p === named || p === doubted ? null : key), 'VR412', MOVED);
       }
+      await assertGatewayWork(w.book);
     };
-    await refused(held, inHand, elsewhere);
+    await refused(held, inHand, elsewhere, doubted);
     assert.equal(await says(w, held), 'RESERVED, PENDING: INVESTIGATE by VOLUMERAIL');
 
     // Nobody reported the debit that this statement names, and the comparison freezes the book until two people have looked.
@@ -475,12 +483,13 @@ describe('a payment whose money has moved is not sent', { concurrency: 6 }, () =
                                    related_ref: named.provider_execution_id };
     assert.equal((await statement(w, [fund, shown], undefined, until)).state, 'BREAKS');
     await approveUnfreeze(f.checkerB, await proposeUnfreeze(w));
-    await refused(held, inHand, elsewhere, named);
+    await refused(held, inHand, elsewhere, named, doubted);
 
     assert.equal((await statement(w, [], until, await dbTime(), '90')).state, 'MATCHED');
     await refused(elsewhere, named);
     assert.equal(await says(w, held), 'RESERVED, NOT_APPLICABLE: AWAIT_DISPATCH by VOLUMERAIL');
     assert.deepEqual([(await dispatched(w, held)).state, (await send(w, inHand, key)).replayed], ['DISPATCH_COMMITTED', true]);
+    assert.equal((await send(w, doubted)).exchange, 2);
     await assertBookIntegrity(w.book);
   });
 });
@@ -499,6 +508,7 @@ describe('a payment keeps the integration it was written for', { concurrency: 6 
     await answers(w, {}, { integration: OTHER });
     await rejectsWith(w.gateway.call('commit_dispatch', [held.instruction_id]), 'VR412', REPLACED);
     for (const p of [waiting, sent]) await rejectsWith(send(w, p, `send-${uid()}`), 'VR412', REPLACED);
+    await assertGatewayWork(w.book);
     assert.deepEqual([await says(w, held), await says(w, reviewed), await says(w, waiting)],
                      ['RESERVED, NOT_APPLICABLE: CANCEL by MERCHANT', 'REVIEW, NOT_APPLICABLE: CANCEL by MERCHANT',
                       'DISPATCH_COMMITTED, PENDING: AWAIT_RESULT by VOLUMERAIL']);

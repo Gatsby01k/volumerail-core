@@ -290,6 +290,7 @@ const summary = {
         source: state.engine === 'native' ? 'local binaries (VR_PG_BIN)' : state.image,
         binary_sha256: server?.sha256,
         server_version: state.serverVersion,
+        compiles_costly_queries: state.compiles,
         bound_to: `${state.host}:${state.port}`,
         data: state.engine === 'native' ? 'RAM disk' : 'tmpfs',
       }

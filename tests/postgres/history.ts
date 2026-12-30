@@ -77,8 +77,9 @@ export const ADD_UP_BALANCES = `
             FROM vr.entry GROUP BY account_id) x JOIN vr.account a USING (account_id)
    WHERE b.account_id = x.account_id AND (b.debit_total, b.credit_total) <> (x.d, x.c)`;
 
-/** What counts up over the tables of a book, all from one sequence (0052). */
-const IN_ORDER = /^(db_seq|seen_until|open_from)$/;
+/** What counts up over the tables of a book, all from one sequence (0052, 0066). */
+const IN_ORDER = /^(db_seq|failed_seq|seen_until|open_from)$/;
+const NUMBERED = [['external_movement', 'db_seq'], ['discharge', 'db_seq'], ['statement', 'db_seq'], ['execution_instruction', 'failed_seq']];
 const NAMES = /(_ref|_key|_id|^name|^login_name|^reference)$/;
 const PEOPLE = /^(destination|beneficiary)_digest$/;
 const FIXED = /^(account_ref|asset_id|contract_ref|ownership_evidence_ref|claim_evidence_ref|bank_destination_ref|payer_ref)$/;
@@ -122,7 +123,7 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number,
     // What came after what stays as it was within a copy, and each copy comes before all that there are.
     const { w: before } = (await c.query<{ w: string | null }>(
       `SELECT (max(x.n) FILTER (WHERE ${written}) - min(x.n) + 1)::text AS w
-         FROM (${['external_movement', 'discharge', 'statement'].map((t) => `SELECT xmin, db_seq AS n FROM vr.${t}`).join(' UNION ALL ')}) x`)).rows[0]!;
+         FROM (${NUMBERED.map(([t, col]) => `SELECT xmin, ${col} AS n FROM vr.${t}`).join(' UNION ALL ')}) x`)).rows[0]!;
     const UUID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`;
     for (const [t, cs] of tables) {
       if (keep.has(t)) continue;

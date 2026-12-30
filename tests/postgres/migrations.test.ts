@@ -34,15 +34,15 @@ const ledger = async () => (await admin.query<{ version: string; name: string; c
 const ordersBefore0047 = async (db = admin) => (await db.query<{ o: Record<string, unknown> }>(
   `SELECT to_jsonb(o) - 'reissue_of_order_id' AS o FROM vr.payment_order o ORDER BY created_at`)).rows.map((r) => r.o);
 
-/** The instructions without the columns that 0048 adds. */
+/** The instructions without the columns that 0048 and 0066 add. */
 const instructionsBefore0048 = async (db = admin) => (await db.query<{ i: Record<string, unknown> }>(
-  `SELECT to_jsonb(i) - '{integration,integration_version_id}'::text[] AS i FROM vr.execution_instruction i
+  `SELECT to_jsonb(i) - '{integration,integration_version_id,failed_seq}'::text[] AS i FROM vr.execution_instruction i
     ORDER BY instruction_id`)).rows.map((r) => r.i);
 
 /** The rows of a table without the columns that a later migration adds: 0052 to the statements, what they are compared with and the
- *  comparisons, 0062 to the settlements and the cases of what came back. */
+ *  comparisons, 0062 to the settlements and the cases of what came back, 0066 to the payments. */
 const rowsAsBefore = async (table: string, db = admin) => {
-  const later = ['db_seq', 'seen_until', 'open_from', ...(({ settlement_batch: ['returned_total'], obligation: ['returned_total'],
+  const later = ['db_seq', 'seen_until', 'open_from', 'failed_seq', ...(({ settlement_batch: ['returned_total'], obligation: ['returned_total'],
                                                             payment_reversal: ['obligation_id'] } as Record<string, string[]>)[table] ?? [])];
   return (await db.query<{ x: Record<string, unknown> }>(
     `SELECT to_jsonb(x) - $1::text[] AS x FROM vr.${table} x ORDER BY 1`, [later])).rows;
@@ -945,7 +945,7 @@ describe('migrations', () => {
     }
     const facts = async () => Object.fromEntries(await Promise.all(['payment_order', 'execution_instruction', 'payout_review', 'journal',
       'reservation', 'notification_delivery'].map(async (t) =>
-      [t, (await db.query(`SELECT to_jsonb(x) AS x FROM vr.${t} x ORDER BY to_jsonb(x)::text`)).rows])));
+      [t, (await db.query(`SELECT to_jsonb(x) - 'failed_seq' AS x FROM vr.${t} x ORDER BY (to_jsonb(x) - 'failed_seq')::text`)).rows])));
     const before = await facts();
 
     assert.equal((await migrate({ ...migrator, database })).applied[0], '0051_bounded_reads');
@@ -1045,9 +1045,10 @@ describe('migrations', () => {
       coverage: await row(`SELECT c.complete_until, c.alert_at, c.stops_at, c.level
                              FROM vr.book b, vr.statement_coverage(b, clock_timestamp()) c WHERE b.book_id = $1`, [w.book], db),
       payments: await Promise.all(orders.map(async (o) => {
-        const { as_of, evidence, ...rest } = await w.api.call<{ as_of: string; evidence: { statements_until: string | null } }>('payment_status', [o]);
+        const { as_of, evidence, observed: { set_aside: _, ...observed }, ...rest } = await w.api.call<{ // what is set aside is told since 0066
+          as_of: string; evidence: { statements_until: string | null }; observed: Record<string, unknown> }>('payment_status', [o]);
         assert.ok(as_of);
-        return { ...rest, statements_until: evidence.statements_until };
+        return { ...rest, observed, statements_until: evidence.statements_until };
       })),
     })));
     const shownUntil = (x: { payments: { statements_until: string | null }[] }) => x.payments[0]!.statements_until?.slice(0, 19);
@@ -1191,6 +1192,67 @@ describe('migrations', () => {
       assert.deepEqual(await told(), [[daysAgo(3), String(40 + n), '9'], [daysAgo(0), String(-6 - n), '0']]);
       await assertBookIntegrity(w.book, db);
     }
+  });
+
+  test('0066 applies over payments in every state and over statements that were compared: the next comparison goes on from the last one, '
+     + 'and what is on its way may be set aside by the next statement', async () => {
+    const database = await databaseAt('vr_upgrade', '0065');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const [funds, debit] = [`prefund-${uid()}`, `exec-${uid()}`];
+    await w.recon.call('recognize_prefund', [await observe(w, { assertion: 'PREFUND_RECEIPT', amount: '1000', movementRef: funds })]);
+    const sent = async (amount: string, outcome: 'ACKNOWLEDGED' | 'UNKNOWN' | null = 'ACKNOWLEDGED') => {
+      const p = await payout(w, { amount });
+      await dispatch(w, p.instruction_id, outcome);
+      return { ...p, amount };
+    };
+    const [waits, withdrawn] = [{ ...await payout(w, { amount: '1' }), amount: '1' }, await payout(w, { amount: '2' })];
+    await w.api.call('cancel_order', [withdrawn.order_id]);
+    const [leaving, flying, doubtful] = [await sent('4', null), await sent('8'), await sent('16', 'UNKNOWN')];
+    const [failed, paid] = [await sent('32'), await sent('64')];
+    await notExecuted(w, failed.provider_execution_id);
+    await executed(w, paid.provider_execution_id, '64', { movementRef: debit });
+    assert.deepEqual((await db.query<{ state: string }>('SELECT state FROM vr.execution_instruction ORDER BY amount')).rows.map((r) => r.state),
+      ['PREPARED', 'CANCELLED_BEFORE_DISPATCH', 'DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN', 'NO_EXECUTION_PROVEN', 'EXECUTED']);
+    const first = await exportStatement(w, [
+      { movement_ref: funds, event_type: 'PREFUND_RECEIPT', direction: 'CREDIT', amount: '1000' },
+      { movement_ref: debit, event_type: 'EXECUTED', direction: 'DEBIT', amount: '64', related_ref: paid.provider_execution_id },
+    ], { db });
+    const compared = await compareStatement(w, first);
+    assert.deepEqual([compared.state, compared.breaks], ['MATCHED', 0]);
+    const facts = async () => Object.fromEntries(await Promise.all(['execution_instruction', 'external_movement', 'statement', 'statement_line',
+      'statement_comparison'].map(async (t) => [t, await rowsAsBefore(t, db)])));
+    const had = await facts();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0066_set_aside');
+    assert.deepEqual(await facts(), had);
+    const numbered = async () => (await db.query<{ amount: string }>(
+      'SELECT amount::text FROM vr.execution_instruction WHERE failed_seq > 0 ORDER BY failed_seq')).rows.map((r) => r.amount);
+    assert.deepEqual(await numbered(), []);
+    const again = await compareStatement(w, first);
+    assert.deepEqual([again.comparison_id, again.replayed], [compared.comparison_id, true]);
+    await assertBookIntegrity(w.book, db);
+
+    await dispatch(w, waits.instruction_id);
+    const aside = (p: { provider_execution_id: string }) => `aside-${p.provider_execution_id}`;
+    const second = await exportStatement(w, [waits, leaving, flying, doubtful].map((p) => (
+      { movement_ref: aside(p), event_type: 'SET_ASIDE', direction: 'DEBIT', amount: p.amount, related_ref: p.provider_execution_id })),
+    { from: first.to, opening: first.closing, db });
+    const next = await compareStatement(w, second);
+    assert.deepEqual([next.state, next.breaks], ['MATCHED', 0]);
+    const from = async (c: { comparison_id: string }) => BigInt((await row<{ open_from: string }>(
+      'SELECT open_from FROM vr.statement_comparison WHERE comparison_id = $1', [c.comparison_id], db)).open_from);
+    assert.ok(await from(next) > await from(compared));
+    await executed(w, flying.provider_execution_id, flying.amount, { movementRef: aside(flying) });
+    const back = [doubtful, waits, leaving];
+    for (const p of back) await notExecuted(w, p.provider_execution_id);
+    assert.deepEqual(await numbered(), ['16', '1', '4'], 'in the order in which the kernel heard of them');
+    const third = await exportStatement(w, back.map((p) => ({
+      movement_ref: `back-${p.provider_execution_id}`, event_type: 'SET_ASIDE_RETURNED', direction: 'CREDIT', amount: p.amount,
+      related_ref: p.provider_execution_id })), { from: second.to, opening: second.closing, db });
+    const last = await compareStatement(w, third);
+    assert.deepEqual([last.state, last.breaks, third.closing], ['MATCHED', 0, '928']);
+    await assertBookIntegrity(w.book, db);
   });
 
   test('0065 applies over what waits already, and the first check tells of all of it, once', async () => {

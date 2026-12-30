@@ -18,9 +18,9 @@ import { answers, certify, fakeSandbox } from '../contract/certification.ts';
 import { FakeProcessor, type Course, type Guarantee } from '../contract/fake-processor.ts';
 import {
   admin, adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, beneficiary, commitSettlement, copyDatabase,
-  dropDatabase, financeFor, GUARANTEES, integrate, merchantWorld, nonZero, observe, openEvidence, orderFacts, orderState, orderStates, proposeReconstruction, proposeResume,
-  proposeUnfreeze, provisioner, rejectsWith, scalar, sleep, STATEMENTS_BEGIN, uid, waitsForLock, worldIn, type Accepted, type FinancePair,
-  type MerchantWorld, type Proposed,
+  dropDatabase, financeFor, GUARANTEES, integrate, merchantWorld, nonZero, observe, openEvidence, orderFacts, orderState, orderStates,
+  proposeReconstruction, proposeResume, proposeUnfreeze, provisioner, rejectsWith, scalar, sleep, STATEMENTS_BEGIN, uid, waitsForLock, worldIn,
+  type Accepted, type FinancePair, type MerchantWorld, type Position, type Proposed,
 } from './harness.ts';
 
 const ALL = GUARANTEES as Guarantee[];
@@ -54,13 +54,14 @@ interface Link {
   early: string[];
 }
 
-/** A merchant's account at a processor that breaks these guarantees, with these answers recorded about it. */
-async function link(o: { breaks?: Guarantee[]; answers?: Record<string, string>; database?: string } = {}): Promise<Link> {
+/** A merchant's account at a processor that breaks these guarantees, with these answers recorded about it. One that `setsAside` takes the
+ *  money of a payment when the request arrives (0066). */
+async function link(o: { breaks?: Guarantee[]; setsAside?: boolean; answers?: Record<string, string>; database?: string } = {}): Promise<Link> {
   const w = await merchantWorld({ integrated: false, database: o.database });
   await integrate(await provisioner(o.database), w.processorParty, w.asset, { answers: o.answers });
   const db = o.database === undefined ? admin : adminFor(o.database);
   const account = await scalar<string>('SELECT processor_account_ref FROM vr.funding_perimeter WHERE perimeter_id = $1', [w.perimeter], db);
-  const processor = new FakeProcessor(account, { breaks: o.breaks });
+  const processor = new FakeProcessor(account, { breaks: o.breaks, setsAside: o.setsAside });
   const notes = new Notes();
   const early: string[] = [];
   const left = new Map<string, number>();
@@ -96,7 +97,7 @@ const exported = async (c: Link): Promise<StatementExport> => {
 };
 const statement = async (c: Link) => {
   const { lines, ...head } = await exported(c);
-  return { lines, ...await c.worker.statement({ ...head, lines }) };
+  return { lines, ...await c.worker.statement({ ...head, lines }, c.adapter) };
 };
 const outcomes = (t: Taken[]): string[] => t.map((x) => `${x.assertion} ${x.outcome}`);
 const dispatched = async (c: Link, p: Accepted, after?: (s: Step | 'last key read') => void | Promise<void>): Promise<Sent> => {
@@ -158,6 +159,56 @@ async function agrees(c: Link): Promise<void> {
 }
 
 describe('against a processor with its own books', { concurrency: 4 }, () => {
+  test('one that takes the money when the request arrives: what is on its way is out of the balance and may still fail; only its '
+     + 'callback or its answer says that a payment was executed, and the money that comes back says that one failed', async () => {
+    const c = await link({ setsAside: true });
+    c.processor.deposit(10_000n);
+    await hear(c);
+    // Nobody hears a word of any of them.
+    c.processor.usual = () => ({ callbacks: 0 });
+    c.processor.courses.push({ payment: 'pending', callbacks: 0 }, { callbacks: 0 }, { payment: 'rejected', callbacks: 0 });
+    const [flying, paid, failed] = [await pay(c, '1000'), await pay(c, '2000'), await pay(c, '3000')];
+    for (const p of [flying, paid, failed]) await dispatched(c, p);
+    const s = await statement(c);
+    assert.deepEqual([outcomes(s.taken), s.compared.state], [['PREFUND_RECEIPT ACTED', 'NO_EXECUTION ACTED'], 'MATCHED']);
+    const states = async () => Promise.all([flying, paid, failed].map((p) => orderState(p.order_id)));
+    assert.deepEqual(await states(), ['PROCESSING', 'PROCESSING', 'NOT_EXECUTED']);
+    const { books } = await c.w.api.call<{ books: Position[] }>('merchant_position', []);
+    const { confirmed, in_flight, available } = books[0]!;
+    assert.deepEqual([confirmed!.balance, confirmed!.set_aside, in_flight, available], ['7000', '3000', '3000', '7000']);
+    assert.deepEqual([c.processor.balance, c.processor.aside], [7000n, 1000n], 'it knows already that one of them was executed');
+    await ask(c);
+    c.processor.later();
+    await ask(c);
+    assert.deepEqual(await states(), ['EXECUTED', 'EXECUTED', 'NOT_EXECUTED']);
+    assert.equal((await statement(c)).compared.state, 'MATCHED');
+    await agrees(c);
+  });
+
+  test('... and one that was executed and came back before anybody said so: the statement shows the return and not the execution, so the '
+     + 'worker asks, and without an answer nothing is compared and nothing stops', async () => {
+    const c = await link({ setsAside: true });
+    const f = await financeFor(c.w.tenant);
+    c.processor.deposit(10_000n);
+    c.processor.usual = () => ({ callbacks: 0 });
+    await hear(c);
+    const p = await pay(c, '1000');
+    await dispatched(c, p);
+    c.processor.giveBack(p.provider_execution_id, 0);
+    c.processor.silent.add(p.provider_execution_id);
+    await assert.rejects(statement(c), /no answer/);
+    await rejectsWith(c.worker.statement(await exported(c)), 'VR412', /shows the return of payment .* the processor is asked before the comparison/);
+    assert.deepEqual([await orderState(p.order_id), await scalar('SELECT restriction_state FROM vr.book WHERE book_id = $1', [c.w.book])],
+      ['PROCESSING', 'OPEN']);
+    c.processor.silent.clear();
+    const { compared } = await statement(c);
+    assert.deepEqual([await orderState(p.order_id), compared.state, compared.breaks, compared.waiting], ['EXECUTED', 'BREAKS', 1, 1]);
+    assert.deepEqual([await postReturns(c, f), (await statement(c)).compared.state], [1, 'MATCHED']);
+    assert.equal(await mayPayAgain(c, p), true);
+    await ask(c);
+    await agrees(c);
+  });
+
   test('money comes in, a payment goes out with its fee and one comes back rejected, and both books agree with the statement', async () => {
     const c = await link();
     c.processor.deposit(100_000n);
@@ -570,7 +621,8 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     await c.worker.statement(s);
     const complete = await scalar<string | null>(
       `SELECT (vr.statement_coverage(b, clock_timestamp())).complete_until::text FROM vr.book b WHERE b.book_id = $1`, [c.w.book]);
-    if (complete !== null && c.processor.movements.some((m) => m.type === 'PAYOUT' && !s.lines.some((l) => l.movement_ref === m.id))) {
+    const executed = [...c.processor.payouts.keys()].flatMap((id) => c.processor.debits(id));
+    if (complete !== null && executed.some((m) => !s.lines.some((l) => l.movement_ref === m.id))) {
       harm.add('a statement that counts as complete lacks a payment');
     }
     c.processor.later();
@@ -592,32 +644,36 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     return [...harm].sort();
   }
 
-  for (const broken of ALL) {
-    test(`a processor that breaks ${broken} does no harm once its certification is recorded`, async () => {
-      const recorded = answers(await certify(() => fakeSandbox([broken])), ALL);
-      assert.equal(recorded[broken], 'NO');
-      assert.deepEqual(await story(await link({ breaks: [broken], answers: recorded })), []);
-    });
+  for (const setsAside of [false, true]) {
+    const that = setsAside ? 'that takes the money when the request arrives and' : 'that';
+    for (const broken of ALL) {
+      test(`a processor ${that} breaks ${broken} does no harm once its certification is recorded`, async () => {
+        const recorded = answers(await certify(() => fakeSandbox([broken], setsAside)), ALL);
+        assert.equal(recorded[broken], 'NO');
+        assert.deepEqual(await story(await link({ breaks: [broken], setsAside, answers: recorded })), []);
+      });
 
-    test(`... and with a wrong YES to ${broken} ${HARM[broken].length ? 'the harm shows' : 'nothing changes: P0 never relies on it'}`, async () => {
-      assert.deepEqual(await story(await link({ breaks: [broken] })), HARM[broken]);
+      test(`... and with a wrong YES to ${broken} ${HARM[broken].length ? 'the harm shows' : 'nothing changes: P0 never relies on it'}`, async () => {
+        assert.deepEqual(await story(await link({ breaks: [broken], setsAside })), HARM[broken]);
+      });
+    }
+
+    test(`the same story with a processor ${that} keeps its word ends with both books equal`, async () => {
+      const c = await link({ setsAside });
+      assert.deepEqual(await story(c), []);
+      await agrees(c);
     });
   }
-
-  test('the same story with a processor that keeps its word ends with both books equal', async () => {
-    const c = await link();
-    assert.deepEqual(await story(c), []);
-    await agrees(c);
-  });
 
   const BASE_SEED = Number(process.env.VR_PROCESSOR_SEED ?? 20261227);
   const RUNS = Number(process.env.VR_PROCESSOR_RUNS ?? 12);
   const STEPS = Number(process.env.VR_PROCESSOR_STEPS ?? 40);
   test(`${RUNS} seeded sequences of ${STEPS} steps: everything is lost, late, repeated or out of order, and the sender dies at any step`, async (t) => {
     const seen = new Set<string>();
-    await Promise.all(Array.from({ length: RUNS }, (_, i) => t.test(`seed ${BASE_SEED + i}`, async () => {
+    // Every third processor takes the money when the request arrives.
+    await Promise.all(Array.from({ length: RUNS }, (_, i) => t.test(`seed ${BASE_SEED + i}${i % 3 === 2 ? ', set aside' : ''}`, async () => {
       const steps: string[] = [];
-      const c = await link();
+      const c = await link({ setsAside: i % 3 === 2 });
       const f = await financeFor(c.w.tenant);
       try {
         await sequence(c, f, BASE_SEED + i, STEPS, steps, seen);

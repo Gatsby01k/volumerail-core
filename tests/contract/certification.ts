@@ -35,8 +35,12 @@ export interface Finding {
 
 const START = '2026-01-01T00:00:00Z';
 const now = (): string => new Date(Date.now() + 1).toISOString();
-const debits = (s: StatementExport, p: Instruction): StatementLine[] =>
-  s.lines.filter((l) => l.event_type === 'EXECUTED' && l.related_ref === p.provider_execution_id);
+/** The lines that took the money of a payment and did not give it back. What was set aside comes back in the order in which it left. */
+const debits = (s: StatementExport, p: Instruction): StatementLine[] => {
+  const of = (event: StatementLine['event_type']): StatementLine[] =>
+    s.lines.filter((l) => l.event_type === event && l.related_ref === p.provider_execution_id);
+  return [...of('EXECUTED'), ...of('SET_ASIDE').slice(of('SET_ASIDE_RETURNED').length)];
+};
 const fees = (s: StatementExport, p: Instruction): bigint =>
   s.lines.reduce((n, l) => l.event_type === 'FEE' && l.related_ref === p.provider_execution_id ? n + BigInt(l.amount) : n, 0n);
 
@@ -95,9 +99,11 @@ const PROBES: Record<Guarantee, (s: Sandbox) => Promise<string[] | null>> = {
     said.push(...s.heard());
     const { lines } = await s.adapter.statement(START, now());
     if (new Set(lines.map((l) => l.movement_ref)).size < lines.length) against.push('two movements have the same reference');
-    // A movement that the statement does not show at all is the statement's fault, not that of its reference.
+    // A movement that the statement does not show at all is the statement's fault, not that of its reference. The line that set
+    // the money of a payment aside is the one that a callback about its execution names.
     if (said.some((o) => o.provider_execution_id !== null && o.movement_ref !== null && lines.some((l) =>
-      l.event_type === o.assertion && l.related_ref === o.provider_execution_id && l.movement_ref !== o.movement_ref))) {
+      (l.event_type === 'SET_ASIDE' ? 'EXECUTED' : l.event_type) === o.assertion && l.related_ref === o.provider_execution_id
+      && l.movement_ref !== o.movement_ref))) {
       against.push('a callback names a movement by another reference than the statement');
     }
     return against;
@@ -173,9 +179,9 @@ export function answers(findings: readonly Finding[], documented: readonly Guara
 }
 
 /** A sandbox account of the fake processor. */
-export function fakeSandbox(breaks: Guarantee[] = []): Sandbox & { processor: FakeProcessor } {
+export function fakeSandbox(breaks: Guarantee[] = [], setsAside = false): Sandbox & { processor: FakeProcessor } {
   const account = `sandbox-${randomUUID()}`;
-  const processor = new FakeProcessor(account, { breaks });
+  const processor = new FakeProcessor(account, { breaks, setsAside });
   const adapter = new FakeProcessorV1(processor, { account, asset: 'FIAT:GHS', keys: new Map(processor.keys) });
   const fates = new Map<string, Course>();
   processor.usual = (id) => fates.get(id) ?? {};

@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 943 killed, 58 held, 1001 in total.**
+**Result: every variant behaved as expected — 984 killed, 58 held, 1042 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1016,6 +1016,47 @@ These variants show that these particular defects are detected. They do not show
 | U999 | The check looks at the accounts of every merchant | Nobody learns anything about another merchant | HELD | **HELD** |
 | U1000 | The check looks at the accounts of every merchant, and row-level security does not hide them | Nobody learns anything about another merchant | KILLED | **KILLED** |
 | U1001 | What was told of one merchant is read by the logins of another | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U1002 | The adapter takes the line that sets the money aside for the execution | What the processor sets aside is no evidence that a payment was executed | KILLED | **KILLED** |
+| U1003 | The adapter does not say that a payment failed when its money comes back | What a statement says of the end of a payment reaches the books | KILLED | **KILLED** |
+| U1004 | A payment whose money the processor has set aside is sent again | A payment that the processor has taken does not go out a second time | KILLED | **KILLED** |
+| U1005 | More may be set aside for a payment than its amount | A line about money set aside is explained by the payment that it names, or it is a difference | KILLED | **KILLED** |
+| U1006 | Money may be set aside for a payment that nobody has sent | A line about money set aside is explained by the payment that it names, or it is a difference | KILLED | **KILLED** |
+| U1007 | A payment from another account explains the line | A line about money set aside is explained by the payment that it names, or it is a difference | KILLED | **KILLED** |
+| U1008 | A payment of another merchant explains the line, and row-level security does not hide it | Nobody learns anything about another merchant | KILLED | **KILLED** |
+| U1009 | The money of one payment may be taken twice, and may come back twice | A line about money set aside is explained by the payment that it names, or it is a difference | KILLED | **KILLED** |
+| U1010 | The money of a payment that has not failed may come back | A line about money set aside is explained by the payment that it names, or it is a difference | KILLED | **KILLED** |
+| U1011 | Money comes back that no statement has set aside | A line about money set aside is explained by the payment that it names, or it is a difference | KILLED | **KILLED** |
+| U1012 | Money comes back that only a later statement sets aside | A line about money set aside is explained by the payment that it names, or it is a difference | KILLED | **KILLED** |
+| U1013 | The debit that the books have for the payment under another reference is not asked about | One payment leaves the account once | KILLED | **KILLED** |
+| U1014 | The line and the execution are one debit whatever their amounts are | A line about money set aside is explained by the payment that it names, or it is a difference | KILLED | **KILLED** |
+| U1015 | The statement is compared as if the execution that names the line were another debit | The statement that shows a debit confirms the payment | KILLED | **KILLED** |
+| U1016 | Money that did not come back is not missed | Money that a processor keeps of a payment that failed is found by the next statement | KILLED | **KILLED** |
+| U1017 | Money is missed before the processor had an hour to give it back | What the clocks and a fast callback explain stops nobody | KILLED | **KILLED** |
+| U1018 | A failure for which it was too early is not looked at again | Money that a processor keeps of a payment that failed is found by the next statement | KILLED | **KILLED** |
+| U1019 | Money that was missing is forgotten by the next statement | What is missing stays missing until a statement shows it | KILLED | **KILLED** |
+| U1020 | Only the payments that this statement names are asked about, and not those of the statements before it | Money that a processor keeps of a payment that failed is found by the next statement | KILLED | **KILLED** |
+| U1021 | A failure has no number | Money that a processor keeps of a payment that failed is found by the next statement | KILLED | **KILLED** |
+| U1022 | A failure takes its number without the lock of the book | What a comparison has not seen has a greater number than what it has | KILLED | **KILLED** |
+| U1023 | A statement is compared before anybody has read that the payment failed | Evidence comes before the comparison that needs it | KILLED | **KILLED** |
+| U1024 | Word of any failure keeps every statement waiting that names the payment | What a statement does not show does not keep it waiting | KILLED | **KILLED** |
+| U1025 | A statement that shows the return of a payment is compared before the books have the payment | What the processor has not said yet stops nobody | KILLED | **KILLED** |
+| U1026 | The worker does not ask about a payment whose return is all that the statement shows | What no line says is asked for | KILLED | **KILLED** |
+| U1027 | Money is still set aside although the books have the debit | The merchant is told what the balance of the statement is already without | KILLED | **KILLED** |
+| U1028 | The merchant is not told that the money of a payment that failed is not back | The merchant is told what the balance of the statement is already without | KILLED | **KILLED** |
+| U1029 | The merchant is not told of money that was missing before | The merchant is told what the balance of the statement is already without | KILLED | **KILLED** |
+| U1030 | What is set aside is told as of now, and the balance as of its statement | The merchant is told what the balance of the statement is already without | KILLED | **KILLED** |
+| U1031 | A payment is not told of a line about it that nothing explains | A merchant sees that its payment is contradicted | KILLED | **KILLED** |
+| U1032 | A payment that failed may be paid again while its money is missing | Nobody pays again before the difference is explained | KILLED | **KILLED** |
+| U1033 | A payment is not told of a line in the statement of another account | A merchant sees that its payment is contradicted | KILLED | **KILLED** |
+| U1034 | The queue does not look at the lines about money set aside | The queue and the status of a payment say the same | KILLED | **KILLED** |
+| U1035 | An execution counts as confirmed although its money came back | What the statements contradict is no confirmed success | KILLED | **KILLED** |
+| U1036 | The figures do not look for executions whose money came back | What the statements contradict is no confirmed success | KILLED | **KILLED** |
+| U1037 | A payment that two lines name is found twice | A difference is counted once | KILLED | **KILLED** |
+| U1038 | A line in the statement of another account counts for the payment | What is set aside is told of the account that it was taken from | KILLED | **KILLED** |
+| U1039 | The payments that failed are found by reading every payment of the account | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
+| U1040 | What was set aside for a payment is found by reading every line of the merchant | What a command reads does not grow with what the merchant has done before | KILLED | **KILLED** |
+| U1041 | Whether a payment has left is asked of its movements and its reports, and not of what was set aside for it | A payment that the processor has taken does not go out a second time | KILLED | **KILLED** |
+| U1042 | The queue of work is compiled before it runs, by a server that does so with costly queries | A command does not wait until a query is compiled | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -9565,7 +9606,7 @@ Mirrors the foundation's control: Financial specification: "Match on processor a
 
 Edits:
 
-- `vr.payment_movements: (y.event_type, y.direction) = (r.event_type, r.direction) /* UNSAFE: whatever the amount */`
+- `vr.payment_movements: = (r.event_type, r.direction) /* UNSAFE: whatever the amount */`
 
 Probe `tests/postgres/payment-status.test.ts` › a complete statement that shows a payment otherwise is a conflict: **failed**
 
@@ -9883,7 +9924,7 @@ Edits:
 Probe `tests/postgres/payment-status.test.ts` › after a restore nothing is said before the resume: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery: this payment may have been sent .* so do not pay again/, but the command succeeded: {"fee":{"charged":"0","disputed":"0"},"as_of":"<time>","attempts":["<uuid>"],"evidence":{"last_at":null,"age_seconds":null,"statements_until":null},"observed":{"debited":"0","disputed":"0","returned":"0"},"order_id":"<uuid>","direction":"PAYOUT","requested":{"amount":"100","fee_cap":"0","asset_id":"FIAT:GHS","accepted_at
+AssertionError [ERR_ASSERTION]: expected VR423 /has not resumed since a recovery: this payment may have been sent .* so do not pay again/, but the command succeeded: {"fee":{"charged":"0","disputed":"0"},"as_of":"<time>","attempts":["<uuid>"],"evidence":{"last_at":null,"age_seconds":null,"statements_until":null},"observed":{"debited":"0","disputed":"0","returned":"0","set_aside":"0"},"order_id":"<uuid>","direction":"PAYOUT","requested":{"amount":"100","fee_cap":"0","asset_id":"FIAT:G
 ```
 
 ## U490 — A payment that the backup lost is called unknown
@@ -10201,7 +10242,7 @@ Mirrors the foundation's control: Financial specification: "Match on processor a
 
 Edits:
 
-- `vr.payment_accounts: WHERE false /* UNSAFE: only its own account */ AND l.event_type`
+- `vr.payment_accounts: WHERE false /* UNSAFE: only its own account */ AND l.event_type IN ('EXECUTED'`
 
 Probe `tests/postgres/payment-status.test.ts` › a debit under the payment's name on another account of the merchant: **failed**
 
@@ -10451,7 +10492,8 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 Edits:
 
 - `vr.payment_accounts: WHERE /* UNSAFE: of every tenant */ o.provider_execution_id`
-- `vr.payment_accounts: WHERE /* UNSAFE: of every tenant */ l.event_type`
+- `vr.payment_accounts: WHERE /* UNSAFE: of every tenant */ l.event_type IN ('EXECUTED'`
+- `vr.payment_accounts: WHERE /* UNSAFE: of every tenant */ l.event_type IN ('SET_ASIDE'`
 - `vr.payment_claims: WHERE /* UNSAFE: of every tenant */ o.provider_execution_id`
 
 Held: row-level security on vr.observation and vr.statement_line, forced on the kernel's owner, still shows a login only what was said on its own tenant's accounts.
@@ -12129,7 +12171,7 @@ Mirrors the foundation's control: Safe retry and authority table, provider compl
 
 Edits:
 
-- `vr.payment_moved: AND false)) -- UNSAFE: a statement comes too late anyway`
+- `vr.payment_moved: AND false) /* UNSAFE: a statement comes too late anyway */`
 
 Probe `tests/postgres/integrations.test.ts` › a report is enough, verified or not: **failed**
 
@@ -13795,6 +13837,7 @@ AssertionError [ERR_ASSERTION]: these commands of the big merchant read more tha
   [
     'approve_unfreeze statement',
     'approve_unfreeze statement_comparison',
++   'compare_statement execution_instruction',
 +   'compare_statement external_movement',
 +   'compare_statement observation',
 +   'compare_statement statement',
@@ -15787,7 +15830,7 @@ Mirrors the foundation's control: Data model, Inbox/Outbox/Job: "Durable unique 
 
 Edits:
 
-- `vr_api.compare_statement: /* UNSAFE */`
+- `vr_api.compare_statement: ELSE true /* UNSAFE */`
 
 Probe `tests/postgres/inbox.test.ts` › a statement is not compared before the kernel was asked: **failed**
 
@@ -17258,7 +17301,7 @@ Mirrors the foundation's control: Position: "Stale/unavailable data never shown 
 
 Edits:
 
-- `vr.position_of_book: SELECT jsonb_build_object('until', vr.utc_text(p_at), 'age_seconds', 0, 'balance', '0', 'comparison', 'MATCHED', 'breaks', 0) -- UNSAFE`
+- `vr.position_of_book: SELECT jsonb_build_object('until', vr.utc_text(p_at), 'age_seconds', 0, 'balance', '0', 'set_aside', '0', 'comparison', 'MATCHED', 'breaks', 0) -- UNSAFE`
 
 Probe `tests/postgres/merchant-position.test.ts` › nobody has confirmed anything before the first complete statement: **failed**
 
@@ -17272,11 +17315,11 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 +     balance: '0',
 +     breaks: 0,
 +     comparison: 'MATCHED',
++     set_aside: '0',
 +     until: '<time>'
 +   },
     null,
 -   null
-  ]
 ```
 
 ## U852 — A balance that was confirmed days ago is shown as one of now
@@ -17334,7 +17377,7 @@ Mirrors the foundation's control: Position: "Stale/unavailable data never shown 
 
 Edits:
 
-- `vr.position_of_book: ORDER BY z.run_no /* UNSAFE */`
+- `vr.last_comparison: ORDER BY k.run_no /* UNSAFE */`
 
 Probe `tests/postgres/merchant-position.test.ts` › a statement that contradicts the books is shown with its differences: **failed**
 
@@ -20311,4 +20354,957 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
 +   1
 -   0
   ]
+```
+
+## U1002 — The adapter takes the line that sets the money aside for the execution
+
+Mirrors the foundation's control: Execution protocol, T4: "verify evidence provenance/amount/currency/reference/allowed status mapping".
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: if (kind.event === 'SETTLEMENT') continue; // UNSAFE`
+
+Probe `tests/contract/adapter.test.ts` › money that is set aside for a payment is only a line of the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'STATEMENT',
++     'SET_ASIDE',
++     'p-1',
++     '1500',
++     'm-1',
++     null
++   ],
++   [
++     'STATEMENT',
+```
+
+Probe `tests/postgres/processor.test.ts` › one that takes the money when the request arrives: **failed**
+
+```text
+Error [KernelError]: record_observation: VR422 observation is malformed or misses fields its assertion requires: new row for relation "observation" violates check constraint "observation_assertion_check"
+```
+
+## U1003 — The adapter does not say that a payment failed when its money comes back
+
+Mirrors the foundation's control: Execution protocol, T4: "verify evidence provenance/amount/currency/reference/allowed status mapping".
+
+Edits:
+
+- `adapters/fake-processor/v1.ts: if (kind.event === 'SETTLEMENT' || kind.event.startsWith('SET_ASIDE')) continue; // UNSAFE`
+
+Probe `tests/contract/adapter.test.ts` › money that is set aside for a payment is only a line of the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   [
+-     'STATEMENT',
+-     'NO_EXECUTION',
+-     'p-1',
+-     null,
+-     null,
+-     null
+-   ]
+- ]
+```
+
+Probe `tests/postgres/processor.test.ts` › one that takes the money when the request arrives: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'PREFUND_RECEIPT ACTED',
+-     'NO_EXECUTION ACTED'
+    ],
++   'BREAKS'
+-   'MATCHED'
+  ]
+```
+
+## U1004 — A payment whose money the processor has set aside is sent again
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr.payment_moved: OR EXISTS (SELECT 1 FROM vr.set_aside_line l WHERE false /* UNSAFE */ AND l.tenant_id`
+
+Probe `tests/postgres/set-aside.test.ts` › for a payment on its way it is explained and nothing is posted: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /reported for this payment already: it is not sent/, but the command succeeded: {"payload":{"amount":"300","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":nul
+```
+
+## U1005 — More may be set aside for a payment than its amount
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.set_aside_wrong: WHEN false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+... Skipped lines
+
+  [
+    {
+-     amount: 99,
+-     direction: 'CREDIT',
+-     event_type: 'SET_ASIDE_RETURNED',
+-     kind: 'DIFFERENT',
+-     line_no: 13,
+-     movement_ref: 'back-<id>',
+-     recorded_amount: 100,
+-     recorded_direction: 'CREDIT',
+```
+
+## U1006 — Money may be set aside for a payment that nobody has sent
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.set_aside_wrong: /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      amount: 99,
+      direction: 'CREDIT',
+      event_type: 'SET_ASIDE_RETURNED',
+...
+      kind: 'UNRECORDED',
+-     line_no: 4,
+-     movement_ref: 'aside-<id>',
+-     recorded_amount: null,
+```
+
+## U1007 — A payment from another account explains the line
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.payments_named: WHERE /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › money that another account of the merchant is without: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   [
+-     'UNRECORDED',
+-     'SET_ASIDE',
+-     '<uuid>'
+-   ]
+- ]
+```
+
+## U1008 — A payment of another merchant explains the line, and row-level security does not hide it
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.payments_named: WHERE /* UNSAFE */`
+- `policy tenant_scope on vr.execution_instruction: USING (true)`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      amount: 99,
+      direction: 'CREDIT',
+      event_type: 'SET_ASIDE_RETURNED',
+...
+      kind: 'UNRECORDED',
+-     line_no: 5,
+-     movement_ref: 'aside-<id>',
+-     recorded_amount: null,
+```
+
+## U1009 — The money of one payment may be taken twice, and may come back twice
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.set_aside_wrong: WHEN i.instruction_id IS NULL /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      amount: 99,
+      direction: 'CREDIT',
+      event_type: 'SET_ASIDE_RETURNED',
+...
+      amount: 100,
+-     direction: 'DEBIT',
+-     event_type: 'SET_ASIDE',
+-     kind: 'UNRECORDED',
+```
+
+## U1010 — The money of a payment that has not failed may come back
+
+Mirrors the foundation's control: Execution protocol, T4: "verify evidence provenance/amount/currency/reference/allowed status mapping".
+
+Edits:
+
+- `vr.set_aside_wrong: NOT o.taken /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      amount: 99,
+      direction: 'CREDIT',
+      event_type: 'SET_ASIDE_RETURNED',
+...
+      kind: 'UNRECORDED',
+-     line_no: 10,
+-     movement_ref: 'back-<id>',
+-     recorded_amount: null,
+```
+
+## U1011 — Money comes back that no statement has set aside
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.set_aside_wrong: i.state <> 'NO_EXECUTION_PROVEN' /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      amount: 99,
+      direction: 'CREDIT',
+      event_type: 'SET_ASIDE_RETURNED',
+...
+      kind: 'UNRECORDED',
+-     line_no: 11,
+-     movement_ref: 'back-<id>',
+-     recorded_amount: null,
+```
+
+## U1012 — Money comes back that only a later statement sets aside
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.set_aside_wrong: x.event_type = 'SET_ASIDE' /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › money comes back after it was taken: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+
++ []
+- [
+-   {
+-     amount: 300,
+-     direction: 'CREDIT',
+-     event_type: 'SET_ASIDE_RETURNED',
+-     kind: 'UNRECORDED',
+-     line_no: 2,
+-     movement_ref: 'back-<id>',
+-     recorded_amount: null,
+-     recorded_direction: null,
+```
+
+## U1013 — The debit that the books have for the payment under another reference is not asked about
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.set_aside_wrong: WHERE false /* UNSAFE */ AND x.instruction_id = i.instruction_id`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      amount: 99,
+      direction: 'CREDIT',
+      event_type: 'SET_ASIDE_RETURNED',
+...
+    {
+-     amount: 100,
+-     direction: 'CREDIT',
+-     event_type: 'SET_ASIDE_RETURNED',
+```
+
+## U1014 — The line and the execution are one debit whatever their amounts are
+
+Mirrors the foundation's control: Financial specification: "Match on processor account/reference/currency/amount/direction and event type, not amount alone. Tolerance for principal is zero".
+
+Edits:
+
+- `vr.set_aside_wrong: (h.event_type, h.direction, h.related_ref) = ('EXECUTED', l.direction, l.related_ref) /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      amount: 99,
+      direction: 'CREDIT',
+      event_type: 'SET_ASIDE_RETURNED',
+...
+    {
+-     amount: 101,
+-     direction: 'DEBIT',
+-     event_type: 'SET_ASIDE',
+```
+
+## U1015 — The statement is compared as if the execution that names the line were another debit
+
+Mirrors the foundation's control: Money and obligation flows, payout: "independent record matching clears reconciliation; legal finality remains method-specific".
+
+Edits:
+
+- `vr.payment_movements: y.event_type /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › the execution names the line that took the money: they are one debit: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the statement
++ actual - expected
+
++ 'EXECUTED, CONFLICT: INVESTIGATE, 0 set aside'
+- 'EXECUTED, MATCHED: NONE, 0 set aside'
+```
+
+## U1016 — Money that did not come back is not missed
+
+Mirrors the foundation's control: Financial specification: "Missing or conflicting material evidence freezes new outgoing instructions in that funding perimeter while reconciliation continues".
+
+Edits:
+
+- `vr.compare_with_books: vr.set_aside_breaks(s, '{}' /* UNSAFE */)`
+
+Probe `tests/postgres/set-aside.test.ts` › if the payment failed and the money does not come back, it is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+
++ []
+- [
+-   {
+-     amount: null,
+-     direction: null,
+-     event_type: null,
+-     kind: 'MISSING',
+-     line_no: null,
+-     movement_ref: 'aside-<id>',
+-     recorded_amount: 300,
+-     recorded_direction: 'CREDIT',
+```
+
+## U1017 — Money is missed before the processor had an hour to give it back
+
+Mirrors the foundation's control: Data model: "Use database time for lease/deadline checks".
+
+Edits:
+
+- `vr.not_shown: c.terminal_at < s.period_to /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › if the payment failed and the money does not come back, it is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+
++ [
++   {
++     amount: null,
++     direction: null,
++     event_type: null,
++     kind: 'MISSING',
++     line_no: null,
++     movement_ref: 'aside-<id>',
++     recorded_amount: 300,
++     recorded_direction: 'CREDIT',
++     recorded_event_type: 'SET_ASIDE_RETURNED',
+```
+
+## U1018 — A failure for which it was too early is not looked at again
+
+Mirrors the foundation's control: Financial specification: "Missing or conflicting material evidence freezes new outgoing instructions in that funding perimeter while reconciliation continues".
+
+Edits:
+
+- `vr.not_shown: NULL::bigint /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › if the payment failed and the money does not come back, it is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> and later differs from the whole account
++ actual - expected
+
++ []
+- [
+-   {
+-     amount: null,
+-     direction: null,
+-     event_type: null,
+-     kind: 'MISSING',
+-     line_no: null,
+-     movement_ref: 'aside-<id>',
+-     recorded_amount: 300,
+-     recorded_direction: 'CREDIT',
+```
+
+## U1019 — Money that was missing is forgotten by the next statement
+
+Mirrors the foundation's control: Financial specification: "Missing or conflicting material evidence freezes new outgoing instructions in that funding perimeter while reconciliation continues".
+
+Edits:
+
+- `vr.not_shown: WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › if the payment failed and the money does not come back, it is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+
++ []
+- [
+-   {
+-     amount: null,
+-     direction: null,
+-     event_type: null,
+-     kind: 'MISSING',
+-     line_no: null,
+-     movement_ref: 'aside-<id>',
+-     recorded_amount: 300,
+-     recorded_direction: 'CREDIT',
+```
+
+## U1020 — Only the payments that this statement names are asked about, and not those of the statements before it
+
+Mirrors the foundation's control: Financial specification: "Missing or conflicting material evidence freezes new outgoing instructions in that funding perimeter while reconciliation continues".
+
+Edits:
+
+- `vr.not_shown: AND y.statement_id = s.statement_id /* UNSAFE */)) x`
+
+Probe `tests/postgres/set-aside.test.ts` › a comparison that goes on from an earlier one also asks for payments that failed before it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+
++ []
+- [
+-   {
+-     amount: null,
+-     direction: null,
+-     event_type: null,
+-     kind: 'MISSING',
+-     line_no: null,
+-     movement_ref: 'aside-<id>',
+-     recorded_amount: 300,
+-     recorded_direction: 'CREDIT',
+```
+
+## U1021 — A failure has no number
+
+Mirrors the foundation's control: Data model: "Auditable time includes `occurred_at`, `observed_at`, `recorded_at`, DB sequence and source watermark; client wall clocks never order financial truth".
+
+Edits:
+
+- `vr.number_failure: NEW.failed_seq := NULL; -- UNSAFE`
+
+Probe `tests/postgres/set-aside.test.ts` › a failure is numbered when it is recognised, under the lock of the book: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the payment that failed has a number, and the other one has none
++ actual - expected
+
+  [
++   true,
+-   false,
+    null
+  ]
+```
+
+## U1022 — A failure takes its number without the lock of the book
+
+Mirrors the foundation's control: Execution protocol, T4: "lock order, reservation, related accounts/obligation and recognition key".
+
+Edits:
+
+- `vr.number_failure: -- UNSAFE:`
+
+Probe `tests/postgres/set-aside.test.ts` › a failure is numbered when it is recognised, under the lock of the book: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a failure that comes later has the smaller number
+```
+
+## U1023 — A statement is compared before anybody has read that the payment failed
+
+Mirrors the foundation's control: Execution protocol, T3: "durable inbox insert and dedupe commit before acknowledging receipt".
+
+Edits:
+
+- `vr_api.compare_statement: WHEN 'NO_EXECUTION' THEN false /* UNSAFE */ AND EXISTS (`
+
+Probe `tests/postgres/set-aside.test.ts` › money that comes back ends the payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /evidence of <uuid>, which this statement shows, is open/, but the command succeeded: {"gaps":[],"froze":true,"state":"BREAKS","breaks":1,"waiting":0,"replayed":false,"new_breaks":1,"comparison_id":"<uuid>"}
+```
+
+## U1024 — Word of any failure keeps every statement waiting that names the payment
+
+Mirrors the foundation's control: Operational controls: "ingest every available statement period within one business day".
+
+Edits:
+
+- `vr_api.compare_statement: WHERE l.statement_id = s.statement_id /* UNSAFE */)`
+
+Probe `tests/postgres/set-aside.test.ts` › keeps only the statement waiting that shows its money back: **failed**
+
+```text
+Error [KernelError]: compare_statement: VR412 evidence of <uuid>, which this statement shows, is open and no answer to it is kept: recognize_observation comes before the comparison
+```
+
+## U1025 — A statement that shows the return of a payment is compared before the books have the payment
+
+Mirrors the foundation's control: Execution protocol, T3: "Out-of-order observations are evidence, not last-write-wins status updates.".
+
+Edits:
+
+- `vr_api.compare_statement: WHERE false /* UNSAFE */ LIMIT 1;`
+
+Probe `tests/postgres/processor.test.ts` › and one that was executed and came back before anybody said so: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /shows the return of payment .* the processor is asked before the comparison/, but the command succeeded: {"taken":[{"observation_id":"<uuid>","assertion":"PREFUND_RECEIPT","outcome":"ACTED"},{"observation_id":"<uuid>","assertion":"EXECUTION_REVERSAL","outcome":"WAITS","refused":{"code":"VR412","message":"a payment in state PROCESSING has no recognised execution; its execution evidence is recognised first"}},{"observation_id":"<uuid>
+```
+
+## U1026 — The worker does not ask about a payment whose return is all that the statement shows
+
+Mirrors the foundation's control: Execution protocol, T3: "Out-of-order observations are evidence, not last-write-wins status updates.".
+
+Edits:
+
+- `modules/execution/evidence.ts: of [] as typeof returned /* UNSAFE */)`
+
+Probe `tests/postgres/processor.test.ts` › and one that was executed and came back before anybody said so: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: The input did not match the regular expression /no answer/. Input:
+
+'KernelError: compare_statement: VR412 this statement shows the return of payment <uuid>, whose execution the books do not have and no line shows: the processor is asked before the comparison'
+```
+
+## U1027 — Money is still set aside although the books have the debit
+
+Mirrors the foundation's control: Financial specification: "An external available balance that already excludes a known reservation must not be reduced by that same reservation twice".
+
+Edits:
+
+- `vr.set_aside_held: /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › a payment that is executed after it failed: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+
++ [
++   {
++     amount: null,
++     direction: null,
++     event_type: null,
++     kind: 'MISSING',
++     line_no: null,
++     movement_ref: 'aside-<id>',
++     recorded_amount: 300,
++     recorded_direction: 'CREDIT',
++     recorded_event_type: 'SET_ASIDE_RETURNED',
+```
+
+## U1028 — The merchant is not told that the money of a payment that failed is not back
+
+Mirrors the foundation's control: Financial specification: "An external available balance that already excludes a known reservation must not be reduced by that same reservation twice".
+
+Edits:
+
+- `vr.set_aside_in: AND false /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › if the payment failed and the money does not come back, it is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    '700',
++   '0'
+-   '300'
+  ]
+```
+
+## U1029 — The merchant is not told of money that was missing before
+
+Mirrors the foundation's control: Financial specification: "An external available balance that already excludes a known reservation must not be reduced by that same reservation twice".
+
+Edits:
+
+- `vr.set_aside_in: WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › if the payment failed and the money does not come back, it is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the claim is whole again, and the balance is still without it
++ actual - expected
+
+  [
+    '700',
++   '0'
+-   '300'
+  ]
+```
+
+## U1030 — What is set aside is told as of now, and the balance as of its statement
+
+Mirrors the foundation's control: Financial specification: "An external available balance that already excludes a known reservation must not be reduced by that same reservation twice".
+
+Edits:
+
+- `vr.set_aside_in: , 'infinity' /* UNSAFE */) h`
+
+Probe `tests/postgres/set-aside.test.ts` › is told as of the statement that the balance is from: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    '700',
++   '500'
+-   '300'
+  ]
+```
+
+## U1031 — A payment is not told of a line about it that nothing explains
+
+Mirrors the foundation's control: Merchant-visible exceptions: "an API view must surface the conflict".
+
+Edits:
+
+- `vr.set_aside_claims: WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: The input did not match the regular expression /^PROCESSING, CONFLICT: INVESTIGATE, /. Input:
+
+'PROCESSING, PENDING: AWAIT_RESULT, 101 set aside'
+```
+
+## U1032 — A payment that failed may be paid again while its money is missing
+
+Mirrors the foundation's control: Merchant-visible exceptions: "an API view must surface the conflict".
+
+Edits:
+
+- `vr.set_aside_claims: WHERE false /* UNSAFE */ AND`
+
+Probe `tests/postgres/set-aside.test.ts` › if the payment failed and the money does not come back, it is missing: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'NOT_EXECUTED, MATCHED: NEW_PAYMENT, 300 set aside'
+- 'NOT_EXECUTED, CONFLICT: INVESTIGATE, 300 set aside'
+```
+
+## U1033 — A payment is not told of a line in the statement of another account
+
+Mirrors the foundation's control: Merchant-visible exceptions: "an API view must surface the conflict".
+
+Edits:
+
+- `vr.payment_accounts: WHERE false /* UNSAFE */`
+
+Probe `tests/postgres/set-aside.test.ts` › money that another account of the merchant is without: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    null,
++   'PROCESSING, PENDING: AWAIT_RESULT, 0 set aside'
+-   'PROCESSING, CONFLICT: INVESTIGATE, 0 set aside'
+  ]
+```
+
+## U1034 — The queue does not look at the lines about money set aside
+
+Mirrors the foundation's control: Product architecture: "Operations home is a work queue prioritized by financial exposure and required action, then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.next_step: WHERE false /* UNSAFE */ AND x.tenant_id = i.tenant_id`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: NOT_SENT: gateway AWAIT_DISPATCH, and the status of the payment says something else
++ actual - expected
+
++ 'AWAIT_DISPATCH'
+- 'INVESTIGATE'
+```
+
+## U1035 — An execution counts as confirmed although its money came back
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.statements_say: WHEN false /* UNSAFE */ AND EXISTS (`
+
+Probe `tests/postgres/set-aside.test.ts` › a payment that was executed, and whose money came back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected "actual" not to be strictly deep-equal to:
+
+{
+  accepted: {
+    amount: '300',
+    orders: 1
+  },
+  cancelled: {
+    amount: '0',
+    orders: 0
+  },
+  contradicted: {
+    amount: '0',
+    orders: 0
+```
+
+## U1036 — The figures do not look for executions whose money came back
+
+Mirrors the foundation's control: State machines: "a payment is not reduced to one misleading green status".
+
+Edits:
+
+- `vr.contradicted_executions: AND false /* UNSAFE */)) i,`
+
+Probe `tests/postgres/set-aside.test.ts` › a payment that was executed, and whose money came back: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected "actual" not to be strictly deep-equal to:
+
+{
+  accepted: {
+    amount: '300',
+    orders: 1
+  },
+  cancelled: {
+    amount: '0',
+    orders: 0
+  },
+  contradicted: {
+    amount: '0',
+    orders: 0
+```
+
+## U1037 — A payment that two lines name is found twice
+
+Mirrors the foundation's control: Financial specification: "recorded once per **distinct external financial line**".
+
+Edits:
+
+- `vr.payments_named: SELECT /* UNSAFE */ CASE`
+
+Probe `tests/postgres/set-aside.test.ts` › a line that no payment explains is a difference: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the comparison of the statement from <time> version 1 differs from the whole account
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      amount: 99,
+      direction: 'CREDIT',
+      event_type: 'SET_ASIDE_RETURNED',
+...
+    {
++     amount: 99,
++     direction: 'CREDIT',
++     event_type: 'SET_ASIDE_RETURNED',
+```
+
+## U1038 — A line in the statement of another account counts for the payment
+
+Mirrors the foundation's control: Financial specification: "An external available balance that already excludes a known reservation must not be reduced by that same reservation twice".
+
+Edits:
+
+- `vr.set_aside_held: /* UNSAFE */ AND`
+
+Probe `tests/postgres/set-aside.test.ts` › money that another account of the merchant is without: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    null,
++   'PROCESSING, CONFLICT: INVESTIGATE, 300 set aside'
+-   'PROCESSING, CONFLICT: INVESTIGATE, 0 set aside'
+  ]
+```
+
+## U1039 — The payments that failed are found by reading every payment of the account
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.execution_instruction_failed`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, and a payment the statements around it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: these commands of the big merchant read more than a thousand rows of these tables
++ actual - expected
+
+  [
+    'approve_unfreeze statement',
+    'approve_unfreeze statement_comparison',
++   'compare_statement execution_instruction',
+    'propose_unfreeze statement',
+    'propose_unfreeze statement_comparison'
+  ]
+```
+
+## U1040 — What was set aside for a payment is found by reading every line of the merchant
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.statement_line_set_aside`
+
+Probe `tests/postgres/bounded-reads.test.ts` › a comparison reads its own period, and a payment the statements around it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: these commands of the big merchant read more than a thousand rows of these tables
++ actual - expected
+
+  [
++   'accept_payout statement_line',
+    'approve_unfreeze statement',
+    'approve_unfreeze statement_comparison',
++   'authorize_send statement_line',
++   'commit_dispatch statement_line',
++   'merchant_position statement_line',
++   'payment_status statement_line',
+    'propose_unfreeze statement',
+    'propose_unfreeze statement_comparison'
+  ]
+```
+
+## U1041 — Whether a payment has left is asked of its movements and its reports, and not of what was set aside for it
+
+Mirrors the foundation's control: Major workflows, unknown execution: "manual reissue blocked without proof".
+
+Edits:
+
+- `vr.payment_moved: AND false) /* UNSAFE: nobody looks there */`
+
+Probe `tests/postgres/set-aside.test.ts` › for a payment on its way it is explained and nothing is posted: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /reported for this payment already: it is not sent/, but the command succeeded: {"payload":{"amount":"300","method":"MTN_MOMO_GH","fee_cap":"0","asset_id":"FIAT:GHS","direction":"PAYOUT","integration":"fake-processor/v1/test-pack","perimeter_id":"<uuid>","instruction_id":"<uuid>","beneficiary_digest":"<hex>","authorization_epoch":1,"original_movement_ref":nul
+```
+
+## U1042 — The queue of work is compiled before it runs, by a server that does so with costly queries
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr_api.work_queue: -- UNSAFE: the server knows best what to compile`
+
+Probe `tests/postgres/bounded-reads.test.ts` › has one plan for all values: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a server with LLVM would compile this one each time, if it expects a high cost: a migration that writes it again has to say it, as 0067 does
++ actual - expected
+
++ [
++   'vr_api.work_queue(integer,integer,integer,integer)'
++ ]
+- []
 ```

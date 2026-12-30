@@ -259,7 +259,7 @@ export function down(): void {
   rmSync(STATE_FILE, { force: true });
 }
 
-async function waitForServer(state: DbState, timeoutMs = 90_000): Promise<string> {
+async function waitForServer(state: DbState, timeoutMs = 90_000): Promise<Pick<DbState, 'serverVersion' | 'compiles'>> {
   const deadline = Date.now() + timeoutMs;
   let last: unknown;
   while (Date.now() < deadline) {
@@ -269,9 +269,9 @@ async function waitForServer(state: DbState, timeoutMs = 90_000): Promise<string
     });
     try {
       await client.connect();
-      const r = await client.query<{ v: string }>("SELECT current_setting('server_version') AS v");
+      const r = await client.query<{ v: string; jit: boolean }>("SELECT current_setting('server_version') AS v, pg_jit_available() AS jit");
       await client.end();
-      return r.rows[0]?.v ?? 'unknown';
+      return { serverVersion: r.rows[0]?.v ?? 'unknown', compiles: r.rows[0]?.jit };
     } catch (err) {
       last = err;
       await client.end().catch(() => undefined);
@@ -296,14 +296,14 @@ export async function up(): Promise<DbState> {
   try {
     if (engine === 'native') await upNative(state);
     else upDocker(state);
-    state.serverVersion = await waitForServer(state);
+    Object.assign(state, await waitForServer(state));
     writeState(state);
     await bootstrap(state);
     const applied = await migrate({
       host: state.host, port: state.port, database: state.database, user: 'vr_migrator', password: state.migratorPassword,
     });
-    console.log(`PostgreSQL ${state.serverVersion} on ${HOST}:${PORT} (${engine === 'native' ? 'RAM disk' : 'tmpfs'}); `
-      + `applied ${applied.applied.length} migrations`);
+    console.log(`PostgreSQL ${state.serverVersion} on ${HOST}:${PORT} (${engine === 'native' ? 'RAM disk' : 'tmpfs'}), `
+      + `${state.compiles ? 'which compiles costly queries' : 'without a compiler for queries'}; applied ${applied.applied.length} migrations`);
     return state;
   } catch (err) {
     down();

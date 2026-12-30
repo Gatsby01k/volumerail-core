@@ -201,11 +201,19 @@ async function settle(m: Merchant): Promise<void> {
   await pages(w, 'SETTLEMENT');
 }
 
-/** What the books have and no statement has shown yet, as the processor shows it. */
+/** What the books have and no statement has shown yet, as a processor shows it that takes the money when the request arrives (0066):
+ *  an execution is the line that took it, and a payment that failed has two. */
 async function unshown({ w, db }: Merchant): Promise<StatementLine[]> {
   return (await db.query<StatementLine & { related_ref: string | null }>(
-    `SELECT r.movement_ref, r.event_type, r.direction, r.amount::text, r.related_ref FROM vr.recorded_movement r
+    `SELECT r.movement_ref, CASE r.event_type WHEN 'EXECUTED' THEN 'SET_ASIDE' ELSE r.event_type END AS event_type, r.direction,
+            r.amount::text, r.related_ref FROM vr.recorded_movement r
       WHERE r.perimeter_id = $1 AND NOT EXISTS (SELECT 1 FROM vr.statement_line l WHERE l.movement_ref = r.movement_ref)
+      UNION ALL
+     SELECT k.name || i.provider_execution_id, k.event_type, k.direction, i.amount::text, i.provider_execution_id::text
+       FROM vr.execution_instruction i, (VALUES ('aside-', 'SET_ASIDE', 'DEBIT'), ('back-', 'SET_ASIDE_RETURNED', 'CREDIT')) k (name, event_type, direction)
+      WHERE i.book_id = $2 AND i.state = 'NO_EXECUTION_PROVEN'
+        AND NOT EXISTS (SELECT 1 FROM vr.statement_line l WHERE l.tenant_id = i.tenant_id AND l.related_ref = i.provider_execution_id::text
+                                                           AND l.event_type IN ('SET_ASIDE', 'SET_ASIDE_RETURNED'))
       UNION ALL
      SELECT 'sent-' || o.obligation_id, 'SETTLEMENT', 'DEBIT', o.amount::text, o.obligation_id::text FROM vr.obligation o
       WHERE o.book_id = $2 AND NOT EXISTS (SELECT 1 FROM vr.statement_line l
@@ -588,14 +596,18 @@ describe('what a command reads', () => {
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [], 'an acceptance reads more than a thousand rows');
   });
 
-  test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT', async () => {
+  test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT, and no server '
+     + 'compiles it', async () => {
     const functions = async (where: string) => (await admin.query<{ name: string }>(
       `SELECT p.oid::regprocedure::text AS name FROM pg_proc p WHERE ${where} ORDER BY 1`)).rows.map((x) => x.name);
-    assert.deepEqual(await functions(`(p.pronamespace = 'vr_api'::regnamespace
+    const without = (settings: string) => functions(`(p.pronamespace = 'vr_api'::regnamespace
         OR p.oid IN (SELECT t.tgfoid FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
                       WHERE c.relnamespace = 'vr'::regnamespace AND t.tgdeferrable AND NOT t.tgisinternal))
-       AND (p.proconfig @> ARRAY['plan_cache_mode=force_generic_plan', 'enable_seqscan=off', 'enable_bitmapscan=off']) IS NOT TRUE`), [],
-    'a migration that writes one of these again has to say it again, as 0054 does');
+       AND (p.proconfig @> ARRAY[${settings}]) IS NOT TRUE`);
+    assert.deepEqual(await without(`'plan_cache_mode=force_generic_plan', 'enable_seqscan=off', 'enable_bitmapscan=off'`), [],
+      'a migration that writes one of these again has to say it again, as 0054 does');
+    assert.deepEqual(await without(`'jit=off'`), [],
+      'a server with LLVM would compile this one each time, if it expects a high cost: a migration that writes it again has to say it, as 0067 does');
     assert.deepEqual(await functions(`p.proconfig @> ARRAY['plan_cache_mode=force_custom_plan']`),
       ['vr.payout_velocity_used(uuid,timestamp with time zone)'], 'only the window of the payouts is planned for its own beginning');
   });

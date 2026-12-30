@@ -50,6 +50,8 @@ const LINES = new Map<unknown, { event: StatementLine['event_type']; direction: 
   ['COLLECTION', { event: 'COLLECTION_CREDIT', direction: 'CREDIT' }],
   ['COLLECTION_FEE', { event: 'COLLECTION_FEE', direction: 'DEBIT', related: 'relatedId' }],
   ['PAYOUT', { event: 'EXECUTED', direction: 'DEBIT', related: 'payoutId' }],
+  ['RESERVE', { event: 'SET_ASIDE', direction: 'DEBIT', related: 'payoutId' }],
+  ['RESERVE_RETURN', { event: 'SET_ASIDE_RETURNED', direction: 'CREDIT', related: 'payoutId' }],
   ['PAYOUT_FEE', { event: 'FEE', direction: 'DEBIT', related: 'payoutId' }],
   ['PAYOUT_RETURN', { event: 'EXECUTION_REVERSAL', direction: 'CREDIT', related: 'relatedId' }],
   ['SETTLEMENT', { event: 'SETTLEMENT', direction: 'DEBIT', related: 'relatedId' }],
@@ -165,11 +167,15 @@ export class FakeProcessorV1 implements Adapter {
       const related = kind.related && text(r[kind.related]);
       lines.push({ movement_ref, event_type: kind.event, direction: kind.direction, amount, occurred_at: text(r.time),
                    ...(related ? { related_ref: related } : {}) });
-      // That a settlement left says nothing of its arrival: for that the kernel asks the bank.
-      if (kind.event === 'SETTLEMENT') continue;
+      // That a settlement left says nothing of its arrival: for that the kernel asks the bank. That the money of a payment was
+      // set aside says nothing of its end.
+      if (kind.event === 'SETTLEMENT' || kind.event === 'SET_ASIDE') continue;
+      // It gives the money back when a payment has failed. For the books that is the end of the payment, and no movement.
+      const assertion = kind.event === 'SET_ASIDE_RETURNED' ? 'NO_EXECUTION' : kind.event;
+      const moved = assertion === 'NO_EXECUTION' ? { amount: null, movement_ref: null } : { amount, movement_ref };
       observations.push({
-        source: 'STATEMENT', message_id: `line:${sha256(raw)}`, assertion: kind.event, account_ref, asset_id: this.o.asset,
-        amount, movement_ref, provider_execution_id: typeof r.payoutId === 'string' ? r.payoutId : null,
+        source: 'STATEMENT', message_id: `line:${sha256(raw)}`, assertion, account_ref, asset_id: this.o.asset, ...moved,
+        provider_execution_id: typeof r.payoutId === 'string' ? r.payoutId : null,
         related_movement_ref: typeof r.relatedId === 'string' ? r.relatedId : null,
         payer_ref: kind.event === 'COLLECTION_CREDIT' ? sha256(text(r.payer)) : null, raw_hash: sha256(raw), authenticity: 'VERIFIED',
       });

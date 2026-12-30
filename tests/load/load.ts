@@ -10,7 +10,7 @@ import { setTimeout as timer } from 'node:timers/promises';
 import type pg from 'pg';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
 import { EvidenceWorker } from '../../modules/execution/evidence.ts';
-import { send, type DispatchStore } from '../../modules/execution/sender.ts';
+import { send, type DispatchStore, type LastKey } from '../../modules/execution/sender.ts';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import { deliverOnce } from '../../modules/notifications/worker.ts';
 import { FakeProcessor, type Course, type Delivery } from '../contract/fake-processor.ts';
@@ -68,17 +68,18 @@ const course = (n: number): Course => (n % 25 === 7 ? { payment: 'rejected' } : 
 export const at = (sorted: number[], share: number): number => sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * share) - 1)] ?? 0;
 
 class Notes implements DispatchStore {
-  private readonly keys = new Map<string, { key: string; used: boolean }>();
+  private readonly keys = new Map<string, LastKey>();
   async keep(): Promise<void> { /* no sender dies here */ }
-  async lastKey(i: string): Promise<{ key: string; used: boolean } | null> { return this.keys.get(i) ?? null; }
+  async lastKey(i: string): Promise<LastKey | null> { return this.keys.get(i) ?? null; }
   async writeKey(i: string, key: string, last: string | null): Promise<boolean> {
-    if ((this.keys.get(i)?.key ?? null) !== last) return false;
-    this.keys.set(i, { key, used: false });
+    const before = this.keys.get(i);
+    if ((before?.key ?? null) !== last) return false;
+    this.keys.set(i, { key, used: false, left: before?.left ?? false });
     return true;
   }
   async useKey(i: string, key: string): Promise<boolean> {
     const k = this.keys.get(i)!;
-    return k.key === key && !k.used && (k.used = true);
+    return k.key === key && !k.used && (k.used = k.left = true);
   }
 }
 

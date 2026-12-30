@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { verifySignature } from '../../modules/notifications/signature.ts';
 import type {
-  Adapter, Answer, Arrival, Assertion, Http, Instruction, Observation, StatementExport, StatementLine,
+  Adapter, Answer, Arrival, Assertion, Http, HttpAnswer, Instruction, Observation, PlayerRequest, StatementExport, StatementLine,
 } from '../../modules/execution/adapter.ts';
 
 const sha256 = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex');
@@ -43,6 +43,10 @@ const text = (v: unknown): string => {
   if (typeof v !== 'string' || v === '') throw new Error('the processor left out a field that this message needs');
   return v;
 };
+/** The request that a credit answers. The account may take payments that nobody asked for through the kernel, and such a name means
+ *  nothing to it. */
+const ours = (v: unknown): string | null =>
+  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v) ? v : null;
 
 /** A line of a statement: what the kernel calls it, which way the money went, and what it refers to. */
 const LINES = new Map<unknown, { event: StatementLine['event_type']; direction: 'CREDIT' | 'DEBIT'; related?: 'payoutId' | 'relatedId' }>([
@@ -64,6 +68,8 @@ export interface FakeProcessorOptions {
   asset: 'FIAT:GHS';
   /** The keys that callbacks may be signed with, by their id; two during a rotation. */
   keys: ReadonlyMap<string, string | Buffer>;
+  /** Whom the processor has to ask, by the SHA-256 that stands for the player in the kernel. */
+  players?: ReadonlyMap<string, string>;
   now?: () => Date;
 }
 
@@ -91,12 +97,24 @@ export class FakeProcessorV1 implements Adapter {
       maxFee: toMajor(i.fee_cap), recipient: i.beneficiary_digest, method: i.method,
       ...(i.original_movement_ref === null ? {} : { refundOf: i.original_movement_ref }),
     });
-    const a = await this.http.request({ method: 'POST', path: '/v1/payouts', body });
-    // Only the processor's own word that it has this request. A refusal is no proof that the payment will never be
-    // executed, and an error may come from anywhere on the way.
+    return this.taken(await this.http.request({ method: 'POST', path: '/v1/payouts', body }), 'payoutId', i.provider_execution_id);
+  }
+
+  async askPlayer(r: PlayerRequest): Promise<Arrival> {
+    if (r.integration !== this.integration) throw new Error('this request was written for another integration');
+    if (r.asset_id !== this.o.asset) throw new Error('this request is in another currency');
+    const payer = this.o.players?.get(r.payer_ref);
+    if (payer === undefined) throw new Error('nobody has told this adapter who the player is');
+    const body = JSON.stringify({ requestId: r.provider_execution_id, amount: toMajor(r.amount), currency: this.currency, payer,
+                                  method: r.method, until: r.open_until });
+    return this.taken(await this.http.request({ method: 'POST', path: '/v1/requests', body }), 'requestId', r.provider_execution_id);
+  }
+
+  /** Only the processor's own word that it has this request. A refusal is no proof that the payment will never be
+   *  executed or the player never asked, and an error may come from anywhere on the way. */
+  private taken(a: HttpAnswer, name: 'payoutId' | 'requestId', id: string): Arrival {
     const said = a.status === 200 || a.status === 202 ? parse(a.body) : null;
-    return said?.payoutId === i.provider_execution_id && (said.status === 'ACCEPTED' || said.status === 'DUPLICATE_IGNORED')
-      ? 'ACKNOWLEDGED' : 'UNKNOWN';
+    return said?.[name] === id && (said.status === 'ACCEPTED' || said.status === 'DUPLICATE_IGNORED') ? 'ACKNOWLEDGED' : 'UNKNOWN';
   }
 
   received(headers: Readonly<Record<string, string>>, body: string): Observation[] {
@@ -129,6 +147,14 @@ export class FakeProcessorV1 implements Adapter {
     if (said.status !== 'RELEASED') return { found: true, observations: [] };
     return { found: true, observations: this.facts({ ...said, type: 'collection.released' }, `query:${sha256(a.body)}`, 'STATUS_QUERY',
                                                    a.body, 'VERIFIED') };
+  }
+
+  async queryRequest(providerExecutionId: string): Promise<Answer> {
+    const a = await this.http.request({ method: 'GET', path: `/v1/requests/${encodeURIComponent(providerExecutionId)}` });
+    const said = a.status === 200 ? parse(a.body) : null;
+    if (said?.requestId !== providerExecutionId) return { found: false, observations: [] };
+    return { found: true,
+             observations: this.facts({ ...said, type: 'request' }, `query:${sha256(a.body)}`, 'STATUS_QUERY', a.body, 'VERIFIED') };
   }
 
   async statement(from: string, to: string): Promise<StatementExport> {
@@ -189,7 +215,8 @@ export class FakeProcessorV1 implements Adapter {
     };
   }
 
-  /** The facts in a message about one payment or one credit. COMPLETED and FAILED are the only ends of a payment. */
+  /** The facts in a message about one payment, one credit or one request to a player. COMPLETED and FAILED are the only ends of a payment;
+   *  PAID, DECLINED and EXPIRED those of a request. */
   private facts(m: Json, name: string, source: 'CALLBACK' | 'STATUS_QUERY', raw: string, authenticity: Observation['authenticity']):
     Observation[] {
     const facts: Observation[] = [];
@@ -223,8 +250,19 @@ export class FakeProcessorV1 implements Adapter {
         add('PREFUND_RECEIPT', { amount: toMinor(m.amount), movement_ref: text(m.movementId) });
         break;
       case 'collection':
-        add('COLLECTION_CREDIT', { amount: toMinor(m.amount), movement_ref: text(m.movementId), payer_ref: sha256(text(m.payer)) });
+        add('COLLECTION_CREDIT', { amount: toMinor(m.amount), movement_ref: text(m.movementId), payer_ref: sha256(text(m.payer)),
+                                   provider_execution_id: ours(m.requestId) });
         break;
+      case 'request': {
+        const provider_execution_id = ours(m.requestId);
+        if (m.status === 'PAID') {
+          add('COLLECTION_CREDIT', { amount: toMinor(m.amount), movement_ref: text(m.movementId), payer_ref: sha256(text(m.payer)),
+                                     provider_execution_id });
+        } else if ((m.status === 'DECLINED' || m.status === 'EXPIRED') && provider_execution_id !== null) {
+          add('NO_EXECUTION', { provider_execution_id });
+        }
+        break;
+      }
       case 'collection.released': {
         // The fee first: once the money can be spent, a fee that nobody knew of may find it gone.
         const about = { related_movement_ref: text(m.movementId) };

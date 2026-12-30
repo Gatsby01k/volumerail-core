@@ -11,17 +11,18 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, anotherAccount, apiKey, approveBatch, approveDestination, assertBookIntegrity, behindTheTriggers, collect, collectionFee,
-  collectionStatement, commitBatch, commitSettlement, compareStatement, copyDatabase, dispatch, dropDatabase, executed, exportStatement, fee,
-  financeFor, merchantWorld, notExecuted, observe, payout, prefund, proposeBatch, proposeReturn, provisioner, readJson, rejectsWith, releaseEvidence,
-  reportSettlementReturn, resume, returnSettlement, settleTo, sha, sleep, uid, waitsForLock, type Accepted, type Exported, type FinancePair, type MerchantWorld, type Page,
-  type Proposed, type StatementLine, type ToldOfCollection, type ToldOfSettlement,
+  admin, adminFor, anotherAccount, apiKey, approveBatch, approveDestination, askPlayer, assertBookIntegrity, behindTheTriggers, collect,
+  collectionFee, collectionStatement, commitBatch, commitSettlement, compareStatement, copyDatabase, dispatch, dropDatabase, executed,
+  exportStatement, fee, financeFor, merchantWorld, notExecuted, observe, payout, prefund, proposeBatch, proposeReturn, provisioner, readJson,
+  rejectsWith, releaseEvidence, reportSettlementReturn, resume, returnSettlement, settleTo, sha, sleep, uid, waitsForLock, type Accepted, type Asked,
+  type Exported, type FinancePair, type MerchantWorld, type Page, type Proposed, type StatementLine, type ToldOfCollection, type ToldOfSettlement,
 } from './harness.ts';
 
 type Words = Record<string, string>;
-const CONTRACT = readJson<Record<'page' | 'order' | 'collection' | 'settlement' | 'collection_status' | 'settlement_status' | 'settlement_line'
+const CONTRACT = readJson<Record<'page' | 'order' | 'collection' | 'settlement' | 'request' | 'collection_status' | 'settlement_status' | 'settlement_line'
   | 'reconciliation_status', Words>>('contracts/merchant-lists.json');
-const LINES: Record<string, Words> = { PAYOUT: CONTRACT.order, REFUND: CONTRACT.order, COLLECTION: CONTRACT.collection, SETTLEMENT: CONTRACT.settlement };
+const LINES: Record<string, Words> = { PAYOUT: CONTRACT.order, REFUND: CONTRACT.order, COLLECTION: CONTRACT.collection, SETTLEMENT: CONTRACT.settlement,
+                                       REQUEST: CONTRACT.request };
 
 /** An answer says what the contract says that it does, no less and no more. */
 const says = (answer: object, ...words: Words[]): void =>
@@ -46,7 +47,7 @@ async function all(w: MerchantWorld, kind: string, size: number, between: () => 
     says(page, CONTRACT.page);
     for (const x of page.payments) {
       says(x, LINES[kind]!);
-      const id = (x.order_id ?? x.collection_id ?? x.batch_id) as string;
+      const id = (x.order_id ?? x.collection_id ?? x.batch_id ?? x.intent_id) as string;
       assert.ok(!shown.includes(id), 'a payment is shown twice');
       shown.push(id);
     }
@@ -296,6 +297,49 @@ describe('the payments of an account', { concurrency: 4 }, () => {
     for (const book of [w.book, second.book]) await assertBookIntegrity(book);
   });
 
+  test('what players were asked for is a list of its own (0073): each request once, the newest first, with what its own answer says', async () => {
+    const w = await merchantWorld();
+    const asked: Asked[] = [];
+    for (let i = 0; i < 7; i++) asked.push(await askPlayer(w, { amount: String(100 + i) }));
+    // Three of one moment, as above.
+    await behindTheTriggers(`UPDATE vr.collection_intent i SET created_at = (SELECT x.created_at FROM vr.collection_intent x WHERE x.intent_id = $1)
+                              WHERE i.intent_id = ANY ($2)`, [asked[3]!.intent_id, [asked[2]!.intent_id, asked[4]!.intent_id]]);
+    const [paid, back, refused, lost] = asked as [Asked, Asked, Asked, Asked];
+    for (const x of [paid, refused, lost]) await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+    await w.recon.call('recognize_collection', [await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '90', movementRef: `collection-${uid()}`,
+                                                                   payerRef: paid.payer, providerExecutionId: paid.provider_execution_id })]);
+    await w.api.call('cancel_collection', [back.intent_id]);
+    await notExecuted(w, refused.provider_execution_id);
+    await w.gateway.call('record_collection_outcome', [lost.intent_id, 'UNKNOWN']);
+    const whole = (await admin.query<{ intent_id: string }>('SELECT intent_id FROM vr.collection_intent WHERE perimeter_id = $1 ORDER BY created_at DESC, '
+      + 'intent_id DESC', [w.perimeter])).rows.map((r) => r.intent_id);
+    for (const size of [1, 2, 3, 7, 100]) assert.deepEqual(await all(w, 'REQUEST', size), whole, `${size} on a page`);
+    const late = await askPlayer(w, { seconds: 1 });
+    await sleep(1_100);
+    whole.unshift(late.intent_id);
+    const came: string[] = [];
+    assert.deepEqual(await all(w, 'REQUEST', 3, async () => { came.push((await askPlayer(w)).intent_id); }), whole);
+    assert.deepEqual(await all(w, 'REQUEST', 3), [...came, ...whole]);
+    const { payments } = await w.api.call<Page>('merchant_payments', [w.book, 'REQUEST']);
+    const shown = (x: Asked) => payments.filter((p) => p.intent_id === x.intent_id)
+      .map((p) => [p.status, p.received, p.differs, p.may_still_arrive, p.next_action]);
+    assert.deepEqual([paid, back, refused, lost, asked[6]!].flatMap(shown), [['PAID', '90', ['AMOUNT'], false, 'CHECK_PAYMENT'],
+      ['CANCELLED', '0', [], false, 'ASK_AGAIN'], ['NOT_PAID', '0', [], false, 'ASK_AGAIN'], ['UNKNOWN', '0', [], true, 'INVESTIGATE'],
+      ['ACCEPTED', '0', [], true, 'AWAIT_DISPATCH']]);
+    assert.deepEqual(shown(late), [['NOT_ASKED', '0', [], false, 'ASK_AGAIN']], 'its time is over, and the gateway has not come to it');
+    // One account of the caller's own merchant, and a place that this list has.
+    const [second, stranger] = [await anotherAccount(w, { asset: 'FIAT:PEN' }), await merchantWorld()];
+    assert.deepEqual([await all(second, 'REQUEST', 10), await all(stranger, 'REQUEST', 10)], [[], []]);
+    const there = await askPlayer(second);
+    assert.deepEqual([await all(second, 'REQUEST', 10), await all(w, 'REQUEST', 100)], [[there.intent_id], [...came, ...whole]]);
+    const theirs = await askPlayer(stranger);
+    const credit = (await w.api.call<Page>('merchant_payments', [w.book, 'COLLECTION'])).payments[0]!.collection_id;
+    for (const id of [there.intent_id, theirs.intent_id, credit]) {
+      await rejectsWith(w.api.call('merchant_payments', [w.book, 'REQUEST', id]), 'VR403', /goes on after is not in this list/);
+    }
+    for (const book of [w.book, second.book]) await assertBookIntegrity(book);
+  });
+
   test('a payment whose money is disputed is marked, and what came back of one is told', async () => {
     const w = await merchantWorld();
     const f = await financeFor(w.tenant);
@@ -334,7 +378,7 @@ describe('who may ask, and for what', { concurrency: 3 }, () => {
       await rejectsWith(stranger.api.call('merchant_payments', [book, 'COLLECTION']), 'VR403', / account is not in the caller's scope/);
     }
     for (const args of [[w.book, 'PREFUND'], [w.book, null], [w.book, 'PAYOUT', null, 0], [w.book, 'PAYOUT', null, 101], [w.book, 'PAYOUT', null, null]]) {
-      await rejectsWith(w.api.call('merchant_payments', args), 'VR422', /one answer lists 1-100 payouts, refunds, collections or settlements/);
+      await rejectsWith(w.api.call('merchant_payments', args), 'VR422', /one answer lists 1-100 payouts, refunds, collections, settlements or requests/);
     }
     // The page goes on after a payment of this list: not after one of another list, of another merchant or of nobody.
     for (const [kind, after] of [['PAYOUT', c.collectionId], ['COLLECTION', s.batch_id], ['SETTLEMENT', c.collectionId], ['REFUND', theirs.order_id],

@@ -12,7 +12,8 @@
 // Two more are about statements. In one an account has fifteen hundred periods behind it, and a thousand others have statements of
 // the same days, when a statement is compared and when a payment is made. In the other the processor gives the lines of five
 // hundred accounts the same names. In one PostgreSQL last looked at the payments when none was open. And in one eleven hundred payments
-// wait for each step of a gateway, which is told of sixteen of them, behind three hundred that it has to wait for.
+// wait for each step of a gateway, which is told of sixteen of them, behind three hundred that it has to wait for. So do the requests to
+// players in another.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
@@ -21,13 +22,13 @@ import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kerne
 import { moment, repeat, type Span } from './history.ts';
 import { Reads } from './reads.ts';
 import {
-  admin, adminFor, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary, bound,
-  collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout,
-  exportStatement, fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS,
-  person, prefund, proposeBatch, proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination,
-  proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, recognize,
-  recordGroup, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, type Accepted, type Compared, type GatewayWork,
-  type MerchantWorld, type OpenQuestions, type Page, type Proposed, type StatementLine,
+  admin, adminFor, askPlayer, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary,
+  bound, collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout, exportStatement,
+  fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund, proposeBatch,
+  proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits,
+  proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, provisioner, recognize, recordGroup, reportReturn, reportSettlementReturn,
+  saidAgain, scalar, sha, sleep, uid, timeOver, type Accepted, type BookOfWork, type Compared, type GatewayWork, type MerchantWorld,
+  type OpenQuestions, type Page, type Proposed, type RequestWork, type StatementLine,
 } from './harness.ts';
 
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
@@ -145,8 +146,21 @@ async function pay(m: Merchant): Promise<void> {
   await asked(refund);
   await w.api.call('collection_status', [c.collectionId]);
   for (const name of [refund.provider_execution_id, c.movementRef, refund.order_id]) await w.api.call('find_payments', [name]);
+  // Three players are asked: one pays, one does not, and the merchant changes its mind about the third.
+  const [pays, refuses, spared] = [await askPlayer(w), await askPlayer(w), await askPlayer(w)];
+  await w.api.call('cancel_collection', [spared.intent_id]);
+  for (const x of [pays, refuses]) {
+    await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+    await w.gateway.call('record_collection_outcome', [x.intent_id, 'ACKNOWLEDGED']);
+  }
+  await w.recon.call('recognize_collection', [await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '100', movementRef: `collection-${uid()}`,
+                                                                 payerRef: pays.payer, providerExecutionId: pays.provider_execution_id })]);
+  await notExecuted(w, refuses.provider_execution_id);
+  for (const x of [pays, refuses, spared]) await w.api.call('collection_intent_status', [x.intent_id]);
+  for (const name of [pays.provider_execution_id, refuses.intent_id]) await w.api.call('find_payments', [name]);
+  await w.api.call('payment_figures', lastYear());
   // The first page, the next one and the last one of each list.
-  for (const kind of ['PAYOUT', 'REFUND', 'COLLECTION']) await pages(w, kind);
+  for (const kind of ['PAYOUT', 'REFUND', 'COLLECTION', 'REQUEST']) await pages(w, kind);
 }
 
 /** The pages of a list: three payments a page, and at most three pages. */
@@ -154,7 +168,8 @@ async function pages(w: MerchantWorld, kind: string): Promise<void> {
   for (let n = 0, after: unknown = null; n < 3; n++) {
     const { payments, more } = await w.api.call<Page>('merchant_payments', [w.book, kind, after, 3]);
     if (!more) return;
-    after = payments.at(-1)!.order_id ?? payments.at(-1)!.collection_id ?? payments.at(-1)!.batch_id;
+    const last = payments.at(-1)!;
+    after = last.order_id ?? last.collection_id ?? last.batch_id ?? last.intent_id;
   }
 }
 
@@ -241,10 +256,13 @@ async function show(m: Merchant): Promise<void> {
   m.balance = right.closing;
 }
 
-/** An hour of a merchant. One payout is not sent in time. */
+/** An hour of a merchant. One payout is not sent in time, one player is not asked in time, and of another one nobody hears anything. */
 async function work(m: Merchant, payments: number): Promise<void> {
   await prefund(m.w, '50');
-  const late = await payout(m.w, { amount: '50', holdSeconds: 1 });
+  const [late, nobody] = [await payout(m.w, { amount: '50', holdSeconds: 1 }), await askPlayer(m.w, { seconds: 1 })];
+  const silent = await askPlayer(m.w);
+  await m.w.gateway.call('dispatch_collection', [silent.intent_id, `send-${uid()}`]);
+  await timeOver(silent, 1, m.db);
   const expired = sleep(1_100);
   for (let i = 0; i < payments; i++) await pay(m);
   await review(m);
@@ -256,6 +274,12 @@ async function work(m: Merchant, payments: number): Promise<void> {
   const waiting = await m.w.gateway.call<GatewayWork>('dispatch_work', [m.w.perimeter]);
   assert.ok(waiting.payments.some((p) => p.next_action === 'RELEASE_HOLD' && p.instruction_id === late.instruction_id));
   await m.w.gateway.call('expire_hold', [late.instruction_id]);
+  const players = await m.w.gateway.call<RequestWork>('collection_work', [m.w.perimeter]);
+  assert.ok(players.requests.some((x) => x.next_action === 'EXPIRE' && x.intent_id === nobody.intent_id));
+  await m.w.gateway.call('expire_collection', [nobody.intent_id]);
+  const { books } = await m.w.ops.call<{ books: BookOfWork[] }>('work_queue', []);
+  assert.deepEqual(books.map((b) => b.queues.REQUEST?.items), [1]);
+  await m.w.ops.call('close_collection', [silent.intent_id, 'the processor knows nothing of it']);
 }
 
 /** The worker takes evidence that the kernel can act on or not, asks again about all that is open, and a person ends what stays. */
@@ -342,8 +366,8 @@ async function readTooMuch(m: Merchant, command: Command, t: { diagnostic: (mess
   return read.filter(([, n]) => n > most).map(([table]) => table).sort();
 }
 
-/** What counts here is how much is read, and not how long that takes: on a computer that has other work it took more than two minutes. */
-const LONG = { timeout: 300_000 };
+/** What counts here is how much is read, and not how long that takes: on a computer that has other work it took more than five minutes. */
+const LONG = { timeout: 900_000 };
 
 describe('what a command reads', () => {
   test('does not grow with what the merchant has done before, nor with what others have: at most a thousand rows of a table, '
@@ -683,6 +707,54 @@ describe('what a command reads', () => {
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [], 'a worker that is told of a hundred reads them all');
   });
 
+  test('of the requests to players too a gateway and a worker are told of the first ones, and not by looking at all that are open', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    const { w } = m;
+    const since = await moment(db);
+    // Those that have an end are older than all that wait, so whoever looks for these by time alone reads them. The time of the second one is over.
+    // It is not made any older: a request of before the last recovery is asked about as well (0072).
+    const [ended, , , left, doubt] = [await askPlayer(w), await askPlayer(w, { seconds: 1 }), await askPlayer(w), await askPlayer(w), await askPlayer(w)];
+    await sleep(1_100);
+    for (const x of [ended, left, doubt]) await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+    await w.gateway.call('record_collection_outcome', [doubt.intent_id, 'UNKNOWN']);
+    await notExecuted(w, ended.provider_execution_id);
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    await db.query('VACUUM ANALYZE');
+    const work = (o: Record<string, unknown> = {}): Promise<RequestWork> =>
+      w.gateway.call('collection_work', { p_perimeter_id: w.perimeter, p_left_after_seconds: 0, ...o });
+    const ask = (o: Record<string, unknown> = {}): Promise<OpenQuestions> => w.recon.call('open_questions', { p_perimeter_id: w.perimeter, ...o });
+    const behind = (await work({ p_limit: 1000 })).requests.findLast((x) => x.next_action === 'SEND_AGAIN')!.intent_id;
+    /** Asks for the first questions again and again, and for those behind one in the middle. */
+    const askOften = async () => {
+      const { subject_id } = (await ask({ p_limit: 1000 })).questions.at(-1)!;
+      m.reads.counting = true;
+      for (let i = 0; i < 6; i++) for (const o of [{}, { p_request_after: subject_id }]) {
+        const { questions, more } = await ask(o);
+        assert.deepEqual([questions.length, more], [100, ['REQUEST']]);
+      }
+      m.reads.counting = false;
+    };
+
+    m.reads.counting = true;
+    for (let i = 0; i < 6; i++) {
+      const first = await work();
+      assert.deepEqual([first.requests.length, first.more], [64, ['EXPIRE', 'REPORT', 'SEND', 'SEND_AGAIN']]);
+      const last = await work({ p_again_after: behind });
+      assert.deepEqual([last.requests.filter((x) => x.next_action === 'SEND_AGAIN').length, last.more],
+                       [16, ['EXPIRE', 'REPORT', 'SEND', 'SEND_AGAIN']]);
+    }
+    m.reads.counting = false;
+    await askOften();
+    // After a recovery the lost books may have sent what these take for unsent, so the processor is asked about all of that as well.
+    await (await provisioner(name)).call('prov_advance_epoch');
+    await askOften();
+    const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [], 'whoever is told of the first requests reads them all');
+  });
+
   test('a name of the bank is looked up, and not compared with the credits that have paid other settlements', async (t) => {
     const name = await copyDatabase('vr_reads');
     const db = adminFor(name);
@@ -699,6 +771,33 @@ describe('what a command reads', () => {
     const most = [...m.reads.most].filter(([what]) => what.startsWith('find_payments ')).sort((x, y) => y[1] - x[1]);
     t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [], 'whoever looks for one name reads what every other one has');
+  });
+
+  test('what came for one request is looked up, and not among everything that other players have paid; so is a page of the requests', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    const { w } = m;
+    const paid = async (): Promise<string> => {
+      const x = await askPlayer(w);
+      await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+      await w.recon.call('recognize_collection', [await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '100', movementRef: `credit-${uid()}`,
+                                                                     payerRef: x.payer, providerExecutionId: x.provider_execution_id })]);
+      return x.intent_id;
+    };
+    const since = await moment(db);
+    await paid();
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    await db.query('VACUUM ANALYZE');
+
+    m.reads.counting = true;
+    const { received } = await w.api.call<{ received: string }>('collection_intent_status', [await paid()]);
+    const { payments } = await w.api.call<Page>('merchant_payments', [w.book, 'REQUEST', null, 3]);
+    m.reads.counting = false;
+    const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual([received, payments.length, most.filter(([, n]) => n > LIMIT).map(([what]) => what)], ['100', 3, []],
+                     'whoever asks about one request, or about the newest, reads what every player was asked for or has paid');
   });
 
   test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT, and no server '
@@ -724,16 +823,16 @@ describe('what a command reads', () => {
          FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
         WHERE c.relnamespace = 'vr'::regnamespace AND c.relkind = 'r' ORDER BY c.relname`)).rows;
     assert.deepEqual(tables.filter((x) => !x.expected).map((x) => x.name), [
-      'account', 'account_balance', 'book', 'channel_backlog_change', 'control_change', 'fee_day', 'funding_perimeter', 'login_binding',
+      'account', 'account_balance', 'book', 'channel_backlog_change', 'control_change', 'fee_day', 'funding_perimeter', 'intent_day', 'login_binding',
       'notification_channel', 'order_day', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
       'statement_progress', 'tenant',
     ]);
-    // The indexes hold the deliveries of a channel, and the statements and the evidence of an account, in the order in which they are
-    // looked for.
+    // The indexes hold the deliveries of a channel, and the statements, the evidence and the requests to players of an account, in the order in
+    // which they are looked for.
     const others = (await admin.query<{ name: string }>(
       `SELECT c.relname || '.' || a.attname AS name FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
         WHERE c.relnamespace = 'vr'::regnamespace AND a.attname <> 'tenant_id' AND a.attoptions::text[] @> ARRAY['n_distinct=1'] ORDER BY 1`)).rows;
     assert.deepEqual(others.map((x) => x.name),
-      ['inbox.perimeter_id', 'journal.book_id', 'notification_delivery.channel_id', 'statement.perimeter_id']);
+      ['collection_intent.perimeter_id', 'inbox.perimeter_id', 'journal.book_id', 'notification_delivery.channel_id', 'statement.perimeter_id']);
   });
 });

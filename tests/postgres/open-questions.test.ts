@@ -1,28 +1,31 @@
 // What a processor has to be asked about (0069). The evidence worker had read that from the tables itself. After every story of this
 // repository the list is held against the queue of operations, question by question (assertOpenQuestions). Here are the stories of the
-// list itself: what is in it and since when, in which order, and how somebody comes through all of it.
+// list itself: what is in it and since when, in which order, and how somebody comes through all of it. Since 0072 the players who were
+// asked for a payment are in it, too.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
-  anotherAccount, assertBookIntegrity, collect, dispatch, executed, executedPayout, fee, merchantWorld, notExecuted, payout, prefund,
-  rejectsWith, releaseEvidence, scalar, uid,
-  type Accepted, type Collected, type MerchantWorld, type OpenQuestions, type Question,
+  anotherAccount, askPlayer, assertBookIntegrity, collect, dispatch, executed, executedPayout, fee, merchantWorld, notExecuted, observe, payout,
+  prefund, rejectsWith, releaseEvidence, scalar, uid,
+  type Accepted, type Asked, type Collected, type MerchantWorld, type OpenQuestions, type Question,
 } from './harness.ts';
 
-type Ask = { result?: string; fee?: string; release?: string; limit?: number };
-/** What the worker of a merchant is told, behind these payments and this credit. */
+type Ask = { result?: string; fee?: string; release?: string; request?: string; limit?: number };
+/** What the worker of a merchant is told, behind these payments, this credit and this request. */
 const open = (w: MerchantWorld, o: Ask = {}, k: Kernel = w.recon) => k.call<OpenQuestions>('open_questions', {
   p_perimeter_id: w.perimeter, p_result_after: o.result ?? null, p_fee_after: o.fee ?? null, p_release_after: o.release ?? null,
-  ...(o.limit === undefined ? {} : { p_limit: o.limit }),
+  p_request_after: o.request ?? null, ...(o.limit === undefined ? {} : { p_limit: o.limit }),
 });
-/** The questions in the order of the answer, with the payments and credits under the names that a test gives them. */
-const asked = (a: Pick<OpenQuestions, 'questions'>, made: Record<string, Accepted | Collected>): string[] => a.questions.map((q) => {
-  const id = (x: Accepted | Collected) => 'collectionId' in x ? x.collectionId : x.instruction_id;
+/** The questions in the order of the answer, with what they are about under the names that a test gives it. */
+const asked = (a: Pick<OpenQuestions, 'questions'>, made: Record<string, Accepted | Collected | Asked>): string[] => a.questions.map((q) => {
+  const id = (x: Accepted | Collected | Asked) => 'collectionId' in x ? x.collectionId : 'intent_id' in x ? x.intent_id : x.instruction_id;
   return `${q.about} ${Object.keys(made).find((name) => id(made[name]!) === q.subject_id) ?? 'another'}`;
 });
+const asksPlayer = (w: MerchantWorld, x: Asked) => w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
 const moment = (what: string, id: string) => scalar<string>({
+  asked: 'SELECT vr.utc_text(sent_at) FROM vr.collection_intent WHERE intent_id = $1',
   sent: 'SELECT vr.utc_text(dispatch_committed_at) FROM vr.execution_instruction WHERE instruction_id = $1',
   ended: 'SELECT vr.utc_text(terminal_at) FROM vr.execution_instruction WHERE instruction_id = $1',
   credited: 'SELECT vr.utc_text(created_at) FROM vr.collection WHERE collection_id = $1',
@@ -81,15 +84,44 @@ describe('what a processor has to be asked about', { concurrency: 8 }, () => {
     await assertBookIntegrity(w.book);
   });
 
+  test('a player who was asked, from the moment the request was handed out until money came or none will', async () => {
+    const w = await merchantWorld();
+    const made = { pays: await askPlayer(w), refuses: await askPlayer(w), waits: await askPlayer(w) };
+    assert.deepEqual((await open(w)).questions, [], 'nobody can know what has not left');
+    await asksPlayer(w, made.pays);
+    const question = [{ about: 'REQUEST', subject_id: made.pays.intent_id, provider_execution_id: made.pays.provider_execution_id, movement_ref: null,
+                        since: await moment('asked', made.pays.intent_id) }];
+    assert.deepEqual((await open(w)).questions, question);
+    for (const outcome of ['UNKNOWN', 'ACKNOWLEDGED']) {
+      await w.gateway.call('record_collection_outcome', [made.pays.intent_id, outcome]);
+      assert.deepEqual((await open(w)).questions, question, outcome);
+    }
+    await asksPlayer(w, made.refuses);
+    assert.deepEqual(asked(await open(w), made), ['REQUEST pays', 'REQUEST refuses']);
+    const { collection_id } = await w.recon.call<{ collection_id: string }>('recognize_collection', [await observe(w, {
+      assertion: 'COLLECTION_CREDIT', amount: '100', movementRef: `collection-${uid()}`, payerRef: made.pays.payer,
+      providerExecutionId: made.pays.provider_execution_id })]);
+    await notExecuted(w, made.refuses.provider_execution_id);
+    const [last, ...others] = (await open(w)).questions;
+    assert.deepEqual([last!.about, last!.subject_id, others], ['RELEASE', collection_id, []], 'what is left is whether its money can be used');
+    await assertBookIntegrity(w.book);
+  });
+
   test('the oldest first, at most so many of each kind, and whoever goes on behind the last ones comes through all of them', async () => {
     const w = await merchantWorld();
     await prefund(w, '10000');
-    const made: Record<string, Accepted | Collected> = {};
+    const made: Record<string, Accepted | Collected | Asked> = {};
     // In each state that has no end, one after the other, so that the order is not that of the states.
     for (const [i, outcome] of (['UNKNOWN', null, 'ACKNOWLEDGED', 'UNKNOWN', null] as const).entries()) {
       const p = await payout(w, { amount: '10' });
       await dispatch(w, p.instruction_id, outcome);
       made[`r${i}`] = p;
+    }
+    for (const [i, outcome] of (['UNKNOWN', null, 'ACKNOWLEDGED'] as const).entries()) {
+      const x = await askPlayer(w);
+      await asksPlayer(w, x);
+      if (outcome) await w.gateway.call('record_collection_outcome', [x.intent_id, outcome]);
+      made[`q${i}`] = x;
     }
     for (const i of [0, 1, 2]) {
       const p = await payout(w, { amount: '10', feeCap: '5' });
@@ -99,7 +131,7 @@ describe('what a processor has to be asked about', { concurrency: 8 }, () => {
       made[`c${i}`] = await collect(w, '10', false);
     }
     const all = ['RESULT r0', 'RESULT r1', 'RESULT r2', 'RESULT r3', 'RESULT r4', 'FEE f0', 'FEE f1', 'FEE f2',
-                 'RELEASE c0', 'RELEASE c1', 'RELEASE c2'];
+                 'RELEASE c0', 'RELEASE c1', 'RELEASE c2', 'REQUEST q0', 'REQUEST q1', 'REQUEST q2'];
     assert.deepEqual([asked(await open(w), made), (await open(w)).more], [all, []]);
     // As the worker does: behind the last one of each kind, and the kinds that have come to their end begin again.
     const seen: string[][] = [];
@@ -108,20 +140,23 @@ describe('what a processor has to be asked about', { concurrency: 8 }, () => {
       const { questions, more } = await open(w, { ...after, limit: 2 });
       seen.push([...asked({ questions }, made), ...more]);
       const last = (about: Question['about']) => more.includes(about) ? questions.findLast((q) => q.about === about)!.subject_id : undefined;
-      after = { result: last('RESULT'), fee: last('FEE'), release: last('RELEASE') };
+      after = { result: last('RESULT'), fee: last('FEE'), release: last('RELEASE'), request: last('REQUEST') };
     }
     assert.deepEqual(seen, [
-      ['RESULT r0', 'RESULT r1', 'FEE f0', 'FEE f1', 'RELEASE c0', 'RELEASE c1', 'FEE', 'RELEASE', 'RESULT'],
-      ['RESULT r2', 'RESULT r3', 'FEE f2', 'RELEASE c2', 'RESULT'],
-      ['RESULT r4', 'FEE f0', 'FEE f1', 'RELEASE c0', 'RELEASE c1', 'FEE', 'RELEASE'],
-      ['RESULT r0', 'RESULT r1', 'FEE f2', 'RELEASE c2', 'RESULT'],
+      ['RESULT r0', 'RESULT r1', 'FEE f0', 'FEE f1', 'RELEASE c0', 'RELEASE c1', 'REQUEST q0', 'REQUEST q1', 'FEE', 'RELEASE', 'REQUEST', 'RESULT'],
+      ['RESULT r2', 'RESULT r3', 'FEE f2', 'RELEASE c2', 'REQUEST q2', 'RESULT'],
+      ['RESULT r4', 'FEE f0', 'FEE f1', 'RELEASE c0', 'RELEASE c1', 'REQUEST q0', 'REQUEST q1', 'FEE', 'RELEASE', 'REQUEST'],
+      ['RESULT r0', 'RESULT r1', 'FEE f2', 'RELEASE c2', 'REQUEST q2', 'RESULT'],
     ]);
     // Whoever was told of one goes on behind it also after it has ended.
     const [ended, credit] = [made.r1 as Accepted, made.c0 as Collected];
     await executed(w, ended.provider_execution_id, '10');
     await w.recon.call('release_collection', [await releaseEvidence(w, credit.movementRef, '10')]);
-    assert.deepEqual(asked(await open(w, { result: ended.instruction_id, release: credit.collectionId, fee: (made.f2 as Accepted).instruction_id }), made),
-                     ['RESULT r2', 'RESULT r3', 'RESULT r4', 'RELEASE c1', 'RELEASE c2']);
+    const refused = made.q0 as Asked;
+    await notExecuted(w, refused.provider_execution_id);
+    assert.deepEqual(asked(await open(w, { result: ended.instruction_id, release: credit.collectionId, fee: (made.f2 as Accepted).instruction_id,
+                                           request: refused.intent_id }), made),
+                     ['RESULT r2', 'RESULT r3', 'RESULT r4', 'RELEASE c1', 'RELEASE c2', 'REQUEST q1', 'REQUEST q2']);
     await assertBookIntegrity(w.book);
   });
 
@@ -138,9 +173,11 @@ describe('what a processor has to be asked about', { concurrency: 8 }, () => {
     for (const k of [w.api, w.evidence, w.gateway, w.ops]) await rejectsWith(open(w, {}, k), '42501');
     for (const limit of [0, 1001]) await rejectsWith(open(w, { limit }), 'VR422', /1-1000/);
     await rejectsWith(w.recon.call('open_questions', { p_perimeter_id: w.perimeter, p_limit: null }), 'VR422', /1-1000/);
-    const behind = /go on behind a payment or a credit of this account/;
+    const behind = /go on behind a payment, a credit or a request of this account/;
+    const [near, far] = [await askPlayer(second), await askPlayer(stranger)];
     for (const o of [{ result: mine.instruction_id }, { result: theirs.instruction_id }, { fee: theirs.instruction_id }, { release: there.collectionId },
-                     { release: away.collectionId }, { release: sent.instruction_id }, { fee: w.book }] satisfies Ask[]) {
+                     { release: away.collectionId }, { release: sent.instruction_id }, { fee: w.book }, { request: near.intent_id },
+                     { request: far.intent_id }, { request: here.collectionId }] satisfies Ask[]) {
       await rejectsWith(open(w, o), 'VR403', behind);
     }
     assert.deepEqual(asked(await open(w, { result: sent.instruction_id, fee: sent.instruction_id }), { here }), ['RELEASE here']);

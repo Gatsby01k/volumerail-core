@@ -8,121 +8,25 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { describe, test } from 'node:test';
-import type pg from 'pg';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
-import type { Observation, StatementExport, StatementLine } from '../../modules/execution/adapter.ts';
+import type { Observation, StatementLine } from '../../modules/execution/adapter.ts';
 import { EvidenceWorker, type Compared, type Taken } from '../../modules/execution/evidence.ts';
-import { send, type DispatchStore, type Receipt, type Sent, type Step } from '../../modules/execution/sender.ts';
-import { KernelError, type Kernel } from '../../modules/finance/kernel.ts';
+import type { Sent, Step } from '../../modules/execution/sender.ts';
+import type { Kernel } from '../../modules/finance/kernel.ts';
 import { answers, certify, fakeSandbox } from '../contract/certification.ts';
-import { FakeProcessor, type Course, type Guarantee } from '../contract/fake-processor.ts';
+import type { Course, Guarantee } from '../contract/fake-processor.ts';
 import {
   admin, adminFor, approveReconstruction, approveResume, approveUnfreeze, assertBookIntegrity, beneficiary, commitSettlement, copyDatabase,
   dropDatabase, financeFor, GUARANTEES, integrate, merchantWorld, nonZero, observe, openEvidence, orderFacts, orderState, orderStates,
-  proposeReconstruction, proposeResume, proposeUnfreeze, provisioner, rejectsWith, scalar, sleep, STATEMENTS_BEGIN, uid, waitsForLock, worldIn,
-  type Accepted, type FinancePair, type GatewayWork, type MerchantWorld, type Position, type Proposed,
+  proposeReconstruction, proposeResume, proposeUnfreeze, provisioner, rejectsWith, scalar, sleep, uid, waitsForLock, worldIn,
+  type Accepted, type FinancePair, type GatewayWork, type Position, type Proposed,
 } from './harness.ts';
+import {
+  agrees, ask, died, dispatched, exported, hear, link, mulberry32, outcomes, pay, said, statement, unless, workerOf, type Link,
+} from './link.ts';
 
 const ALL = GUARANTEES as Guarantee[];
 
-/** The sender's notes, on storage of their own: they outlive the sender. */
-class Notes implements DispatchStore {
-  readonly receipts = new Map<string, Receipt>();
-  readonly keys = new Map<string, { key: string; used: boolean }[]>();
-  async keep(r: Receipt): Promise<void> {
-    const kept = this.receipts.get(r.instruction_id);
-    if (kept) assert.deepEqual(r, kept, 'a receipt never changes');
-    this.receipts.set(r.instruction_id, r);
-  }
-  async lastKey(i: string): Promise<{ key: string; used: boolean } | null> { return this.keys.get(i)?.at(-1) ?? null; }
-  async writeKey(i: string, key: string, last: string | null): Promise<boolean> {
-    const keys = this.keys.get(i) ?? [];
-    if ((keys.at(-1)?.key ?? null) !== last) return false;
-    this.keys.set(i, [...keys, { key, used: false }]);
-    return true;
-  }
-  async useKey(i: string, key: string): Promise<boolean> {
-    const k = this.keys.get(i)!.find((x) => x.key === key)!;
-    if (k.used) return false;
-    return k.used = true;
-  }
-}
-
-interface Link {
-  w: MerchantWorld; db: pg.Pool; processor: FakeProcessor; adapter: FakeProcessorV1; worker: EvidenceWorker; notes: Notes;
-  /** What was missing from the notes when a request left. */
-  early: string[];
-}
-
-/** A merchant's account at a processor that breaks these guarantees, with these answers recorded about it. One that `setsAside` takes the
- *  money of a payment when the request arrives (0066). */
-async function link(o: { breaks?: Guarantee[]; setsAside?: boolean; answers?: Record<string, string>; database?: string } = {}): Promise<Link> {
-  const w = await merchantWorld({ integrated: false, database: o.database });
-  await integrate(await provisioner(o.database), w.processorParty, w.asset, { answers: o.answers });
-  const db = o.database === undefined ? admin : adminFor(o.database);
-  const account = await scalar<string>('SELECT processor_account_ref FROM vr.funding_perimeter WHERE perimeter_id = $1', [w.perimeter], db);
-  const processor = new FakeProcessor(account, { breaks: o.breaks, setsAside: o.setsAside });
-  const notes = new Notes();
-  const early: string[] = [];
-  const left = new Map<string, number>();
-  const adapter = new FakeProcessorV1({
-    request: (r) => {
-      if (r.method === 'POST') {
-        const { payoutId } = JSON.parse(r.body!) as { payoutId: string };
-        const receipt = [...notes.receipts.values()].find((x) => x.provider_execution_id === payoutId);
-        left.set(payoutId, (left.get(payoutId) ?? 0) + 1);
-        if (!receipt) early.push('its receipt was not kept');
-        else if (notes.keys.get(receipt.instruction_id)!.filter((k) => k.used).length < left.get(payoutId)!) {
-          early.push('no key was marked as used for it');
-        }
-      }
-      return processor.request(r);
-    },
-  }, { account, asset: 'FIAT:GHS', keys: new Map(processor.keys) });
-  return { w, db, processor, adapter, notes, early, worker: workerOf(w, account) };
-}
-const workerOf = (w: MerchantWorld, account: string): EvidenceWorker =>
-  new EvidenceWorker(w.evidence, w.recon, { perimeter_id: w.perimeter, account_ref: account });
-
-const said = (c: Link): Observation[] => c.processor.callbacks().flatMap((d) => c.adapter.received(d.headers, d.body));
-/** Every callback that is due arrives. */
-const hear = (c: Link): Promise<Taken[]> => c.worker.take(said(c));
-/** The worker asks about every payment that has not ended or whose fee is not known, and about money that cannot be used yet. */
-const ask = async (c: Link): Promise<Taken[]> => (await c.worker.ask(c.adapter)).taken;
-const now = (): string => new Date().toISOString();
-/** Everything until now. A movement in the millisecond in which a statement ends is not in it, so the last one has to be over. */
-const exported = async (c: Link): Promise<StatementExport> => {
-  while (now() <= (c.processor.movements.at(-1)?.time ?? '')) await sleep(1);
-  return c.adapter.statement(STATEMENTS_BEGIN, now());
-};
-const statement = async (c: Link) => {
-  const { lines, ...head } = await exported(c);
-  return { lines, ...await c.worker.statement({ ...head, lines }, c.adapter) };
-};
-const outcomes = (t: Taken[]): string[] => t.map((x) => `${x.assertion} ${x.outcome}`);
-const dispatched = async (c: Link, p: Accepted, after?: (s: Step | 'last key read') => void | Promise<void>): Promise<Sent> => {
-  const notes: DispatchStore = {
-    keep: (r) => c.notes.keep(r), writeKey: (i, key, last) => c.notes.writeKey(i, key, last), useKey: (i, key) => c.notes.useKey(i, key),
-    lastKey: async (i) => {
-      const last = await c.notes.lastKey(i);
-      await after?.('last key read');
-      return last;
-    },
-  };
-  try {
-    return await send(c.w.gateway, c.adapter, notes, p.instruction_id, { after });
-  } finally {
-    assert.deepEqual(c.early, [], 'a request left before the notes said that it may have');
-  }
-};
-/** The sender died where the test let it. Anything else that went wrong is told as it is. */
-const died = (err: Error): boolean => {
-  if (err.message !== 'died') throw err;
-  return true;
-};
-const pay = async (c: Link, amount: string, o: { cap?: string; again?: Accepted; ben?: string } = {}): Promise<Accepted> =>
-  c.w.api.call<Accepted>('accept_payout', [`idem-${uid()}`, `ref-${uid()}`, c.w.book, amount, o.cap ?? '0',
-    o.ben ?? await beneficiary(c.w), 900, o.again?.order_id ?? null]);
 /** The merchant's bank shows money of a settlement. The processor knows nothing of that. */
 const arrives = async (c: Link, obligation: string, amount: string): Promise<void> => {
   const { receipt_id } = await c.w.recon.call<{ receipt_id: string }>('register_bank_receipt',
@@ -141,22 +45,6 @@ const postReturns = async (c: Link, f: FinancePair): Promise<number> => {
 };
 const mayPayAgain = async (c: Link, p: Accepted): Promise<boolean> =>
   (await c.w.api.call<{ may_pay_again: boolean }>('payment_status', [p.order_id])).may_pay_again;
-/** What the kernel would not do, or null if it did it. */
-const unless = async <T>(p: Promise<T>): Promise<T | null> => {
-  try {
-    return await p;
-  } catch (err) {
-    if (err instanceof KernelError && ['VR402', 'VR412', 'VR423'].includes(err.code)) return null;
-    throw err;
-  }
-};
-/** Every hold and every doubt is gone, and what the kernel has at the processor is what the processor has. */
-async function agrees(c: Link): Promise<void> {
-  const b = await nonZero(c.w.book, c.db);
-  assert.deepEqual(Object.keys(b).sort(), c.processor.balance === 0n ? [] : ['M200', 'P100']);
-  assert.equal(b.P100 ?? 0n, c.processor.balance);
-  await assertBookIntegrity(c.w.book, c.db);
-}
 
 describe('against a processor with its own books', { concurrency: 4 }, () => {
   test('one that takes the money when the request arrives: what is on its way is out of the balance and may still fail; only its '
@@ -802,18 +690,31 @@ describe('a database that is restored from before a payment', () => {
     assert.deepEqual([(await orderStates(r.db, sent.order_id)).order, (await orderStates(r.db, never.order_id)).order], ['EXECUTED', 'EXECUTED']);
     await agrees(r);
   });
-});
 
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+  // D95: the sender looked at the last key only.
+  test('also if the kernel had refused another send before the loss: that key was never used, and the one before it was', async () => {
+    const primary = await copyDatabase('vr_primary');
+    const c = await link({ database: primary, breaks: ['SAME_REQUEST_ONCE'], answers: { SAME_REQUEST_ONCE: 'NO' } });
+    c.processor.deposit(10_000n);
+    await hear(c);
+    const p = await pay(c, '1000');
+    const backup = await copyDatabase('vr_backup', primary);
+    c.processor.courses.push({ answer: 'lost' });
+    assert.equal((await dispatched(c, p)).state, 'UNKNOWN');
+    assert.equal((await dispatched(c, p)).refused?.code, 'VR412', 'this processor would execute it again');
+    assert.deepEqual(c.notes.keys.get(p.instruction_id)!.map((k) => k.used), [true, false]);
+    await dropDatabase(primary);
+
+    const w = await worldIn(c.w, backup);
+    const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    const again = await dispatched(r, p);
+    assert.equal(c.processor.debits(p.provider_execution_id).length, 1, 'the payment left a second time');
+    assert.deepEqual([again.sent, again.refused?.code], [false, 'VR412']);
+    await hear(r);
+    assert.equal((await orderStates(r.db, p.order_id)).order, 'EXECUTED');
+    await agrees(r);
+  });
+});
 
 /** One run. The processor keeps its word, and everything between it and the kernel goes wrong at random. */
 async function sequence(c: Link, f: FinancePair, seed: number, length: number, steps: string[], seen: Set<string>): Promise<void> {

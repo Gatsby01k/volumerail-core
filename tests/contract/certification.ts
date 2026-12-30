@@ -5,8 +5,8 @@
 // YES also needs the processor's own document (RFI04, RFI05, RFI06 and RFI08 of the foundation); a refuted guarantee
 // is NO whatever the document says, and one that nobody could try stays UNKNOWN.
 
-import { randomUUID } from 'node:crypto';
-import type { Adapter, Instruction, Observation, StatementExport, StatementLine } from '../../modules/execution/adapter.ts';
+import { createHash, randomUUID } from 'node:crypto';
+import type { Adapter, Instruction, Observation, PlayerRequest, StatementExport, StatementLine } from '../../modules/execution/adapter.ts';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
 import { FakeProcessor, type Course, type Guarantee } from './fake-processor.ts';
 
@@ -18,6 +18,8 @@ export interface Sandbox {
   fund(amount: bigint): void;
   /** A payment of 10.00 that may cost 0.50 and will have this fate. */
   payment(fate: Fate, fee?: bigint): Instruction;
+  /** A request for 10.00 to a player who pays it, refuses or takes some time. Left out if the processor asks nobody. */
+  request?(fate: Fate): PlayerRequest;
   /** Asks the processor to cancel a payment that has not ended; whether it confirmed. Left out if it cannot be asked. */
   cancel?(providerExecutionId: string): Promise<boolean>;
   /** The callbacks since the last call, as the adapter reads them. */
@@ -44,9 +46,22 @@ const debits = (s: StatementExport, p: Instruction): StatementLine[] => {
 const fees = (s: StatementExport, p: Instruction): bigint =>
   s.lines.reduce((n, l) => l.event_type === 'FEE' && l.related_ref === p.provider_execution_id ? n + BigInt(l.amount) : n, 0n);
 
+/** The payments of a player that name a request, by their references. */
+const paid = (said: Observation[], r: PlayerRequest): number => new Set(said.filter((o) =>
+  o.assertion === 'COLLECTION_CREDIT' && o.provider_execution_id === r.provider_execution_id).map((o) => o.movement_ref)).size;
+
 const PROBES: Record<Guarantee, (s: Sandbox) => Promise<string[] | null>> = {
   async SAME_REQUEST_ONCE(s) {
     const against: string[] = [];
+    for (const fate of s.request ? ['executed', 'pending'] as const : []) {
+      const r = s.request!(fate);
+      for (let i = 0; i < 3; i++) await s.adapter.askPlayer(r);
+      s.later();
+      await s.adapter.askPlayer(r);
+      s.later();
+      const n = paid(s.heard(), r);
+      if (n > 1) against.push(`one request to a player, sent 4 times, was paid ${n} times`);
+    }
     for (const fate of ['executed', 'pending'] as const) {
       const p = s.payment(fate);
       for (let i = 0; i < 3; i++) await s.adapter.submit(p);
@@ -62,12 +77,20 @@ const PROBES: Record<Guarantee, (s: Sandbox) => Promise<string[] | null>> = {
   async REJECTION_IS_FINAL(s) {
     const p = s.payment('rejected');
     await s.adapter.submit(p);
-    const said = [...s.heard(), ...(await s.adapter.query(p.provider_execution_id)).observations];
-    if (!said.some((o) => o.assertion === 'NO_EXECUTION')) return null;
+    const r = s.request?.('rejected');
+    if (r) await s.adapter.askPlayer(r);
+    const said = [...s.heard(), ...(await s.adapter.query(p.provider_execution_id)).observations,
+                  ...(r ? (await s.adapter.queryRequest(r.provider_execution_id)).observations : [])];
+    const refused = (id: string): boolean => said.some((o) => o.assertion === 'NO_EXECUTION' && o.provider_execution_id === id);
+    if (!refused(p.provider_execution_id) || (r && !refused(r.provider_execution_id))) return null;
     s.later();
     await s.adapter.submit(p);
+    if (r) await s.adapter.askPlayer(r);
     s.later();
-    return debits(await s.adapter.statement(START, now()), p).length > 0 ? ['a payment that was reported as rejected was executed'] : [];
+    const against: string[] = [];
+    if (debits(await s.adapter.statement(START, now()), p).length > 0) against.push('a payment that was reported as rejected was executed');
+    if (r && paid(s.heard(), r) > 0) against.push('a player who was reported to have refused has paid');
+    return against;
   },
 
   async EXECUTION_IS_FINAL(s) {
@@ -152,13 +175,18 @@ const PROBES: Record<Guarantee, (s: Sandbox) => Promise<string[] | null>> = {
   },
 
   async LOOKUP_IS_CONSISTENT(s) {
+    const against = new Set<string>();
     for (const fate of ['pending', 'executed', 'rejected'] as const) {
       const p = s.payment(fate);
       if (await s.adapter.submit(p) === 'ACKNOWLEDGED' && !(await s.adapter.query(p.provider_execution_id)).found) {
-        return ['a query did not find a request that the processor had taken'];
+        against.add('a query did not find a request that the processor had taken');
+      }
+      const r = s.request?.(fate);
+      if (r && await s.adapter.askPlayer(r) === 'ACKNOWLEDGED' && !(await s.adapter.queryRequest(r.provider_execution_id)).found) {
+        against.add('a query did not find a request to a player that the processor had taken');
       }
     }
-    return [];
+    return [...against];
   },
 };
 
@@ -182,7 +210,9 @@ export function answers(findings: readonly Finding[], documented: readonly Guara
 export function fakeSandbox(breaks: Guarantee[] = [], setsAside = false): Sandbox & { processor: FakeProcessor } {
   const account = `sandbox-${randomUUID()}`;
   const processor = new FakeProcessor(account, { breaks, setsAside });
-  const adapter = new FakeProcessorV1(processor, { account, asset: 'FIAT:GHS', keys: new Map(processor.keys) });
+  const player = 'a player of the sandbox';
+  const payer_ref = createHash('sha256').update(player).digest('hex');
+  const adapter = new FakeProcessorV1(processor, { account, asset: 'FIAT:GHS', keys: new Map(processor.keys), players: new Map([[payer_ref, player]]) });
   const fates = new Map<string, Course>();
   processor.usual = (id) => fates.get(id) ?? {};
   return {
@@ -194,6 +224,13 @@ export function fakeSandbox(breaks: Guarantee[] = [], setsAside = false): Sandbo
       return { instruction_id: randomUUID(), provider_execution_id, perimeter_id: randomUUID(), integration: adapter.integration,
                direction: 'PAYOUT', amount: '1000', fee_cap: '50', asset_id: 'FIAT:GHS', beneficiary_digest: '0'.repeat(64),
                method: 'TEST', authorization_epoch: 1, original_movement_ref: null };
+    },
+    request: (fate) => {
+      const provider_execution_id = randomUUID();
+      fates.set(provider_execution_id, { payment: fate });
+      return { intent_id: randomUUID(), provider_execution_id, perimeter_id: randomUUID(), integration: adapter.integration,
+               direction: 'COLLECTION', amount: '1000', asset_id: 'FIAT:GHS', method: 'TEST', payer_ref,
+               open_until: new Date(Date.now() + 900_000).toISOString(), authorization_epoch: 1 };
     },
     cancel: async (id) => (await processor.request({ method: 'POST', path: `/v1/payouts/${id}/cancel` })).status === 200,
     heard: () => processor.callbacks().flatMap((d) => adapter.received(d.headers, d.body)),

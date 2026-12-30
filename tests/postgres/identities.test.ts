@@ -8,9 +8,9 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import { deliverOnce } from '../../modules/notifications/worker.ts';
 import {
-  admin, approveBatch, approveDestination, bound, compareStatement, correctedPrefund, dispatch, executed, exportStatement,
+  admin, approveBatch, approveDestination, askPlayer, bound, compareStatement, correctedPrefund, dispatch, executed, exportStatement,
   financeFor, IDENTITY_COLUMNS_SQL, merchantWorld, notificationChannel, payout, person, proposeBatch, rejectsWith, reportReturn, resume, scalar, settleBatch,
-  uid, type MerchantWorld, type Proposed,
+  timeOver, uid, type MerchantWorld, type Proposed,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -26,11 +26,13 @@ const READABLE_COLUMNS_SQL = `
 interface Readable { table: string; columns: string[] }
 interface Identity { table: string; column: string }
 
-const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'journal', 'notification_channel',
+const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'collection_intent', 'journal', 'notification_channel',
                   'observation', 'payment_reversal', 'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
                   'send_exchange', 'settlement_batch', 'settlement_destination', 'statement', 'statement_comparison'];
 /** Service logins read delivery attempts too, which the merchant-facing group does not read at all. */
 const SERVICE_NARROWED = [...NARROWED, 'notification_attempt'].sort();
+/** What else they do not read: why nobody waits any more for the answer of a player (0074). */
+const REASONS: Record<string, string[]> = { collection_intent: ['closed_reason'] };
 
 /** Everything a login can read in the kernel schema, as JSON text per table. */
 async function everythingReadable(k: Kernel): Promise<Map<string, string>> {
@@ -79,8 +81,8 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
  *  people approve a settlement batch that operations commits, a finance checker rejects another, a third
  *  finance person cancels one that two people approved, operations revokes the destination, the tenant is
  *  paused and resumed by two people, two people raise the book's payout limits, the notifications worker
- *  delivers the tenant's events, the processor's statement is recorded and compared, and operations disables a
- *  channel. */
+ *  delivers the tenant's events, operations closes a request that no player answered, the processor's statement
+ *  is recorded and compared, and operations disables a channel. */
 async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>>;
                                        checker: { login: string; person: string };
                                        canceller: { login: string; person: string } }> {
@@ -132,6 +134,11 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   await fin.checkerB.call('approve_payout_limits', [raise.proposal_id, raise.payload_digest]);
   const sent = await deliverOnce(w.recon, { send: async () => ({ status: 200 }) }, new Map([['key-2026-12', randomBytes(32)]]));
   assert.ok(sent.length > 0 && sent.every((s) => s.state === 'DELIVERED'));
+  const asked = await askPlayer(w);
+  await w.gateway.call('dispatch_collection', [asked.intent_id, `send-${uid()}`]);
+  await timeOver(asked);
+  await w.ops.call('close_collection', [asked.intent_id, 'the processor lost its records']);
+  // It lacks all of this, so the account stops.
   await compareStatement(w, await exportStatement(w, []));
   await w.ops.call('disable_notification_channel', [hooks.channel_id, 'the merchant moved to a new endpoint']);
   return { w, fin, checker: { login: checker.login, person: checkerPerson },
@@ -166,7 +173,7 @@ describe('staff identities', () => {
 
     // Of each table it reads, each reads every other column; they still read the narrowed tables.
     const all = new Map((await admin.query<Readable>(READABLE_COLUMNS_SQL)).rows.map((r) => [r.table, r.columns]));
-    const hidden = (table: string) => identity.filter((i) => i.table === table).map((i) => i.column);
+    const hidden = (table: string) => [...identity.filter((i) => i.table === table).map((i) => i.column), ...REASONS[table] ?? []];
     const visibleTo = async (k: Kernel) => (await k.pool.query<Readable>(READABLE_COLUMNS_SQL)).rows;
     for (const [k, tables] of narrowed) {
       const visible = await visibleTo(k);

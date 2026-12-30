@@ -52,6 +52,23 @@ export const ADD_UP_ORDERS = `
   SELECT o.*, x.last_seq, x.heard_until FROM (${ORDER_DAYS}) o
     LEFT JOIN (${EXECUTION_DAYS}) x ON (x.book_id, x.day, x.direction, 'EXECUTED') = (o.book_id, o.day, o.direction, o.counted_as)`;
 
+/** The requests to players of every account and day (0073) once more from the requests, and from every credit that came for one. */
+export const INTENT_DAYS = `
+  SELECT i.tenant_id, i.perimeter_id, i.day, c.counted_as, count(*) AS requests, sum(i.amount) AS amount,
+         NULL::bigint AS last_seq, NULL::timestamptz AS heard_until
+    FROM (SELECT x.*, (x.created_at AT TIME ZONE 'UTC')::date AS day FROM vr.collection_intent x) i,
+         LATERAL (VALUES ('ACCEPTED', true), ('CANCELLED', i.state = 'CANCELLED'), ('NOT_ASKED', i.state = 'NOT_ASKED'), ('PAID', i.state = 'PAID'),
+                         ('NOT_PAID', i.state = 'NOT_PAID'),
+                         ('ASKED', i.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN', 'PAID', 'NOT_PAID', 'CLOSED'))) AS c (counted_as, does)
+   WHERE c.does GROUP BY 1, 2, 3, 4
+   UNION ALL
+  SELECT i.tenant_id, i.perimeter_id, (i.created_at AT TIME ZONE 'UTC')::date, 'RECEIVED', count(*), sum(c.amount), max(m.db_seq), max(r.received_at)
+    FROM vr.collection_intent i JOIN vr.collection c USING (intent_id) JOIN vr.external_movement m USING (movement_ref)
+    JOIN vr.observation r ON r.observation_id = m.first_observation_id
+   WHERE c.perimeter_id = i.perimeter_id AND m.perimeter_id = i.perimeter_id GROUP BY 1, 2, 3`;
+export const ADD_UP_REQUESTS = `DELETE FROM vr.intent_day; INSERT INTO vr.intent_day
+  (tenant_id, perimeter_id, day, counted_as, requests, amount, last_seq, heard_until) ${INTENT_DAYS}`;
+
 /** How far the statements of every account are complete (0053), from the statements and their last comparisons alone. */
 export const COMPLETE_STATEMENTS = `
   SELECT y.perimeter_id, y.tenant_id, max(y.period_from) AS last_from, max(y.period_to) AS until
@@ -104,7 +121,7 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number,
       SELECT c.relname AS t, a.attname AS col, format_type(a.atttypid, NULL) AS type, a.attidentity <> '' AS identity,
              EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisunique AND a.attnum = ANY (i.indkey::int2[])) AS own
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid
-       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND c.relname NOT IN ('payout_total', 'statement_progress', 'fee_day', 'order_day')
+       WHERE n.nspname = 'vr' AND c.relkind = 'r' AND c.relname NOT IN ('payout_total', 'statement_progress', 'fee_day', 'order_day', 'intent_day')
          AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
        ORDER BY c.relname, a.attnum`)).rows;
     const tables = Map.groupBy(columns, (x) => x.t);
@@ -155,6 +172,7 @@ export async function repeat(db: pg.Pool, spans: Span[], copies: number,
     await c.query(ADD_UP_PAYOUTS);
     await c.query(ADD_UP_FEES);
     await c.query(ADD_UP_ORDERS);
+    await c.query(ADD_UP_REQUESTS);
     await c.query(FOLLOW_STATEMENTS);
     const own = (await c.query<{ x: string }>('SELECT pg_current_xact_id()::text AS x')).rows[0]!.x;
     await c.query('COMMIT');

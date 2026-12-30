@@ -18,9 +18,11 @@ export const COMMANDS = [
   // api
   'register_beneficiary', 'accept_payout', 'accept_refund', 'cancel_order', 'approve_payout', 'reject_payout',
   'payout_headroom', 'payment_status', 'merchant_position', 'merchant_work', 'merchant_fees',
-  'collection_status', 'settlement_status', 'merchant_payments', 'find_payments', 'payment_figures',
+  'collection_status', 'settlement_status', 'merchant_payments', 'find_payments',
+  'accept_collection', 'cancel_collection', 'collection_intent_status', 'payment_figures',
   // gateway
   'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold', 'dispatch_work',
+  'dispatch_collection', 'record_collection_outcome', 'expire_collection', 'collection_work',
   // evidence
   'record_observation', 'record_observations', 'record_statement',
   // reconciliation
@@ -33,7 +35,7 @@ export const COMMANDS = [
   // operations
   'pause_tenant', 'commit_settlement', 'apply_freeze', 'revoke_settlement_destination', 'propose_resume',
   'propose_unfreeze', 'propose_payout_limits', 'lower_payout_limits', 'disable_notification_channel',
-  'withdraw_operations_proposal', 'work_queue', 'close_observation',
+  'withdraw_operations_proposal', 'work_queue', 'close_observation', 'close_collection',
   // finance
   'record_founder_funding', 'issue_service_invoice', 'record_invoice_payment', 'propose_invoice_reversal',
   'approve_invoice_reversal', 'propose_prefund_correction', 'approve_prefund_correction',

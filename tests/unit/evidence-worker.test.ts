@@ -181,6 +181,23 @@ describe('evidence worker', () => {
     assert.deepEqual(unanswered, [{ provider_execution_id: 'malformed', why: 'record_observation: VR422 no' }]);
   });
 
+  test('each question goes to the processor under the name that it knows, and each kind goes on behind its own last one', async () => {
+    const asked: string[] = [];
+    const rounds: Record<string, unknown>[] = [];
+    const about = ['RESULT', 'FEE', 'RELEASE', 'REQUEST'];
+    const questions = about.map((kind) => ({ about: kind, subject_id: `${kind} subject`, provider_execution_id: kind === 'RELEASE' ? null : `${kind} name`,
+                                             movement_ref: kind === 'RELEASE' ? `${kind} name` : null }));
+    const recon = { call: async (_: string, args: Record<string, unknown>) => { rounds.push(args); return { questions, more: about }; } };
+    const answers = (method: string) => async (name: string) => { asked.push(`${method} ${name}`); return { found: false, observations: [] }; };
+    const adapter = { query: answers('query'), queryCollection: answers('queryCollection'), queryRequest: answers('queryRequest') };
+    const w = new EvidenceWorker({} as Kernel, recon as unknown as Kernel, { perimeter_id: 'p', account_ref: 'account' }, { questions: 1 });
+    for (let i = 0; i < 2; i++) await w.ask(adapter as unknown as Adapter);
+    assert.deepEqual(asked.slice(0, 4), ['query RESULT name', 'query FEE name', 'queryCollection RELEASE name', 'queryRequest REQUEST name']);
+    const behind = (x: (kind: string) => string | null) => ({
+      p_perimeter_id: 'p', p_result_after: x('RESULT'), p_fee_after: x('FEE'), p_release_after: x('RELEASE'), p_request_after: x('REQUEST'), p_limit: 1 });
+    assert.deepEqual(rounds, [behind(() => null), behind((kind) => `${kind} subject`)]);
+  });
+
   test('after a round that failed it begins with the oldest again: a restored database may not know the payment that it goes on behind', async () => {
     const payments = ['m-1', 'm-2', 'm-3'];
     const { ask, asked } = asking(payments, 1);

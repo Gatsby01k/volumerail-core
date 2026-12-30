@@ -158,6 +158,8 @@ const T = {
   dispatchWork: 'tests/postgres/dispatch-work.test.ts', openQuestions: 'tests/postgres/open-questions.test.ts',
   settlementReturns: 'tests/postgres/settlement-returns.test.ts',
   lists: 'tests/postgres/merchant-lists.test.ts', named: 'tests/postgres/find-payments.test.ts',
+  intents: 'tests/postgres/collection-intents.test.ts', requestWork: 'tests/postgres/collection-work.test.ts',
+  players: 'tests/postgres/asking-players.test.ts', unanswered: 'tests/postgres/closed-requests.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -734,6 +736,7 @@ const ROWS_IN_ORDER = { file: T.heldBooks, test: 'the rows of a payment are take
 const FIRST_SEND = { file: T.heldBooks, test: 'with a send key it commits the dispatch and answers as authorize_send does' };
 const STOP_FOR_ALL = { file: T.heldBooks, test: 'what is refused commits nothing, and a stop holds for whoever asks again' };
 const FORGOTTEN_SEND = { file: T.processor, test: 'what the notes know as sent is held as in flight and not sent again' };
+const EARLIER_KEY = { file: T.processor, test: 'also if the kernel had refused another send before the loss' };
 const WEEKS = { file: T.completeStatements, test: 'seeded weeks' };
 const LAST_EXPORT = { file: T.completeStatements, test: 'a statement goes on from the last export of the one before it' };
 const AT_ONCE = { file: T.completeStatements, test: 'two that are written at the same time wait for each other' };
@@ -944,14 +947,77 @@ const GATEWAY_WORK =
   'vr.dispatch_work_of_book(vr.tenant,vr.book,timestamp with time zone,timestamp with time zone,uuid[],timestamp with time zone,uuid,integer)';
 const DISPATCH_MIGRATION = 'db/migrations/0068_dispatch_work.sql';
 const DISPATCH_WORK = 'vr_api.dispatch_work(uuid,uuid[],integer,integer,uuid)';
-const QUESTIONS_OF_BOOK = 'vr.open_questions_of_book(vr.book,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,integer)';
-const OPEN_QUESTIONS = 'vr_api.open_questions(uuid,uuid,uuid,uuid,integer)';
+const QUESTIONS_OF_BOOK = 'vr.open_questions_of_book(vr.book,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,timestamptz,uuid,integer)';
+const OPEN_QUESTIONS = 'vr_api.open_questions(uuid,uuid,uuid,uuid,integer,uuid)';
 const LOST_MESSAGE = 'Safe retry and authority table, callback lost: "Recognize once from trusted query/evidence; reconcile"';
 const FROM_SENT_TO_KNOWN = { file: T.openQuestions, test: 'a payment from the moment it was sent until it has an end' };
 const MAY_HAVE_COST = { file: T.openQuestions, test: 'a payment that is proven not executed may still have cost something' };
 const UNTIL_IT_CAN_BE_USED = { file: T.openQuestions, test: 'a credit until its money can be used' };
 const THE_OLDEST_FIRST = { file: T.openQuestions, test: 'the oldest first, at most so many of each kind' };
 const OF_ITS_OWN_MERCHANT = { file: T.openQuestions, test: 'a worker asks about one account of its own merchant' };
+// A merchant asks a player for a payment (0071).
+const ACCEPT_COLLECTION = 'vr_api.accept_collection(text,text,uuid,text,text,text,integer)';
+const CANCEL_COLLECTION = 'vr_api.cancel_collection(uuid)';
+const DISPATCH_COLLECTION = 'vr_api.dispatch_collection(uuid,text)';
+const RECOGNIZE_COLLECTION = 'vr_api.recognize_collection(uuid)';
+const EXPIRE_COLLECTION = 'vr_api.expire_collection(uuid)';
+const COLLECTION_OPEN = 'vr.require_collection_open(vr.tenant,vr.book)';
+const LOCK_INTENT = 'vr.lock_intent(uuid,uuid)';
+const ANSWERS_INTENT = 'vr.answers_intent(vr.observation,uuid)';
+const NO_PAYMENT = 'vr.no_payment_of_intent(vr.observation)';
+const INTENT_ANSWER = 'vr.intent_answer(uuid,uuid,timestamptz)';
+const INTENT_TOLD = 'vr.intent_told(vr.collection_intent,timestamptz)';
+const PAY_IN = 'Pay-in: "Merchant creates intent; player authorizes at MNO; processor credits merchant\'s position"';
+
+const EXPIRED_SCREEN = 'Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense"';
+const ASKED_ONCE = { file: T.intents, test: 'it goes out once: a lost answer is given again under the same key' };
+const ASKED_IN_DOUBT = { file: T.intents, test: 'a first send in doubt is not handed out again under its own key' };
+const ASKED_AT_ONCE = { file: T.intents, test: 'the same request twice at the same time is one request' };
+const NOBODY_ASKED = { file: T.intents, test: 'nobody is asked after its time, by a paused merchant' };
+const NAMES_NO_REQUEST = { file: T.intents, test: 'money that names no request, or one that nobody knows, is recorded' };
+const WHAT_DIFFERS = { file: T.intents, test: 'what differs from the request is said' };
+const NOT_FINAL = { file: T.intents, test: 'a refusal that is not known to be final leaves it open whether money comes' };
+const FINAL_REFUSAL = { file: T.intents, test: 'a final refusal contradicts the money also when it is older' };
+const WHO_ASKS_PLAYERS = { file: T.intents, test: 'a key asks with the collection scope and looks with the read scope' };
+const ONE_OF_MANY_PLAYERS = { file: T.boundedReads, test: 'what came for one request is looked up' };
+const ASKED_BEFORE_RESTORE = { file: T.intents, test: 'it may have been sent in the time that the books lost' };
+// The gateway asks players, and the worker asks the processor about them (0072).
+const REQUESTS_OF_BOOK = 'vr.collection_work_of_book(vr.tenant,vr.book,timestamptz,timestamptz,uuid[],timestamptz,uuid,integer)';
+const COLLECTION_WORK = 'vr_api.collection_work(uuid,uuid[],integer,integer,uuid)';
+const CLOSED_TO_PLAYERS = 'vr.closed_to_players(vr.tenant,vr.book,timestamptz)';
+const COLLECTION_OUTCOME = 'vr_api.record_collection_outcome(uuid,text)';
+const REQUEST_NAMED = { file: T.requestWork, test: 'a request is named with the command that takes it' };
+const REQUESTS_IN_ORDER = { file: T.requestWork, test: 'what ends first comes first, each step has a limit of its own' };
+const NO_PLAYER_ASKED = { file: T.requestWork, test: 'while no player may be asked the answer says why' };
+const MONEY_MAY_COME = { file: T.requestWork, test: 'what stops only money from going out does not stop a request for money' };
+const ASKED_AGAIN = { file: T.requestWork, test: 'a request in doubt goes out again only while the processor takes the same request once' };
+const ONLY_NOTED = { file: T.requestWork, test: 'a send that only the notes of the gateway know is not permitted again' };
+const REQUESTS_OF_ITS_OWN = { file: T.requestWork, test: 'a gateway asks about one account of its own merchant' };
+const REQUESTS_BEFORE = { file: T.requestWork, test: 'nobody is asked for what was made before, and time does not end it' };
+const PLAYERS_ASKED_ABOUT = { file: T.openQuestions, test: 'a player who was asked, from the moment the request was handed out' };
+const TOLD_OF_REQUESTS = { file: T.boundedReads, test: 'of the requests to players too a gateway and a worker are told of the first ones' };
+const NOTES_KNOW = { file: T.players, test: 'the processor says what became of it although nobody began a recovery' };
+const NOT_SENT_IN_TIME = { file: T.players, test: 'a sender dies before it has asked, and the time ends' };
+const TIME_ENDS = { file: T.players, test: 'time ends a request that nobody has sent' };
+const BY_ITS_NAME = { file: T.worker, test: 'each question goes to the processor under the name that it knows' };
+const ENDS_OF_A_REQUEST = { file: T.adapter, test: 'PAID, DECLINED and EXPIRED are the only ends of a request to a player' };
+const NAMES_THE_PLAYER = { file: T.adapter, test: 'a request to a player names the player and until when' };
+const NOT_FOR_THIS_ONE = { file: T.adapter, test: 'a payment that was written for another integration or in another currency does not leave' };
+// What players were asked for is listed, found and counted by day (0073).
+const COUNTS_INTENT_AS = 'vr.intent_counts_as(vr.collection_intent)';
+const COUNT_INTENT = 'vr.count_intent()';
+const COUNT_RECEIVED = 'vr.count_received()';
+const CONTRADICTED_REQUESTS = 'vr.contradicted_requests(vr.book,uuid,date,date)';
+const FIGURES_OF_REQUESTS = 'vr.request_figures(vr.book,date,date)';
+const REQUESTS_MIGRATION = 'db/migrations/0073_requests_listed.sql';
+const REQUESTS_LISTED = { file: T.lists, test: 'what players were asked for is a list of its own' };
+const REQUEST_BY_NAME = { file: T.named, test: 'a request to a player by the merchant\'s reference' };
+const EVERY_REQUEST = { file: T.figures, test: 'of every request that was accepted the merchant is told what became of it' };
+const REQUEST_DAY = { file: T.figures, test: 'a request belongs to the day on which it was accepted' };
+const REQUESTS_APART = { file: T.figures, test: 'requests that come in and end at the same time are all there' };
+const REQUESTS_SHOWN = { file: T.figures, test: 'the statements show what came for a request' };
+const REQUEST_CORRECTED = { file: T.figures, test: 'what came is told as last corrected' };
+const UPGRADED_REQUESTS = { file: T.migrations, test: '0073 applies over requests to players in every state' };
 // A payment is found by the name that somebody holds (0070).
 const FOUND_BY_NAME = 'vr.found_by_name(uuid,text,uuid,timestamptz)';
 const FIND_PAYMENTS = 'vr_api.find_payments(text)';
@@ -989,6 +1055,21 @@ const GOES_ON_FROM = { file: T.setAside, test: 'a comparison that goes on from a
 const TAKES_AT_ONCE = { file: T.processor, test: 'one that takes the money when the request arrives' };
 const PAID_AND_RETURNED = { file: T.processor, test: 'and one that was executed and came back before anybody said so' };
 const ASIDE_TOLD = { file: T.adapter, test: 'money that is set aside for a payment is only a line of the statement' };
+// Nobody answers a request to a player, and a person ends the search (0074).
+const WAITING_REQUESTS = 'vr.waiting_requests(vr.book,timestamptz,interval,interval)';
+const CLOSE_COLLECTION = 'vr_api.close_collection(uuid,text)';
+const EVERY_ITEM = 'Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time"';
+const LATE_PAYMENT = 'Workflows, collection: "Expiry screen does not say \'money cannot arrive\'; late-payment investigation path"';
+const WAITS_FOR_ANSWER = { file: T.unanswered, test: 'waits in the queue of operations from the end of its time on' };
+const WAITS_FOR_GATEWAY = { file: T.unanswered, test: 'one that nobody has sent waits there until the gateway ends it' };
+const SEARCH_ENDED = { file: T.unanswered, test: 'a person ends the search: nobody asks the processor any more' };
+const TOLD_NOT_WHY = { file: T.unanswered, test: 'the merchant is told that it was closed, in its list, its figures and by an event' };
+const NOT_CLOSED = { file: T.unanswered, test: 'what the player may still answer, what has ended and what belongs to somebody else' };
+const CLOSED_TOO_EARLY = { file: T.unanswered, test: 'whatever the processor says later counts as if nobody had closed it' };
+const MAY_BE_TAKEN_BACK = { file: T.unanswered, test: 'after a refusal that the processor may take back, too, the merchant decides' };
+const LATE_REQUESTS = { file: T.unanswered, test: 'that nobody ends it or answers it is told as everything else that waits too long' };
+const EACH_ACCOUNT = { file: T.unanswered, test: 'each account of a merchant shows its own requests' };
+const BEFORE_A_RESTORE = { file: T.unanswered, test: 'waits for an answer although the books take it for unsent' };
 
 // The report about one month of a merchant's payments. It reads files and no database.
 const MONTH = {
@@ -1047,7 +1128,7 @@ const releaseInFlight = (key: string, order: string, reservation: string) => `
      WHERE reservation_id = ${reservation};
     UPDATE vr.payment_order SET state = 'NOT_EXECUTED', updated_at = now() WHERE order_id = ${order};`;
 
-const LISTED: UnsafeVariant[] = [
+const LISTED_TO_0070: UnsafeVariant[] = [
   {
     id: 'U01',
     title: 'A second real debit after execution is answered as a replay',
@@ -8859,7 +8940,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: BLIND_RESEND,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `if (held.state === 'DISPATCH_COMMITTED' && last?.used) {`,
+      find: `if (held.state === 'DISPATCH_COMMITTED' && last?.left) {`,
       replace: 'if (false) { // UNSAFE: it will not have left',
     }, {
       kind: 'source', file: SENDER,
@@ -8876,11 +8957,11 @@ const LISTED: UnsafeVariant[] = [
     foundation: BLIND_RESEND,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `[instructionId, last.key], attempts);
+      find: `[id, last.key], attempts);
     await after('authorized');`,
-      replace: `[instructionId, last.key], attempts)
+      replace: `[id, last.key], attempts)
       .catch(async () => ({ payload: (await k.pool.query<{ payload: Instruction }>( // UNSAFE: it was committed, so it may go
-        'SELECT payload FROM vr.execution_instruction WHERE instruction_id = $1', [instructionId])).rows[0]!.payload }));
+        'SELECT payload FROM vr.execution_instruction WHERE instruction_id = $1', [id])).rows[0]!.payload }));
     await after('authorized');`,
     }],
     probes: [DIES_ONCE],
@@ -8893,7 +8974,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: RESEND_WINDOW,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `      if (!await store.writeKey(instructionId, key, last?.key ?? null)) return await state(false);
+      find: `      if (!await store.writeKey(id, key, last?.key ?? null)) return await now(false);
 `,
       replace: `      // UNSAFE: the key is written down when there is an answer
 `,
@@ -8902,7 +8983,7 @@ const LISTED: UnsafeVariant[] = [
       find: `    await after('authorized');
 `,
       replace: `    await after('authorized');
-    if (!(await store.lastKey(instructionId))) await store.writeKey(instructionId, last.key, null);
+    if (!(await store.lastKey(id))) await store.writeKey(id, last.key, null);
 `,
     }],
     probes: [DIES_ONCE],
@@ -8915,7 +8996,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: BLIND_RESEND,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `    if (!await store.useKey(instructionId, last.key)) return await state(false);
+      find: `    if (!await store.useKey(id, last.key)) return await now(false);
     await after('key used');
 `,
       replace: `    // UNSAFE: the key is marked when the request has left
@@ -8925,7 +9006,7 @@ const LISTED: UnsafeVariant[] = [
       find: `    await after('submitted');
 `,
       replace: `    await after('submitted');
-    await store.useKey(instructionId, last.key);
+    await store.useKey(id, last.key);
 `,
     }],
     probes: [DIES_ONCE],
@@ -8938,16 +9019,16 @@ const LISTED: UnsafeVariant[] = [
     foundation: DISPATCH_RECEIPT,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `    await store.keep({ receipt_ref: \`receipt:\${instructionId}\`, ...identity, ...(integration === null ? {} : { integration }) });
+      find: `      await store.keep(held.receipt);
 `,
-      replace: `    // UNSAFE: the receipt is kept when the request has left
+      replace: `      // UNSAFE: the receipt is kept when the request has left
 `,
     }, {
       kind: 'source', file: SENDER,
       find: `    await after('submitted');
 `,
       replace: `    await after('submitted');
-    await store.keep({ receipt_ref: \`receipt:\${instructionId}\`, ...identity, ...(integration === null ? {} : { integration }) });
+    if (held.receipt) await store.keep(held.receipt);
 `,
     }],
     probes: [DIES_ONCE],
@@ -8975,7 +9056,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: ITS_TUPLE,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `    if (held.integration !== adapter.integration) throw new Error('this payment goes out through another integration');
+      find: `    if (held.integration !== adapter.integration) throw new Error(\`this \${way.what} goes out through another integration\`);
 `,
       replace: `    // UNSAFE: the kernel knows where it goes
 `,
@@ -9045,8 +9126,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: ANY_REPORT,
     edits: [{
       kind: 'source', file: ADAPTER,
-      find: `return said?.payoutId === i.provider_execution_id && (said.status === 'ACCEPTED' || said.status === 'DUPLICATE_IGNORED')`,
-      replace: 'return a.status > 0 || said // UNSAFE: something answered',
+      find: `return said?.[name] === id && (said.status === 'ACCEPTED' || said.status === 'DUPLICATE_IGNORED')`,
+      replace: 'return a.status > 0 || said /* UNSAFE: something answered */',
     }],
     probes: [LOST_ANSWER, ACKNOWLEDGES],
     expect: 'killed',
@@ -9182,8 +9263,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: STALE_PROCESS,
     edits: [{
       kind: 'source', file: SENDER,
-      find: 'if (!await store.useKey(instructionId, last.key)) return await state(false);',
-      replace: 'await store.useKey(instructionId, last.key); // UNSAFE: the kernel gave it to us',
+      find: 'if (!await store.useKey(id, last.key)) return await now(false);',
+      replace: 'await store.useKey(id, last.key); // UNSAFE: the kernel gave it to us',
     }],
     probes: [TWO_SENDERS],
     expect: 'killed',
@@ -9873,7 +9954,7 @@ const LISTED: UnsafeVariant[] = [
     foundation: UNKNOWN_EXPOSURE,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `    if (held.state === 'PREPARED' && last?.used) {
+      find: `    if (held.state === way.unsent && last?.left) {
 `,
       replace: `    if (false) { // UNSAFE: the database knows best
 `,
@@ -14580,8 +14661,12 @@ const LISTED: UnsafeVariant[] = [
     foundation: LOST_MESSAGE,
     edits: [{
       kind: 'function', fn: QUESTIONS_OF_BOOK,
-      find: `('ACKNOWLEDGED'), ('UNKNOWN')) AS s`,
-      replace: `('ACKNOWLEDGED') /* UNSAFE */) AS s`,
+      find: `('ACKNOWLEDGED'), ('UNKNOWN')) AS s (state)
+          CROSS JOIN LATERAL (
+                SELECT x.* FROM vr.execution_instruction x`,
+      replace: `('ACKNOWLEDGED') /* UNSAFE */) AS s (state)
+          CROSS JOIN LATERAL (
+                SELECT x.* FROM vr.execution_instruction x`,
     }],
     probes: [FROM_SENT_TO_KNOWN],
     expect: 'killed',
@@ -14591,7 +14676,15 @@ const LISTED: UnsafeVariant[] = [
     title: 'Nobody asks what became of a payment that the processor has accepted',
     property: 'What the books do not know yet is asked about, and nothing else',
     foundation: LOST_MESSAGE,
-    edits: [{ kind: 'function', fn: QUESTIONS_OF_BOOK, find: `('ACKNOWLEDGED'), ('UNKNOWN')) AS s`, replace: `('UNKNOWN') /* UNSAFE */) AS s` }],
+    edits: [{
+      kind: 'function', fn: QUESTIONS_OF_BOOK,
+      find: `('ACKNOWLEDGED'), ('UNKNOWN')) AS s (state)
+          CROSS JOIN LATERAL (
+                SELECT x.* FROM vr.execution_instruction x`,
+      replace: `('UNKNOWN') /* UNSAFE */) AS s (state)
+          CROSS JOIN LATERAL (
+                SELECT x.* FROM vr.execution_instruction x`,
+    }],
     probes: [FROM_SENT_TO_KNOWN],
     expect: 'killed',
   },
@@ -14691,14 +14784,14 @@ const LISTED: UnsafeVariant[] = [
     edits: [
       {
         kind: 'source', file: 'modules/execution/evidence.ts',
-        find: `    this.last = { RESULT: null, FEE: null, RELEASE: null };
+        find: `    this.last = { RESULT: null, FEE: null, RELEASE: null, REQUEST: null };
 `,
         replace: '',
       },
       {
         kind: 'source', file: 'modules/execution/evidence.ts',
         find: '    for (const about of more) this.last[about] = questions.findLast((q) => q.about === about)!.subject_id;',
-        replace: `    this.last = { RESULT: null, FEE: null, RELEASE: null }; // UNSAFE: only when the kernel has answered
+        replace: `    this.last = { RESULT: null, FEE: null, RELEASE: null, REQUEST: null }; // UNSAFE: only when the kernel has answered
     for (const about of more) this.last[about] = questions.findLast((q) => q.about === about)!.subject_id;`,
       },
     ],
@@ -14817,8 +14910,8 @@ const LISTED: UnsafeVariant[] = [
     foundation: PAGES,
     edits: [{
       kind: 'function', fn: FOUND_BY_NAME,
-      find: `AND x.merchant_ref = p_name`,
-      replace: `AND x.merchant_ref = p_name AND p_id IS NULL /* UNSAFE */`,
+      find: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name AND p_id IS NULL /* UNSAFE */`,
     }],
     probes: [ONE_NAME],
     expect: 'killed',
@@ -14868,8 +14961,8 @@ const LISTED: UnsafeVariant[] = [
     property: 'Nobody learns anything by trying parts of a name',
     edits: [{
       kind: 'function', fn: FOUND_BY_NAME,
-      find: `AND x.merchant_ref = p_name`,
-      replace: `AND starts_with(x.merchant_ref, p_name) /* UNSAFE */`,
+      find: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND starts_with(x.merchant_ref, p_name) /* UNSAFE */`,
     }],
     probes: [NOT_A_PART],
     expect: 'killed',
@@ -14908,8 +15001,8 @@ const LISTED: UnsafeVariant[] = [
       replace: `WHERE /* UNSAFE */ x.book_class = 'SERVICING'`,
     }, {
       kind: 'function', fn: FOUND_BY_NAME,
-      find: `WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
-      replace: `WHERE /* UNSAFE */ x.merchant_ref = p_name`,
+      find: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.payment_order x WHERE /* UNSAFE */ x.merchant_ref = p_name`,
     }, {
       kind: 'function', fn: FOUND_BY_NAME,
       find: `WHERE y.order_id = f.order_id AND y.tenant_id = p_tenant`,
@@ -14929,8 +15022,8 @@ const LISTED: UnsafeVariant[] = [
       replace: `WHERE /* UNSAFE */ x.book_class = 'SERVICING'`,
     }, {
       kind: 'function', fn: FOUND_BY_NAME,
-      find: `WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
-      replace: `WHERE /* UNSAFE */ x.merchant_ref = p_name`,
+      find: `FROM vr.payment_order x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.payment_order x WHERE /* UNSAFE */ x.merchant_ref = p_name`,
     }, {
       kind: 'function', fn: FOUND_BY_NAME,
       find: `WHERE y.order_id = f.order_id AND y.tenant_id = p_tenant`,
@@ -14948,7 +15041,1404 @@ const LISTED: UnsafeVariant[] = [
     probes: [NAME_OF_THE_BANK],
     expect: 'killed',
   },
+  {
+    id: 'U1108',
+    title: 'The sender looks at the last of its keys only',
+    property: 'A key that is marked as used means that the request may have left, whatever the database knows',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `    if (held.state === way.unsent && last?.left) {
+`,
+      replace: `    if (held.state === way.unsent && last?.used) { // UNSAFE: a refused key was written behind it
+`,
+    }],
+    probes: [EARLIER_KEY],
+    expect: 'killed',
+  },
 ];
+
+// What is newer. The type checker gives up on one list of so many.
+const LISTED_SINCE_0071: UnsafeVariant[] = [
+  {
+    id: 'U1109',
+    title: 'A request to a player is sent again through a processor that may ask the player twice',
+    property: 'A player is asked once for one payment',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `IF v_int.guarantees->>'SAME_REQUEST_ONCE' IS DISTINCT FROM 'YES' THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1110',
+    title: 'A request to a player is sent again when the processor no longer knows the first one',
+    property: 'A player is asked once for one payment',
+    foundation: BLIND_RESEND,
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `IF clock_timestamp() >= v_since + make_interval(secs => v_int.resend_seconds) THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1111',
+    title: 'A request in doubt is handed out again under the key of its first send',
+    property: 'A key gets its answer again only while nothing was reported under it',
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `AND (v_first OR x.state <> 'UNKNOWN') THEN`,
+      replace: `AND x.state <> 'UNKNOWN' /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_IN_DOUBT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1112',
+    title: 'A lost answer is given again after the time of the request',
+    property: 'What stops a request holds for whoever asks next, also under the same key',
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `IF clock_timestamp() >= x.open_until THEN`,
+      replace: `IF NOT v_replayed /* UNSAFE */ AND clock_timestamp() >= x.open_until THEN`,
+    }],
+    probes: [NOBODY_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1113',
+    title: 'A paused merchant and a frozen account still ask players',
+    property: 'What stops a request holds for whoever asks next, also under the same key',
+    edits: [{
+      kind: 'function', fn: COLLECTION_OPEN,
+      find: `  PERFORM vr.require_execution_authority(p_tenant, p_book);`,
+      replace: `  -- UNSAFE: no stop is asked for`,
+    }],
+    probes: [NOBODY_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1114',
+    title: 'A request goes out through another integration than it was written for',
+    property: 'What is known of one integration says nothing about another',
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `IF x.integration <> v_int.integration THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [NOBODY_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1115',
+    title: 'The same request at the same time is refused instead of answered',
+    property: 'The same key with the same request gets the same answer',
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION,
+      find: `    v_replay := vr.idem_lookup(c.tenant_id, 'accept_collection', p_idem_key, v_hash);
+    IF v_replay IS NOT NULL THEN
+      RETURN v_replay;
+    END IF;
+    RAISE`,
+      replace: `    RAISE /* UNSAFE */`,
+    }],
+    probes: [ASKED_AT_ONCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1116',
+    title: 'A request from before a restore is sent',
+    property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
+    edits: [{
+      kind: 'function', fn: DISPATCH_COLLECTION,
+      find: `IF x.authorization_epoch <> v_epoch THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_BEFORE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1117',
+    title: 'A request from before a restore is taken back',
+    property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
+    edits: [{
+      kind: 'function', fn: CANCEL_COLLECTION,
+      find: `IF x.state <> 'ACCEPTED' OR x.authorization_epoch <> v_epoch THEN`,
+      replace: `IF x.state <> 'ACCEPTED' /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_BEFORE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1118',
+    title: 'A request from before a restore ends with its time',
+    property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
+    edits: [{
+      kind: 'function', fn: EXPIRE_COLLECTION,
+      find: `IF x.state <> 'ACCEPTED' OR x.authorization_epoch <> v_epoch THEN`,
+      replace: `IF x.state <> 'ACCEPTED' /* UNSAFE */ THEN`,
+    }],
+    probes: [ASKED_BEFORE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1119',
+    title: 'A merchant is told that a request from before a restore was not sent',
+    property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
+    edits: [{
+      kind: 'function', fn: INTENT_TOLD,
+      find: `    WHEN x.state = 'ACCEPTED' AND x.authorization_epoch <> (SELECT e.current_epoch FROM vr.authority_epoch e) THEN 'UNKNOWN'
+`,
+      replace: ``,
+    }],
+    probes: [ASKED_BEFORE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1120',
+    title: 'A merchant is told of its requests before it has resumed after a restore',
+    property: 'After a restore nobody is told anything about the books before the merchant has resumed',
+    edits: [{
+      kind: 'function', fn: INTENT_ANSWER,
+      find: `  PERFORM vr.require_resumed(p_tenant, 'what became of this request');`,
+      replace: `  -- UNSAFE: whether the merchant has resumed is not asked`,
+    }],
+    probes: [ASKED_BEFORE_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1121',
+    title: 'Money that names a request which these books do not know is not recorded',
+    property: 'What a player paid is recorded, whatever the request',
+    foundation: PAY_IN,
+    edits: [{
+      kind: 'function', fn: ANSWERS_INTENT,
+      find: `  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;`,
+      replace: `  IF NOT FOUND THEN
+    RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = 'UNSAFE: an unknown request';
+  END IF;`,
+    }],
+    probes: [NAMES_NO_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1122',
+    title: 'A payment is said to answer a second request',
+    property: 'A payment answers the request that it names, and no other',
+    foundation: PAY_IN,
+    edits: [{
+      kind: 'function', fn: ANSWERS_INTENT,
+      find: `IF v_answers <> x.intent_id THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [NAMES_NO_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1123',
+    title: 'Only the first message about a payment can say which request it answers',
+    property: 'A payment answers the request that it names, and no other',
+    foundation: PAY_IN,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_COLLECTION,
+      find: `v_intent := vr.answers_intent(o, v_col.collection_id);`,
+      replace: `v_intent := v_col.intent_id; -- UNSAFE: a later message says nothing`,
+    }],
+    probes: [NAMES_NO_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1124',
+    title: 'A merchant is not told that somebody else has paid',
+    property: 'What came is held against what was asked for',
+    edits: [{
+      kind: 'function', fn: INTENT_TOLD,
+      find: `CASE WHEN bool_or(c.payer_ref <> x.payer_ref) THEN 'PAYER' END`,
+      replace: `NULL /* UNSAFE */`,
+    }],
+    probes: [WHAT_DIFFERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1125',
+    title: 'The time of a request ends it although the player was asked',
+    property: 'Only the processor can say that no money comes',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: INTENT_TOLD,
+      find: `WHEN x.state = 'ACCEPTED' AND p_at >= x.open_until THEN 'NOT_ASKED'`,
+      replace: `WHEN x.state <> 'PAID' /* UNSAFE */ AND p_at >= x.open_until THEN 'NOT_ASKED'`,
+    }],
+    probes: [NOBODY_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1126',
+    title: 'A request ends before its time',
+    property: 'A player has the whole time of a request',
+    edits: [{
+      kind: 'function', fn: EXPIRE_COLLECTION,
+      find: `IF clock_timestamp() < x.open_until THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [NOBODY_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1127',
+    title: 'A refusal that is not known to be final lets the merchant ask again',
+    property: 'Only the processor can say that no money comes',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: INTENT_TOLD,
+      find: `CASE v_status WHEN 'NOT_PAID' THEN NOT vr.refusal_is_final(x) ELSE`,
+      replace: `CASE v_status WHEN 'NOT_PAID' THEN false /* UNSAFE */ ELSE`,
+    }],
+    probes: [NOT_FINAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U1128',
+    title: 'A refusal that the money has overtaken stands against it for good',
+    property: 'An older message that is not final gives way to the money',
+    edits: [{
+      kind: 'function', fn: NO_PAYMENT,
+      find: `IF NOT vr.refusal_is_final(x) AND o.received_at < (`,
+      replace: `IF false /* UNSAFE */ AND o.received_at < (`,
+    }],
+    probes: [NOT_FINAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U1129',
+    title: 'Every refusal of a request that was paid is put aside',
+    property: 'Evidence that contradicts the books waits for a person',
+    edits: [{
+      kind: 'function', fn: NO_PAYMENT,
+      find: `IF NOT vr.refusal_is_final(x) AND o.received_at < (`,
+      replace: `IF true /* UNSAFE */ OR o.received_at < (`,
+    }],
+    probes: [NOT_FINAL, FINAL_REFUSAL],
+    expect: 'killed',
+  },
+  {
+    id: 'U1130',
+    title: 'A key that may only pay out asks players',
+    property: 'A key does only what its scopes name',
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION,
+      find: `vr.require_api_scope('collection')`,
+      replace: `vr.require_api_scope('payout') /* UNSAFE */`,
+    }],
+    probes: [WHO_ASKS_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1131',
+    title: 'Whoever knows its id learns of a request of any merchant, or sends it',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: LOCK_INTENT,
+      find: `WHERE i.intent_id = p_intent AND i.tenant_id = p_tenant FOR UPDATE`,
+      replace: `WHERE i.intent_id = p_intent /* UNSAFE */ FOR UPDATE`,
+    }, {
+      kind: 'function', fn: INTENT_ANSWER,
+      find: `WHERE i.intent_id = p_intent AND i.tenant_id = p_tenant;`,
+      replace: `WHERE i.intent_id = p_intent /* UNSAFE */;`,
+    }],
+    probes: [WHO_ASKS_PLAYERS],
+    expect: 'held',
+    heldBy: 'row-level security on the requests, forced on the kernel\'s owner, still shows a login only those of its own tenant',
+  },
+  {
+    id: 'U1132',
+    title: 'Whoever knows its id learns of a request of any merchant, or sends it, and row-level security does not hide it',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: LOCK_INTENT,
+      find: `WHERE i.intent_id = p_intent AND i.tenant_id = p_tenant FOR UPDATE`,
+      replace: `WHERE i.intent_id = p_intent /* UNSAFE */ FOR UPDATE`,
+    }, {
+      kind: 'function', fn: INTENT_ANSWER,
+      find: `WHERE i.intent_id = p_intent AND i.tenant_id = p_tenant;`,
+      replace: `WHERE i.intent_id = p_intent /* UNSAFE */;`,
+    }, { kind: 'policy', table: 'vr.collection_intent', policy: 'tenant_scope', using: 'true' }],
+    probes: [WHO_ASKS_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1133',
+    title: 'What came for a request is found by reading every payment of a player',
+    property: 'What a command reads does not grow with what its merchant has done before',
+    edits: [{ kind: 'index', index: 'vr.collection_of_intent' }],
+    probes: [ONE_OF_MANY_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1134',
+    title: 'A gateway is told to ask a player for an account that is closed',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: `WHERE v_open AND i.tenant_id = b.tenant_id AND i.perimeter_id = b.perimeter_id AND i.state = 'ACCEPTED'`,
+      replace: `WHERE /* UNSAFE */ i.tenant_id = b.tenant_id AND i.perimeter_id = b.perimeter_id AND i.state = 'ACCEPTED'`,
+    }],
+    probes: [NO_PLAYER_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1135',
+    title: 'A gateway is told to ask a player again for an account that is closed',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: `WHERE v_open AND i.tenant_id = b.tenant_id AND i.perimeter_id = b.perimeter_id AND i.state = 'UNKNOWN'`,
+      replace: `WHERE /* UNSAFE */ i.tenant_id = b.tenant_id AND i.perimeter_id = b.perimeter_id AND i.state = 'UNKNOWN'`,
+    }],
+    probes: [NO_PLAYER_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1136',
+    title: 'A gateway is told to ask a player when the time of the request is over',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND i.open_until > p_at AND i.integration = v.integration',
+      replace: '/* UNSAFE */ AND i.integration = v.integration',
+    }],
+    probes: [REQUESTS_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1137',
+    title: 'A gateway is told to ask a player again when the time of the request is over',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND (i.sent_at, i.intent_id) > (p_from, p_id) AND i.open_until > p_at',
+      replace: 'AND (i.sent_at, i.intent_id) > (p_from, p_id) /* UNSAFE */',
+    }],
+    probes: [ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1138',
+    title: 'After a restore a gateway is told to ask for what the lost database may have asked for',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND i.authorization_epoch = v_epoch AND i.open_until > p_at',
+      replace: '/* UNSAFE */ AND i.open_until > p_at',
+    }],
+    probes: [REQUESTS_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1139',
+    title: 'After a restore a gateway is told to ask again for what was in doubt before',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND i.authorization_epoch = v_epoch AND i.integration = v.integration',
+      replace: '/* UNSAFE */ AND i.integration = v.integration',
+    }],
+    probes: [REQUESTS_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1140',
+    title: 'A gateway is told to end a request that the lost database may have sent',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND i.authorization_epoch = v_epoch AND i.open_until <= p_at',
+      replace: '/* UNSAFE */ AND i.open_until <= p_at',
+    }],
+    probes: [REQUESTS_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1141',
+    title: 'A gateway is told to end a request whose time is not over',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND i.open_until <= p_at',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [REQUEST_NAMED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1142',
+    title: 'A gateway is told to ask a player through another integration than the request was written for',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: ITS_TUPLE,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND i.open_until > p_at AND i.integration = v.integration',
+      replace: 'AND i.open_until > p_at /* UNSAFE */',
+    }],
+    probes: [ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1143',
+    title: 'A gateway is told to ask a player again through another integration than the first time',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: ITS_TUPLE,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND i.authorization_epoch = v_epoch AND i.integration = v.integration',
+      replace: 'AND i.authorization_epoch = v_epoch /* UNSAFE */',
+    }],
+    probes: [ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1144',
+    title: 'A request to a player that a gateway has in its hands counts as left behind',
+    property: 'What a gateway is told to do is what its command would do, and nothing else',
+    foundation: NO_BLIND_REPLAY,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND i.sent_at <= p_left_until',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [REQUEST_NAMED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1145',
+    title: 'A gateway is told to ask a player again for a day, whatever the processor guarantees',
+    property: 'A request goes out again only if the processor is known to take the same one once, and while it does',
+    foundation: NO_BLIND_REPLAY,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: `CASE WHEN v.guarantees->>'SAME_REQUEST_ONCE' = 'YES' THEN p_at - make_interval(secs => v.resend_seconds) END`,
+      replace: `p_at - interval '1 day' /* UNSAFE */`,
+    }],
+    probes: [ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1146',
+    title: 'A gateway is told to ask a player again when the processor no longer knows the first request',
+    property: 'A request goes out again only if the processor is known to take the same one once, and while it does',
+    foundation: NO_BLIND_REPLAY,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND i.sent_at > v_again_from',
+      replace: 'AND v_again_from IS NOT NULL /* UNSAFE */',
+    }],
+    probes: [ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1147',
+    title: 'A gateway is told to repeat a send that only its own notes know',
+    property: 'A request goes out again only if the processor is known to take the same one once, and while it does',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND EXISTS (SELECT 1 FROM vr.collection_send s WHERE s.intent_id = i.intent_id OFFSET 0)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [ONLY_NOTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1148',
+    title: 'A request that a gateway has in its hands is named to it again',
+    property: 'A gateway with many requests in its hands is told of the others',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: `AND i.integration = v.integration AND i.intent_id <> ALL (p_leave)
+        ORDER BY`,
+      replace: `AND i.integration = v.integration /* UNSAFE */
+        ORDER BY`,
+    }],
+    probes: [REQUESTS_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1149',
+    title: 'The request that ends last comes first',
+    property: 'What ends first is named first, and whoever is told of a part learns that there is more',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'PARTITION BY x.next_action ORDER BY x.due, x.intent_id',
+      replace: 'PARTITION BY x.next_action ORDER BY x.due DESC /* UNSAFE */, x.intent_id',
+    }],
+    probes: [REQUESTS_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1150',
+    title: 'The answer does not say that more requests wait',
+    property: 'What ends first is named first, and whoever is told of a part learns that there is more',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'FILTER (WHERE y.place > p_limit)',
+      replace: 'FILTER (WHERE false /* UNSAFE */)',
+    }],
+    probes: [REQUESTS_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1151',
+    title: 'A gateway that goes on behind a request in doubt is told of the ones before it again',
+    property: 'A gateway goes through all requests in doubt, and the old ones do not hide the others',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'AND (i.sent_at, i.intent_id) > (p_from, p_id)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [REQUESTS_IN_ORDER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1152',
+    title: 'A gateway is told to ask players for a paused merchant',
+    property: 'While no player may be asked the gateway is told why, and of nothing that its command would refuse',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: CLOSED_TO_PLAYERS,
+      find: `CASE WHEN (t).execution_state <> 'ACTIVE' THEN 'PAUSED' END`,
+      replace: 'NULL::text /* UNSAFE */',
+    }],
+    probes: [NO_PLAYER_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1153',
+    title: 'A gateway is told to ask players to pay into a frozen account',
+    property: 'While no player may be asked the gateway is told why, and of nothing that its command would refuse',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: CLOSED_TO_PLAYERS,
+      find: `CASE WHEN (b).restriction_state <> 'OPEN' THEN 'STOPPED' END`,
+      replace: 'NULL::text /* UNSAFE */',
+    }],
+    probes: [NO_PLAYER_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1154',
+    title: 'A gateway is told to ask players for a merchant whose agreement has ended',
+    property: 'While no player may be asked the gateway is told why, and of nothing that its command would refuse',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: CLOSED_TO_PLAYERS,
+      find: `CASE WHEN (vr.role_in_force((b).merchant_party_id, 'MERCHANT', (b).asset_id, p_at)).party_role_id IS NULL
+                THEN 'MERCHANT_ROLE' END`,
+      replace: 'NULL::text /* UNSAFE */',
+    }],
+    probes: [NO_PLAYER_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1155',
+    title: 'A gateway is told to ask players to pay to a processor whose agreement has ended',
+    property: 'While no player may be asked the gateway is told why, and of nothing that its command would refuse',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: CLOSED_TO_PLAYERS,
+      find: `CASE WHEN (vr.role_in_force(f.fund_holder_party_id, 'FUND_HOLDER', (b).asset_id, p_at)).party_role_id IS NULL
+                THEN 'FUND_HOLDER_ROLE' END`,
+      replace: 'NULL::text /* UNSAFE */',
+    }],
+    probes: [NO_PLAYER_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1156',
+    title: 'A gateway is told to ask players through a processor whose references are not known to be unique',
+    property: 'While no player may be asked the gateway is told why, and of nothing that its command would refuse',
+    foundation: REVOKED_AUTHORITY,
+    edits: [{
+      kind: 'function', fn: CLOSED_TO_PLAYERS,
+      find: `CASE WHEN i.guarantees->>'REFERENCE_IS_UNIQUE' IS DISTINCT FROM 'YES' THEN 'INTEGRATION' END`,
+      replace: 'NULL::text /* UNSAFE */',
+    }],
+    probes: [NO_PLAYER_ASKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1157',
+    title: 'What only stops money from going out also stops requests for money',
+    property: 'Nothing that only concerns payouts keeps a player from paying',
+    foundation: PAY_IN,
+    edits: [{
+      kind: 'function', fn: REQUESTS_OF_BOOK,
+      find: 'v_closed text[] := vr.closed_to_players(t, b, p_at);',
+      replace: 'v_closed text[] := vr.closed_by(t, b, p_at); -- UNSAFE',
+    }],
+    probes: [MONEY_MAY_COME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1158',
+    title: 'A gateway may ask about the requests of any merchant',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: COLLECTION_WORK,
+      find: `AND x.tenant_id = c.tenant_id AND x.book_class = 'SERVICING'`,
+      replace: `/* UNSAFE */ AND x.book_class = 'SERVICING'`,
+    }],
+    probes: [REQUESTS_OF_ITS_OWN],
+    expect: 'held',
+    heldBy: 'row-level security on vr.book, forced on the kernel\'s owner, still shows a login only its own tenant\'s books',
+  },
+  {
+    id: 'U1159',
+    title: 'A gateway may ask about the requests of any merchant, and row-level security does not hide them',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: COLLECTION_WORK,
+      find: `AND x.tenant_id = c.tenant_id AND x.book_class = 'SERVICING'`,
+      replace: `/* UNSAFE */ AND x.book_class = 'SERVICING'`,
+    }, { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' }],
+    probes: [REQUESTS_OF_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1160',
+    title: 'A gateway goes on behind a request of another account',
+    property: 'What a gateway goes on behind belongs to the account that it asks about',
+    edits: [{
+      kind: 'function', fn: COLLECTION_WORK,
+      find: 'AND i.perimeter_id = b.perimeter_id AND i.sent_at IS NOT NULL',
+      replace: '/* UNSAFE */ AND i.sent_at IS NOT NULL',
+    }],
+    probes: [REQUESTS_OF_ITS_OWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1161',
+    title: 'Requests that nobody has sent are found by reading all of them',
+    property: 'What a command reads does not grow with what waits',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.collection_intent_waiting' }],
+    probes: [TOLD_OF_REQUESTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1162',
+    title: 'Requests of before a restore are found by reading all that nobody has sent',
+    property: 'What a command reads does not grow with what waits',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.collection_intent_unsent' }],
+    probes: [TOLD_OF_REQUESTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1163',
+    title: 'Requests that were sent and have no end are found by reading every request',
+    property: 'What a command reads does not grow with what waits',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.collection_intent_open' }],
+    probes: [TOLD_OF_REQUESTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1164',
+    title: 'Nobody asks whether a player whom the processor has asked has paid',
+    property: 'What the books do not know yet is asked about, and nothing else',
+    foundation: LOST_MESSAGE,
+    edits: [{
+      kind: 'function', fn: QUESTIONS_OF_BOOK,
+      find: `FROM (VALUES ('DISPATCH_COMMITTED'), ('ACKNOWLEDGED'), ('UNKNOWN')) AS s (state)
+                   CROSS JOIN LATERAL (
+                         SELECT x.* FROM vr.collection_intent x`,
+      replace: `FROM (VALUES ('DISPATCH_COMMITTED'), ('UNKNOWN')) AS s (state) -- UNSAFE: it has the request
+                   CROSS JOIN LATERAL (
+                         SELECT x.* FROM vr.collection_intent x`,
+    }],
+    probes: [PLAYERS_ASKED_ABOUT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1165',
+    title: 'After a restore nobody asks about the requests that the books take for unsent',
+    property: 'What the books do not know yet is asked about, and nothing else',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: QUESTIONS_OF_BOOK,
+      find: 'AND x.authorization_epoch < (SELECT e.current_epoch FROM vr.authority_epoch e)',
+      replace: 'AND false /* UNSAFE */',
+    }],
+    probes: [REQUESTS_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1166',
+    title: 'A worker that goes on behind a request is told of the older ones again',
+    property: 'Every question is asked in its turn, however long others stay open',
+    foundation: LOST_MESSAGE,
+    edits: [{
+      kind: 'function', fn: QUESTIONS_OF_BOOK,
+      find: 'AND (x.sent_at, x.intent_id) > (p_request_at, p_request)',
+      replace: '/* UNSAFE */',
+    }],
+    probes: [THE_OLDEST_FIRST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1167',
+    title: 'A worker goes on behind a request of another account',
+    property: 'What a worker goes on behind belongs to the account that it asks about',
+    edits: [{
+      kind: 'function', fn: OPEN_QUESTIONS,
+      find: 'WHERE x.intent_id = p_request_after AND x.tenant_id = c.tenant_id AND x.perimeter_id = b.perimeter_id;',
+      replace: 'WHERE x.intent_id = p_request_after AND x.tenant_id = c.tenant_id /* UNSAFE */;',
+    }],
+    probes: [OF_ITS_OWN_MERCHANT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1168',
+    title: 'A gateway cannot say that a request may have left which the books take for unsent',
+    property: 'What the notes of a gateway know outlives the database',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: COLLECTION_OUTCOME,
+      find: `IF x.state IN ('CANCELLED', 'NOT_ASKED') OR x.state = 'ACCEPTED' AND p_outcome <> 'UNKNOWN' THEN`,
+      replace: `IF x.state IN ('CANCELLED', 'NOT_ASKED', 'ACCEPTED' /* UNSAFE */) THEN`,
+    }],
+    probes: [NOTES_KNOW],
+    expect: 'killed',
+  },
+  {
+    id: 'U1169',
+    title: 'Time ends a request although the notes know that it may have left',
+    property: 'What the notes of a gateway know outlives the database',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `  const left = (await store.lastKey(intentId))?.left ?? false;
+`,
+      replace: `  const left = false; // UNSAFE: the database knows best
+`,
+    }],
+    probes: [TIME_ENDS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1170',
+    title: 'The worker asks about a request to a player as if it were a payment',
+    property: 'What the books do not know yet is asked about, and nothing else',
+    foundation: LOST_MESSAGE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: `q.about === 'REQUEST' ? adapter.queryRequest(q.provider_execution_id) : `,
+      replace: '/* UNSAFE */ ',
+    }],
+    probes: [BY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1171',
+    title: 'Every round about requests begins with the oldest',
+    property: 'Every question is asked in its turn, however long others stay open',
+    foundation: LOST_MESSAGE,
+    edits: [{
+      kind: 'source', file: WORKER,
+      find: 'p_request_after: REQUEST,',
+      replace: 'p_request_after: null, // UNSAFE: the others wait behind them',
+    }],
+    probes: [BY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1172',
+    title: 'A payment that names something else than a request of the kernel stops the worker',
+    property: 'What a player paid is recorded, whatever it names',
+    foundation: PAY_IN,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v) ? v : null;`,
+      replace: `  typeof v === 'string' ? v : null; // UNSAFE: the kernel will know it`,
+    }],
+    probes: [ENDS_OF_A_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1173',
+    title: 'Every word about a request that was not paid counts as a refusal',
+    property: 'Only the processor can say that no money comes, and only in the words that mean it',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `} else if ((m.status === 'DECLINED' || m.status === 'EXPIRED') && provider_execution_id !== null) {`,
+      replace: '} else if (provider_execution_id !== null) { // UNSAFE: it was not paid',
+    }],
+    probes: [ENDS_OF_A_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1174',
+    title: 'The processor is not told until when a player may agree',
+    property: 'A player has the time that the merchant has set, and no more',
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: '                                  method: r.method, until: r.open_until });',
+      replace: '                                  method: r.method }); // UNSAFE: until whenever it likes',
+    }],
+    probes: [NAMES_THE_PLAYER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1175',
+    title: 'Somebody whom the adapter does not know is asked all the same',
+    property: 'A request goes to the player whom the merchant meant, or to nobody',
+    edits: [{
+      kind: 'source', file: ADAPTER,
+      find: `    if (payer === undefined) throw new Error('nobody has told this adapter who the player is');
+`,
+      replace: `    // UNSAFE: the processor will know
+`,
+    }],
+    probes: [NOT_FOR_THIS_ONE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1176',
+    title: 'Of the requests of one moment the next page leaves some out',
+    property: 'Each payment of the account is in its list once',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: PAYMENTS_BEFORE,
+      find: `(i.created_at, i.intent_id) < (p_at, p_id)`,
+      replace: `i.created_at < p_at /* UNSAFE */`,
+    }],
+    probes: [REQUESTS_LISTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1177',
+    title: 'A page of requests goes on after a request of another account',
+    property: 'Each payment of the account is in its list once',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: PAYMENTS_ANSWER,
+      find: `WHERE i.intent_id = p_after AND i.perimeter_id = b.perimeter_id)`,
+      replace: `WHERE i.intent_id = p_after /* UNSAFE */)`,
+    }],
+    probes: [REQUESTS_LISTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1178',
+    title: 'The list shows a request whose time is over as one that still waits',
+    property: 'A list says of a request what its own answer says',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: PAYMENTS_BEFORE,
+      find: `vr.intent_told(i, p_now)`,
+      replace: `vr.intent_told(i, i.created_at) /* UNSAFE */`,
+    }],
+    probes: [REQUESTS_LISTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1179',
+    title: 'A page of requests is found by reading every request of the account',
+    property: 'What a command reads does not grow with what the merchant has done before',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.collection_intent_page' }],
+    probes: [ONE_OF_MANY_PLAYERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1180',
+    title: 'What came for a request is not found by the name that the processor has for it',
+    property: 'Whoever has a name of a payment finds it, and everything else that has this name',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE i.found = 'EXECUTION'`,
+      replace: `WHERE false /* UNSAFE */`,
+    }],
+    probes: [REQUEST_BY_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1181',
+    title: 'What came for a request is said to have the merchant\'s reference as its name at the processor',
+    property: 'What is found says by which of its names',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE i.found = 'EXECUTION'`,
+      replace: `/* UNSAFE */`,
+    }],
+    probes: [REQUEST_BY_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1182',
+    title: 'A request of any merchant is found by its name',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE x.tenant_id = p_tenant AND x.book_class = 'SERVICING'`,
+      replace: `WHERE /* UNSAFE */ x.book_class = 'SERVICING'`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `FROM vr.collection_intent x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.collection_intent x WHERE /* UNSAFE */ x.merchant_ref = p_name`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE y.intent_id = f.intent_id AND y.tenant_id = p_tenant`,
+      replace: `WHERE y.intent_id = f.intent_id /* UNSAFE */`,
+    }],
+    probes: [REQUEST_BY_NAME],
+    expect: 'held',
+    heldBy: 'row-level security on the requests and the books, forced on the kernel\'s owner, still shows a login only those of its own tenant',
+  },
+  {
+    id: 'U1183',
+    title: 'A request of any merchant is found by its name, and row-level security does not hide it',
+    property: 'Nobody learns anything about another merchant',
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE x.tenant_id = p_tenant AND x.book_class = 'SERVICING'`,
+      replace: `WHERE /* UNSAFE */ x.book_class = 'SERVICING'`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `FROM vr.collection_intent x WHERE x.tenant_id = p_tenant AND x.merchant_ref = p_name`,
+      replace: `FROM vr.collection_intent x WHERE /* UNSAFE */ x.merchant_ref = p_name`,
+    }, {
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE y.intent_id = f.intent_id AND y.tenant_id = p_tenant`,
+      replace: `WHERE y.intent_id = f.intent_id /* UNSAFE */`,
+    }, { kind: 'policy', table: 'vr.collection_intent', policy: 'tenant_scope', using: 'true' }, { kind: 'policy', table: 'vr.book', policy: 'tenant_scope', using: 'true' }],
+    probes: [REQUEST_BY_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1184',
+    title: 'A request that the merchant took back and that was paid after all counts as both',
+    property: 'Each request that was accepted is counted once, as what became of it',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNT_INTENT,
+      find: `WHERE d.perimeter_id = NEW.perimeter_id AND d.day = v_day`,
+      replace: `WHERE false /* UNSAFE */ AND d.perimeter_id = NEW.perimeter_id AND d.day = v_day`,
+    }],
+    probes: [EVERY_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1185',
+    title: 'A request that may have gone out is told as one that still waits',
+    property: 'Whether a player may have been asked is told as it is',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNTS_INTENT_AS,
+      find: `(x).state NOT IN ('ACCEPTED', 'CANCELLED', 'NOT_ASKED')`,
+      replace: `(x).state NOT IN ('ACCEPTED', 'CANCELLED', 'NOT_ASKED', 'UNKNOWN') /* UNSAFE */`,
+    }],
+    probes: [EVERY_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1186',
+    title: 'The second payment for a request is added to the amount and not to the number',
+    property: 'What came for the requests is told payment by payment',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNT_RECEIVED,
+      find: `CASE WHEN OLD.intent_id IS NULL THEN 1 ELSE 0 END`,
+      replace: `0 /* UNSAFE */`,
+    }],
+    probes: [EVERY_REQUEST],
+    expect: 'killed',
+  },
+  {
+    id: 'U1187',
+    title: 'What came for a request counts on the day on which it came',
+    property: 'A request belongs to the day on which it was accepted, with everything that came for it',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNT_RECEIVED,
+      find: `SELECT vr.utc_day(x.created_at) INTO STRICT v_day`,
+      replace: `SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day`,
+    }],
+    probes: [REQUEST_DAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1188',
+    title: 'A payment whose amount two people corrected counts with both amounts',
+    property: 'What came for the requests is told as last corrected',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNT_RECEIVED,
+      find: ` - CASE WHEN OLD.intent_id IS NULL THEN 0 ELSE OLD.amount END`,
+      replace: ` /* UNSAFE */`,
+    }],
+    probes: [REQUEST_CORRECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1189',
+    title: 'Only the first payment for the requests of a day says how far the statements have to reach',
+    property: 'A day is compared once the statements reach the last payment for its requests',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: COUNT_RECEIVED,
+      find: `last_seq = greatest(d.last_seq, EXCLUDED.last_seq), heard_until = greatest(d.heard_until, EXCLUDED.heard_until)`,
+      replace: `last_seq = d.last_seq, heard_until = d.heard_until /* UNSAFE */`,
+    }],
+    probes: [REQUESTS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1190',
+    title: 'A request counts once for each of its payments that the statements contradict',
+    property: 'Each paid request is confirmed, contradicted or not compared',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: CONTRADICTED_REQUESTS,
+      find: `SELECT DISTINCT c.intent_id`,
+      replace: `SELECT /* UNSAFE */ c.intent_id`,
+    }],
+    probes: [REQUESTS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1191',
+    title: 'What a complete statement leaves out of the payments for a request is told as confirmed',
+    property: 'A complete statement that leaves something out contradicts the books',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: CONTRADICTED_REQUESTS,
+      find: `x.comparison_id = p_comparison AND x.kind = 'MISSING'`,
+      replace: `x.comparison_id = p_comparison AND false /* UNSAFE */`,
+    }],
+    probes: [REQUESTS_SHOWN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1192',
+    title: 'A payment for a request that two people corrected is not asked about again',
+    property: 'What two people changed is held against the statements as it stands now',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'function', fn: CONTRADICTED_REQUESTS,
+      find: `WHERE k.book_id = (b).book_id)`,
+      replace: `WHERE k.book_id = (b).book_id AND false /* UNSAFE */)`,
+    }],
+    probes: [REQUEST_CORRECTED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1193',
+    title: 'A day on which only players were asked is left out',
+    property: 'Every day with a payment or a request is told',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: FIGURES_OF_BOOK,
+      find: `FULL JOIN (SELECT q.day`,
+      replace: `LEFT JOIN /* UNSAFE */ (SELECT q.day`,
+    }],
+    probes: [REQUEST_DAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1194',
+    title: 'The requests of every account of the merchant are told for each of them',
+    property: 'Each account is told for itself',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: FIGURES_OF_REQUESTS,
+      find: `FROM vr.intent_day x WHERE x.perimeter_id = (b).perimeter_id`,
+      replace: `FROM vr.intent_day x WHERE x.tenant_id = (b).tenant_id /* UNSAFE */`,
+    }],
+    probes: [REQUESTS_APART],
+    expect: 'killed',
+  },
+  {
+    id: 'U1195',
+    title: 'The requests of before are not counted',
+    property: 'Whoever asks about a day before the upgrade is told of all its requests',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'source', file: REQUESTS_MIGRATION,
+      find: `FROM vr.collection_intent i, vr.intent_counts_as(i) x GROUP BY`,
+      replace: `FROM vr.collection_intent i, vr.intent_counts_as(i) x WHERE i.state <> 'CANCELLED' /* UNSAFE */ GROUP BY`,
+    }],
+    probes: [UPGRADED_REQUESTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1196',
+    title: 'What came for the requests of before does not say until when the statements have to reach',
+    property: 'A day before the upgrade is compared as any other',
+    foundation: ONE_GREEN,
+    edits: [{
+      kind: 'source', file: REQUESTS_MIGRATION,
+      find: `'RECEIVED', count(*), sum(c.amount), max(m.db_seq), max(o.received_at)`,
+      replace: `'RECEIVED', count(*), sum(c.amount), NULL::bigint, NULL::timestamptz /* UNSAFE */`,
+    }],
+    probes: [UPGRADED_REQUESTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1197',
+    title: 'A request that nobody answers is in no queue',
+    property: 'What nobody has answered in time waits for somebody',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: WORK_OF_BOOK,
+      find: `    UNION ALL
+    SELECT * FROM vr.waiting_requests(b, p_at, p_result, p_review)),`,
+      replace: `    ), /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1198',
+    title: 'That a request waits too long for an answer is told nobody',
+    property: 'What waits too long is told, whatever it is',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: LATE_ITEMS,
+      find: `SELECT * FROM vr.waiting_requests(b, p_at, p_result, p_review) WHERE (b).book_id IS NOT NULL`,
+      replace: `SELECT * FROM vr.waiting_requests(b, p_at, p_result, p_review) WHERE false /* UNSAFE */`,
+    }],
+    probes: [LATE_REQUESTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1199',
+    title: 'A player who still has time is the work of operations',
+    property: 'Within its time a request waits for the player and for nobody else',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `AND y.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN') AND y.open_until <= p_at`,
+      replace: `AND y.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN') /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1200',
+    title: 'Nobody notices that a gateway ends no request',
+    property: 'A request that nobody has sent in time waits until the gateway has ended it',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `AND y.state = 'ACCEPTED' AND y.open_until <= p_at`,
+      replace: `AND y.state = 'ACCEPTED' AND false /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_GATEWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1201',
+    title: 'That a gateway ends no request is noticed a day later',
+    property: 'A gateway has as long as the caller gives a program, and not a person',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `'EXPIRE',       x.open_until + p_result)`,
+      replace: `'EXPIRE',       x.open_until + p_review) /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_GATEWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1202',
+    title: 'A gateway is to end what the lost database may have sent',
+    property: 'After a restore time ends nothing that was made before',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `(1, x.state = 'ACCEPTED' AND x.authorization_epoch = (SELECT e.current_epoch FROM vr.authority_epoch e),`,
+      replace: `(1, x.state = 'ACCEPTED', /* UNSAFE */`,
+    }],
+    probes: [BEFORE_A_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1203',
+    title: 'No person ever has to look at a request that nobody answers',
+    property: 'After the time for a review a person has to look',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `(2, x.open_until + p_review > p_at,`,
+      replace: `(2, true, /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_ANSWER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1204',
+    title: 'The requests of every account of the merchant wait in each of them',
+    property: 'Each account shows what was asked for it',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `WHERE y.tenant_id = (b).tenant_id AND y.perimeter_id = (b).perimeter_id
+`,
+      replace: `WHERE y.tenant_id = (b).tenant_id /* UNSAFE */
+`,
+    }],
+    probes: [EACH_ACCOUNT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1205',
+    title: 'A person closes a request that the player may still answer',
+    property: 'Nobody ends the search for an answer before the time of the request is over',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: CLOSE_COLLECTION,
+      find: `ELSIF clock_timestamp() < x.open_until THEN`,
+      replace: `ELSIF false /* UNSAFE */ THEN`,
+    }],
+    probes: [NOT_CLOSED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1206',
+    title: 'A person closes a request that nobody has sent',
+    property: 'What was never sent is ended by the gateway, and the merchant may ask again at once',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: CLOSE_COLLECTION,
+      find: `ELSIF x.state = 'ACCEPTED' AND x.authorization_epoch = v_epoch THEN`,
+      replace: `ELSIF false /* UNSAFE */ THEN`,
+    }],
+    probes: [WAITS_FOR_GATEWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1207',
+    title: 'A request is closed without a word why',
+    property: 'Whoever ends the search for an answer says why',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: CLOSE_COLLECTION,
+      find: `IF p_reason IS NULL OR length(p_reason) NOT BETWEEN 3 AND 500 THEN`,
+      replace: `IF p_reason IS NULL /* UNSAFE */ THEN`,
+    }],
+    probes: [NOT_CLOSED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1208',
+    title: 'Whoever closes a request after somebody else is told that it was their own closing',
+    property: 'Who closed a request, and why, is one answer',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: CLOSE_COLLECTION,
+      find: `IF x.closed_reason <> p_reason OR x.closed_by_login <> session_user THEN`,
+      replace: `IF x.closed_reason <> p_reason /* UNSAFE */ THEN`,
+    }],
+    probes: [SEARCH_ENDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1209',
+    title: 'The merchant is told why a request was closed',
+    property: 'What operations write for themselves stays with them',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: CLOSE_COLLECTION,
+      find: `jsonb_build_object('intent_id', x.intent_id, 'state', 'CLOSED'));`,
+      replace: `jsonb_build_object('intent_id', x.intent_id, 'state', 'CLOSED', 'reason', p_reason)); /* UNSAFE */`,
+    }],
+    probes: [TOLD_NOT_WHY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1210',
+    title: 'A gateway that comes late with its notes about a closed request is refused',
+    property: 'A late report about a request that has ended changes nothing, and the gateway is done',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: COLLECTION_OUTCOME,
+      find: `IF x.state IN ('PAID', 'NOT_PAID', 'CLOSED') THEN`,
+      replace: `IF x.state IN ('PAID', 'NOT_PAID') /* UNSAFE */ THEN`,
+    }],
+    probes: [CLOSED_TOO_EARLY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1211',
+    title: 'The merchant is told that nothing comes for a request that was closed',
+    property: 'That people stop looking does not say that no money comes',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: INTENT_TOLD,
+      find: `ELSE v_status IN ('ACCEPTED', 'ASKED', 'UNKNOWN', 'CLOSED') END;`,
+      replace: `ELSE v_status IN ('ACCEPTED', 'ASKED', 'UNKNOWN') /* UNSAFE */ END;`,
+    }],
+    probes: [SEARCH_ENDED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1212',
+    title: 'The merchant is told that somebody still looks for an answer that nobody can find',
+    property: 'When nobody can find out more, the merchant is told that it has to decide',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: INTENT_TOLD,
+      find: `WHEN v_status IN ('CLOSED', 'NOT_PAID') THEN 'DECIDE'`,
+      replace: `WHEN v_status = 'CLOSED' THEN 'DECIDE' /* UNSAFE */`,
+    }],
+    probes: [MAY_BE_TAKEN_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1213',
+    title: 'What a gateway was permitted to send and did not send in time stays in its hands for ever',
+    property: 'Of every request that was handed out somebody says what became of it, or that nobody knows',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `if (!way.timed || outcome.state !== 'DISPATCH_COMMITTED'`,
+      replace: `if (/* UNSAFE */ true || outcome.state !== 'DISPATCH_COMMITTED'`,
+    }],
+    probes: [NOT_SENT_IN_TIME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1214',
+    title: 'A merchant login reads who closed its request to a player',
+    property: 'The mapping of logins to persons stays private to staff',
+    foundation: 'Corrections: "Person identity is distinct from login … Identity mapping is private"',
+    edits: [{ kind: 'grant', table: 'vr.collection_intent', role: 'vr_rt_api' }],
+    probes: [NO_IDENTITY_READ],
+    expect: 'killed',
+  },
+];
+
+const LISTED: UnsafeVariant[] = [...LISTED_TO_0070, ...LISTED_SINCE_0071];
 
 // Since 0031 four more approvals are fenced by the authority epoch, as the one of a settlement batch is (U146 to U148).
 // For each of them: the approval ignores the epoch, or reads it without holding it, or its digest leaves it out.

@@ -1,5 +1,5 @@
-// The sender: takes one payment through the kernel to the processor. It runs as the tenant's gateway login,
-// the only one that may ask for a payment ("Execution gateway alone accesses outbound provider credentials").
+// The sender: takes one payment, or one request to a player (0071), through the kernel to the processor. It runs as the tenant's gateway
+// login, the only one that may ask for either ("Execution gateway alone accesses outbound provider credentials").
 //
 // The order of the steps is what makes a crash between any two of them safe:
 //
@@ -14,16 +14,20 @@
 // A sender that starts again finds the last key. If it was not used, nothing has left and the same key gets the
 // same answer. If it was used, the request may have arrived: the payment is in doubt (UNKNOWN), and only the
 // kernel says whether the same request may go out once more, under another key. If the database knows of no send
-// although a key was used, it was restored from before that send: the dispatch is committed and nothing goes out.
+// although a key was used, whether the last one or one before it, it was restored from before that send: the dispatch is
+// committed and nothing goes out.
+//
+// A player is asked in the same order, by dispatch_collection and record_collection_outcome. No money is held for a request, so it has
+// no receipt: if the database was restored from before the send, the notes say so and the request is in doubt.
 //
 // Two senders of one payment may share the notes, and with them a key and the kernel's answer. The one that marks
 // the key sends; the other one does not.
 //
-// Nothing here says that a payment was executed or not. That is evidence (evidence.ts).
+// Nothing here says that a payment was executed or not, or that a player has paid. That is evidence (evidence.ts).
 
 import { randomUUID } from 'node:crypto';
 import { KernelError, OutcomeUnknownError, type Args, type Command, type Kernel } from '../finance/kernel.ts';
-import type { Adapter, Arrival, Instruction } from './adapter.ts';
+import type { Adapter, Arrival, Instruction, PlayerRequest } from './adapter.ts';
 
 /** What is kept outside the database of a payment that was handed out (dispatch_receipt in contracts/integration.json). */
 export interface Receipt {
@@ -38,33 +42,39 @@ export interface Receipt {
   integration?: string;
 }
 
+/** The last key that was written down for something. `used`: a request may have left under it. `left`: one may have left under it or under
+ *  one before it. */
+export interface LastKey { key: string; used: boolean; left: boolean }
+
 /**
  * The sender's own notes, on storage that does not share the database's fate. Each call returns once it is kept, and is one
- * step for whoever else writes there.
+ * step for whoever else writes there. `id` is the instruction of a payment, or a request to a player.
  */
 export interface DispatchStore {
   /** Keeps a receipt. The same one again changes nothing. */
   keep(receipt: Receipt): Promise<void>;
-  /** The last key written down for a payment, and whether a request may have left under it. */
-  lastKey(instructionId: string): Promise<{ key: string; used: boolean } | null>;
+  lastKey(id: string): Promise<LastKey | null>;
   /** Writes a new key behind the last one that the sender has seen. False, and nothing is written, if there is another by now. */
-  writeKey(instructionId: string, key: string, last: string | null): Promise<boolean>;
+  writeKey(id: string, key: string, last: string | null): Promise<boolean>;
   /** Marks a key as used. False if it was marked already: the request of another sender may have left. */
-  useKey(instructionId: string, key: string): Promise<boolean>;
+  useKey(id: string, key: string): Promise<boolean>;
 }
 
 export type State = 'PREPARED' | 'CANCELLED_BEFORE_DISPATCH' | 'DISPATCH_COMMITTED' | 'ACKNOWLEDGED' | 'UNKNOWN' | 'EXECUTED'
   | 'NO_EXECUTION_PROVEN';
+export type RequestState = 'ACCEPTED' | 'CANCELLED' | 'NOT_ASKED' | 'DISPATCH_COMMITTED' | 'ACKNOWLEDGED' | 'UNKNOWN' | 'PAID' | 'NOT_PAID'
+  | 'CLOSED';
 
-export interface Sent {
-  instruction_id: string;
-  /** What the kernel holds of the payment now. */
-  state: State;
-  /** Whether a request left in this call. If not, and nothing was refused, the payment has ended or another sender has it. */
+interface Outcome<S> {
+  /** What the kernel holds of it now. */
+  state: S;
+  /** Whether a request left in this call. If not, and nothing was refused, it has ended or another sender has it. */
   sent: boolean;
-  /** Why the kernel did not hand the payment out. */
+  /** Why the kernel did not hand it out. */
   refused?: { code: string; message: string };
 }
+export interface Sent extends Outcome<State> { instruction_id: string }
+export interface RequestSent extends Outcome<RequestState> { intent_id: string }
 
 export type Step = 'key written' | 'authorized' | 'receipt kept' | 'key used' | 'submitted' | 'reported';
 
@@ -74,6 +84,7 @@ export interface SenderOptions {
   /** How often a command whose answer was lost is repeated. */
   attempts?: number;
 }
+const ATTEMPTS = 5;
 
 /** Runs a command whose repetition gives the same answer, again if its answer was lost. */
 async function certain<T>(k: Kernel, command: Command, args: Args, attempts: number): Promise<T> {
@@ -86,68 +97,132 @@ async function certain<T>(k: Kernel, command: Command, args: Args, attempts: num
   }
 }
 
-interface Held extends Omit<Receipt, 'receipt_ref' | 'integration'> { state: State; integration: string | null }
-
-async function read(k: Kernel, instructionId: string): Promise<Held> {
-  const r = await k.pool.query<Held>(
-    `SELECT perimeter_id, order_id, instruction_id, provider_execution_id, amount::text AS amount, payload_digest,
-            authorization_epoch::text AS authorization_epoch, payload ->> 'integration' AS integration, state
-       FROM vr.execution_instruction WHERE instruction_id = $1`, [instructionId]);
-  if (r.rowCount !== 1) throw new Error('the instruction is not in the scope of this login');
-  return r.rows[0]!;
+/** The way of a payment through the kernel, or that of a request to a player. */
+interface Way<P, S extends string> {
+  what: string;
+  /** Its state before it is handed out for the first time. */
+  unsent: S;
+  read(k: Kernel, id: string): Promise<{ state: S; integration: string | null; receipt?: Receipt }>;
+  /** Tells a database that was restored from before a send that one may have left. */
+  learn(id: string): [Command, Args];
+  first: Command;
+  again: Command;
+  report: Command;
+  /** Whether its time can be over after it was handed out, so that the kernel permits nobody to send it any more. */
+  timed: boolean;
+  submit(adapter: Adapter, payload: P): Promise<Arrival>;
 }
 
-export async function send(k: Kernel, adapter: Adapter, store: DispatchStore, instructionId: string,
-                           options: SenderOptions = {}): Promise<Sent> {
-  const attempts = options.attempts ?? 5;
+const one = async <T extends object>(k: Kernel, sql: string, id: string, what: string): Promise<T> => {
+  const r = await k.pool.query<T>(sql, [id]);
+  if (r.rowCount !== 1) throw new Error(`the ${what} is not in the scope of this login`);
+  return r.rows[0]!;
+};
+
+const PAYMENT: Way<Instruction, State> = {
+  what: 'payment', unsent: 'PREPARED',
+  async read(k, id) {
+    const { state, integration, ...identity } = await one<Omit<Receipt, 'receipt_ref' | 'integration'> & { state: State; integration: string | null }>(k,
+      `SELECT perimeter_id, order_id, instruction_id, provider_execution_id, amount::text AS amount, payload_digest,
+              authorization_epoch::text AS authorization_epoch, payload ->> 'integration' AS integration, state
+         FROM vr.execution_instruction WHERE instruction_id = $1`, id, 'instruction');
+    return { state, integration, receipt: { receipt_ref: `receipt:${id}`, ...identity, ...(integration === null ? {} : { integration }) } };
+  },
+  learn: (id) => ['commit_dispatch', [id]],
+  first: 'commit_dispatch', again: 'authorize_send', report: 'record_dispatch_outcome', timed: false,
+  submit: (adapter, payload) => adapter.submit(payload),
+};
+
+const REQUEST: Way<PlayerRequest, RequestState> = {
+  what: 'request', unsent: 'ACCEPTED',
+  read: (k, id) => one(k, 'SELECT state, integration FROM vr.collection_intent WHERE intent_id = $1', id, 'request'),
+  learn: (id) => ['record_collection_outcome', [id, 'UNKNOWN']],
+  first: 'dispatch_collection', again: 'dispatch_collection', report: 'record_collection_outcome', timed: true,
+  submit: (adapter, payload) => adapter.askPlayer(payload),
+};
+
+/** What the kernel would not do is an answer too. Anything else that went wrong is told as it is. */
+async function refused<P, S extends string>(way: Way<P, S>, k: Kernel, id: string, err: unknown): Promise<Outcome<S>> {
+  if (!(err instanceof KernelError && ['VR412', 'VR423'].includes(err.code))) throw err;
+  return { state: (await way.read(k, id)).state, sent: false, refused: { code: err.code, message: err.message } };
+}
+
+async function go<P, S extends string>(way: Way<P, S>, k: Kernel, adapter: Adapter, store: DispatchStore, id: string,
+                                       options: SenderOptions): Promise<Outcome<S>> {
+  const attempts = options.attempts ?? ATTEMPTS;
   const after = async (step: Step): Promise<void> => { await options.after?.(step); };
-  const state = async (sent: boolean, refused?: Sent['refused']): Promise<Sent> =>
-    ({ instruction_id: instructionId, state: (await read(k, instructionId)).state, sent, ...(refused ? { refused } : {}) });
+  const now = async (sent: boolean): Promise<Outcome<S>> => ({ state: (await way.read(k, id)).state, sent });
   try {
-    let held = await read(k, instructionId);
+    let held = await way.read(k, id);
     // The kernel holds a payment to the integration it was written for; so does the sender, before it asks for it.
-    if (held.integration !== adapter.integration) throw new Error('this payment goes out through another integration');
-    let last = await store.lastKey(instructionId);
-    if (held.state === 'PREPARED' && last?.used) {
-      // The database was restored from before the send, which it knows nothing of. The payment may have been executed.
-      await certain(k, 'commit_dispatch', [instructionId], attempts);
-      held = await read(k, instructionId);
+    if (held.integration !== adapter.integration) throw new Error(`this ${way.what} goes out through another integration`);
+    let last = await store.lastKey(id);
+    if (held.state === way.unsent && last?.left) {
+      // The database was restored from before the send, which it knows nothing of. The request may have arrived.
+      await certain(k, ...way.learn(id), attempts);
+      held = await way.read(k, id);
     }
-    if (held.state === 'DISPATCH_COMMITTED' && last?.used) {
+    if (held.state === 'DISPATCH_COMMITTED' && last?.left) {
       // An earlier run died after the request may have left. What became of it is not known.
-      await certain(k, 'record_dispatch_outcome', [instructionId, 'UNKNOWN'], attempts);
-      held = await read(k, instructionId);
+      await certain(k, way.report, [id, 'UNKNOWN'], attempts);
+      held = await way.read(k, id);
     }
-    if (!['PREPARED', 'DISPATCH_COMMITTED', 'UNKNOWN'].includes(held.state)) return await state(false);
+    if (![way.unsent, 'DISPATCH_COMMITTED', 'UNKNOWN'].includes(held.state)) return await now(false);
 
     if (!last || last.used) {
       const key = `send-${randomUUID()}`;
-      if (!await store.writeKey(instructionId, key, last?.key ?? null)) return await state(false);
-      last = { key, used: false };
+      if (!await store.writeKey(id, key, last?.key ?? null)) return await now(false);
+      last = { key, used: false, left: last !== null };
       await after('key written');
     }
-    const answer = await certain<{ payload: Instruction }>(k, held.state === 'PREPARED' ? 'commit_dispatch' : 'authorize_send',
-      [instructionId, last.key], attempts);
+    const { payload } = await certain<{ payload: P }>(k, held.state === way.unsent ? way.first : way.again, [id, last.key], attempts);
     await after('authorized');
-    const { state: _, integration, ...identity } = held;
-    await store.keep({ receipt_ref: `receipt:${instructionId}`, ...identity, ...(integration === null ? {} : { integration }) });
-    await after('receipt kept');
-    if (!await store.useKey(instructionId, last.key)) return await state(false);
+    if (held.receipt) {
+      await store.keep(held.receipt);
+      await after('receipt kept');
+    }
+    if (!await store.useKey(id, last.key)) return await now(false);
     await after('key used');
     let arrival: Arrival;
     try {
-      arrival = await adapter.submit(answer.payload);
+      arrival = await way.submit(adapter, payload);
     } catch {
       arrival = 'UNKNOWN';
     }
     await after('submitted');
-    await certain(k, 'record_dispatch_outcome', [instructionId, arrival], attempts);
+    await certain(k, way.report, [id, arrival], attempts);
     await after('reported');
-    return await state(true);
+    return await now(true);
   } catch (err) {
-    if (err instanceof KernelError && (err.code === 'VR412' || err.code === 'VR423')) {
-      return state(false, { code: err.code, message: err.message });
-    }
-    throw err;
+    const outcome = await refused(way, k, id, err);
+    if (!way.timed || outcome.state !== 'DISPATCH_COMMITTED' || outcome.refused?.code !== 'VR412') return outcome;
+    // It was handed out and has not left, and its time is over. Somebody else may be about to send it under the same key, so nobody can say
+    // that the player was not asked: it is in doubt, and no longer in the hands of the gateway.
+    await certain(k, way.report, [id, 'UNKNOWN'], attempts);
+    return { ...outcome, state: (await way.read(k, id)).state };
+  }
+}
+
+/** Sends a payment once, if the kernel permits it. */
+export async function send(k: Kernel, adapter: Adapter, store: DispatchStore, instructionId: string,
+                           options: SenderOptions = {}): Promise<Sent> {
+  return { instruction_id: instructionId, ...await go(PAYMENT, k, adapter, store, instructionId, options) };
+}
+
+/** Asks a player once, if the kernel permits it. */
+export async function sendRequest(k: Kernel, adapter: Adapter, store: DispatchStore, intentId: string,
+                                  options: SenderOptions = {}): Promise<RequestSent> {
+  return { intent_id: intentId, ...await go(REQUEST, k, adapter, store, intentId, options) };
+}
+
+/** Ends a request whose time was over before the player was asked. If the notes know of a send, the database was restored from before it: then
+ *  the player may have been asked, and the request is in doubt. */
+export async function endRequest(k: Kernel, store: DispatchStore, intentId: string, attempts = ATTEMPTS): Promise<RequestSent> {
+  const left = (await store.lastKey(intentId))?.left ?? false;
+  const end: [Command, Args] = left ? REQUEST.learn(intentId) : ['expire_collection', [intentId]];
+  try {
+    return { intent_id: intentId, state: (await certain<{ state: RequestState }>(k, ...end, attempts)).state, sent: false };
+  } catch (err) {
+    return { intent_id: intentId, ...await refused(REQUEST, k, intentId, err) };
   }
 }

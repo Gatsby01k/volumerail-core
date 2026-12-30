@@ -75,7 +75,7 @@ describe('corrections of a collection', () => {
 
     // Replays follow: the statement answers with the corrected journal, and the superseded evidence is refused.
     assert.deepEqual(await w.recon.call('recognize_collection', [statement]),
-      { collection_id: c.collectionId, journal_id: r.corrected_credit_journal_id, replayed: true });
+      { collection_id: c.collectionId, intent_id: null, journal_id: r.corrected_credit_journal_id, replayed: true });
     await rejectsWith(w.recon.call('recognize_collection', [c.credit]), 'VR409', /different facts/);
     await rejectsWith(w.recon.call('release_collection', [c.released]), 'VR422', /only in full/);
     assert.deepEqual(await w.recon.call('release_collection', [await releaseEvidence(w, c.movementRef, '900')]),

@@ -1,6 +1,6 @@
 {
   "$comment": "What an adapter of a processor has to know and to say (migration 0048). An integration is one adapter with one version of the processor's interface and one method pack, written adapter/interface/pack. Provisioning records, version by version, what is known of its guarantees, each time with the evidence. What nobody recorded is UNKNOWN, and the kernel refuses every command that asks for a guarantee whose answer is not YES. No payment gets around that. The first adapter speaks to the fake processor of the tests and is held to this; P0 has none for a real processor. tests/contract/certification.ts tries each guarantee in a processor's sandbox. asked_by names every command that asks for a guarantee, and a test finds them in the functions of the database. Source: Master Foundation v1.2.0, system architecture §4, §5, §8 and §9, and the questions to a provider (RFI04, RFI05, RFI06 and RFI08).",
-  "version": "p0-2026-12-29.3",
+  "version": "p0-2026-12-29.7",
   "answers": {
     "YES": "documented for this integration and tested; the only answer that permits anything",
     "YES_WITH_CONDITIONS": "holds only under conditions. The kernel cannot check them, so it permits nothing; an adapter that reports only what meets them has the answer YES",
@@ -29,12 +29,12 @@
     "SAME_REQUEST_ONCE": {
       "meaning": "the same request under the same provider_execution_id is executed at most once, however often it arrives within resend_seconds after it was first sent",
       "without_it": "a request is handed out for one send only; after that the payment waits for evidence",
-      "asked_by": ["commit_dispatch", "authorize_send", "dispatch_work"]
+      "asked_by": ["commit_dispatch", "authorize_send", "dispatch_work", "dispatch_collection", "collection_work"]
     },
     "REJECTION_IS_FINAL": {
       "meaning": "a payment that the adapter reports as NO_EXECUTION can never be executed later, also not by a delayed or repeated request; an error code or the receipt of a cancellation is no such proof",
       "without_it": "the hold stays, and the payment may not be paid again",
-      "asked_by": ["recognize_no_execution", "recognize_observation"]
+      "asked_by": ["recognize_no_execution", "recognize_observation", "collection_intent_status", "merchant_payments", "find_payments"]
     },
     "EXECUTION_IS_FINAL": {
       "meaning": "a payment that the adapter reports as EXECUTED has left the account, and is not only being processed",
@@ -44,7 +44,7 @@
     "REFERENCE_IS_UNIQUE": {
       "meaning": "every movement on the account has a reference that no other movement has, the same one in callbacks, queries and statements",
       "without_it": "no movement is recorded and nothing goes out, because one could be counted twice or two as one",
-      "asked_by": ["accept_payout", "accept_refund", "approve_payout", "merchant_position", "commit_dispatch", "authorize_send", "dispatch_work", "commit_settlement", "propose_payout_limits", "approve_payout_limits", "recognize_prefund", "recognize_collection", "recognize_collection_fee", "recognize_execution", "recognize_fee", "approve_payment_reversal", "recognize_observation"]
+      "asked_by": ["accept_payout", "accept_refund", "approve_payout", "merchant_position", "commit_dispatch", "authorize_send", "dispatch_work", "commit_settlement", "propose_payout_limits", "approve_payout_limits", "recognize_prefund", "recognize_collection", "recognize_collection_fee", "recognize_execution", "recognize_fee", "approve_payment_reversal", "recognize_observation", "accept_collection", "dispatch_collection", "collection_work"]
     },
     "FEE_IS_BOUNDED": {
       "meaning": "the processor takes no more for a payment than the cap that the instruction names, whatever becomes of the payment",
@@ -111,21 +111,40 @@
     },
     "assertions": {
       "PREFUND_RECEIPT": { "means": "money of the merchant arrived on the account", "needs": ["amount", "movement_ref"] },
-      "COLLECTION_CREDIT": { "means": "a payer's money was credited, not released yet", "needs": ["amount", "movement_ref", "payer_ref"] },
+      "COLLECTION_CREDIT": { "means": "a payer's money was credited, not released yet. Its provider_execution_id is the request that it answers, if the processor names one", "needs": ["amount", "movement_ref", "payer_ref"] },
       "COLLECTION_RELEASE": { "means": "a collection can be used. A fee that was taken for it is reported first, or the money may be spent before the kernel hears of the fee", "needs": ["amount", "related_movement_ref"] },
       "COLLECTION_FEE": { "means": "the processor took a fee for a collection", "needs": ["amount", "movement_ref", "related_movement_ref"] },
       "EXECUTED": { "means": "the account was debited for a payment", "needs": ["amount", "movement_ref", "provider_execution_id"] },
-      "NO_EXECUTION": { "means": "a payment was not executed and never will be", "needs": ["provider_execution_id"], "refuses": ["amount", "movement_ref"] },
+      "NO_EXECUTION": { "means": "a payment was not executed and never will be, or a player did not pay what a request asked for", "needs": ["provider_execution_id"], "refuses": ["amount", "movement_ref"] },
       "FEE": { "means": "what the processor took for a payment; 0 has no movement", "needs": ["amount", "provider_execution_id"] },
       "BANK_CREDIT": { "means": "a settlement arrived at the merchant's bank", "needs": ["amount", "movement_ref"] },
       "EXECUTION_REVERSAL": { "means": "money of a payment came back", "needs": ["amount", "movement_ref", "provider_execution_id", "related_movement_ref"] },
       "SETTLEMENT_REVERSAL": { "means": "money of a settlement came back from the merchant's bank; it names the settlement's line", "needs": ["amount", "movement_ref", "related_movement_ref"], "refuses": ["provider_execution_id"] }
     }
   },
+  "request": {
+    "$comment": "The payload of a request to a player (0071), which dispatch_collection hands out for one send. The rules of send hold for it too, and nobody is asked after open_until. The sender reports each send with record_collection_outcome.",
+    "command": "dispatch_collection",
+    "answer": ["intent_id", "authorized", "provider_execution_id", "payload", "exchange", "authorized_at", "replayed"],
+    "fields": {
+      "intent_id": "the kernel's id of the request",
+      "provider_execution_id": "the reference under which the processor knows it: the same one in every send, and in what it says of the payment",
+      "perimeter_id": "the account that the money is to come to",
+      "integration": "the integration it was written for; it goes out through no other",
+      "direction": "COLLECTION",
+      "amount": "what the player is asked for",
+      "asset_id": "the currency",
+      "method": "the payment method",
+      "payer_ref": "the SHA-256 that stands for the player; the adapter finds the player itself outside the kernel",
+      "open_until": "until when the player may be asked; what the processor offers for it is at most as long",
+      "authorization_epoch": "the authority epoch it was written in"
+    }
+  },
   "questions": {
     "$comment": "What an adapter answers when it is asked. A message can be lost, and what no line of a statement shows would then stay unknown. An answer that the adapter cannot read, one that the processor does not find it, and no answer at all prove nothing.",
     "about": {
       "payment": { "by": "its provider_execution_id", "until": "it has ended and its fee is known", "evidence": ["EXECUTED", "NO_EXECUTION", "FEE"] },
+      "request": { "by": "its provider_execution_id", "until": "the player paid, or never will", "evidence": ["COLLECTION_CREDIT", "NO_EXECUTION"] },
       "collection": { "by": "the movement_ref of its credit", "until": "its money can be used", "evidence": ["COLLECTION_FEE", "COLLECTION_RELEASE"] }
     }
   },

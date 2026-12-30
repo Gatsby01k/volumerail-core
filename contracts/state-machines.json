@@ -1,6 +1,6 @@
 {
   "$comment": "P0 lifecycle transitions. Anything not listed is forbidden and refused by the database (VR412). Source: Master Foundation v1.2.0, system architecture §4-§6 and durable contracts §3-§4. P0 runs one attempt per order (generation = 1). EXECUTED and CONSUMED end a payment for all evidence; the one way back is the correction of the debit that two people approve (migration 0042), which makes the result UNKNOWN and holds the principal in flight again. Evidence that says word for word what the books hold is recorded as DONE at once (migration 0058). What became of a piece of evidence (migration 0056) goes back from DONE to OPEN only within one command: it stopped the book because of a debit, and the debit waits for its payment to be reconstructed.",
-  "version": "p0-2026-12-29.3",
+  "version": "p0-2026-12-29.7",
   "machines": {
     "order": {
       "initial": "RESERVED",
@@ -40,6 +40,17 @@
       "initial": "PROVISIONAL",
       "terminal": [],
       "transitions": [["PROVISIONAL", "AVAILABLE"]]
+    },
+    "collection_intent": {
+      "initial": "ACCEPTED",
+      "terminal": ["PAID"],
+      "transitions": [["ACCEPTED", "CANCELLED"], ["ACCEPTED", "NOT_ASKED"], ["ACCEPTED", "DISPATCH_COMMITTED"], ["ACCEPTED", "UNKNOWN"],
+                      ["ACCEPTED", "PAID"], ["ACCEPTED", "NOT_PAID"], ["ACCEPTED", "CLOSED"],
+                      ["CANCELLED", "PAID"], ["NOT_ASKED", "PAID"], ["DISPATCH_COMMITTED", "ACKNOWLEDGED"], ["DISPATCH_COMMITTED", "UNKNOWN"],
+                      ["DISPATCH_COMMITTED", "PAID"], ["DISPATCH_COMMITTED", "NOT_PAID"], ["DISPATCH_COMMITTED", "CLOSED"],
+                      ["ACKNOWLEDGED", "UNKNOWN"], ["ACKNOWLEDGED", "PAID"], ["ACKNOWLEDGED", "CLOSED"],
+                      ["ACKNOWLEDGED", "NOT_PAID"], ["UNKNOWN", "ACKNOWLEDGED"], ["UNKNOWN", "PAID"], ["UNKNOWN", "NOT_PAID"],
+                      ["UNKNOWN", "CLOSED"], ["CLOSED", "PAID"], ["CLOSED", "NOT_PAID"], ["NOT_PAID", "PAID"]]
     },
     "reversal": {
       "initial": "REPORTED",

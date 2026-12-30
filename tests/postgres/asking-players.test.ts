@@ -168,6 +168,42 @@ describe('a player is asked through a processor with its own books', { concurren
     assert.deepEqual([await status(c, x), c.notes.keys.size, c.processor.arrivals.length], ['ACCEPTED', 0, 0]);
   });
 
+  test('nobody knows who the player is: nothing is handed out, and nobody has to find out later whether the player was asked', async () => {
+    const c = await link();
+    const [x, y] = [await wants(c, '1000', { player: 'player-7' }), await wants(c, '1000')];
+    c.players.delete(x.payer);
+    assert.deepEqual(await asks(c, x), { intent_id: x.intent_id, state: 'ACCEPTED', sent: false,
+      refused: { code: 'ADAPTER', message: 'nobody has told this adapter who the player is' } });
+    assert.deepEqual([await status(c, x), c.notes.keys.size, c.processor.arrivals.length], ['ACCEPTED', 0, 0]);
+    // A request that has not left can be taken back at once, and one that has left cannot.
+    await c.w.api.call('cancel_collection', [x.intent_id]);
+
+    const [seen, submit] = [[] as unknown[], c.adapter.askPlayer.bind(c.adapter)];
+    const obstacle = c.adapter.obstacle.bind(c.adapter);
+    c.adapter.obstacle = async (planned) => { seen.push(planned); return obstacle(planned); };
+    c.adapter.askPlayer = async (handed) => { seen.push(handed); return submit(handed); };
+    assert.equal((await asks(c, y)).state, 'ACKNOWLEDGED');
+    assert.deepEqual([seen.length, seen[0]], [2, seen[1]], 'what is shown beforehand is what is handed out');
+  });
+
+  test('a sender dies before it has asked, and then nobody knows who the player is: it waits for the number, and ends with its time', async () => {
+    const c = await link();
+    const [x, y] = [await wants(c, '1000', { player: 'player-8' }), await wants(c, '1000', { player: 'player-9' })];
+    for (const i of [x, y]) await assert.rejects(asks(c, i, (s) => { if (s === 'authorized') throw new Error('died'); }), died);
+    c.players.clear();
+    for (const i of [x, y]) {
+      const { refused, ...now } = await asks(c, i);
+      assert.deepEqual([refused?.code, now], ['ADAPTER', { intent_id: i.intent_id, state: 'DISPATCH_COMMITTED', sent: false }]);
+    }
+    assert.deepEqual([(await work(c)).map((r) => r.next_action), (await c.notes.lastKey(x.intent_id))!.left], [['REPORT', 'REPORT'], false]);
+    c.players.set(y.payer, 'player-9');
+    assert.deepEqual(await asks(c, y), { intent_id: y.intent_id, state: 'ACKNOWLEDGED', sent: true });
+    await over(c, x);
+    const { refused, ...now } = await asks(c, x);
+    assert.deepEqual([refused?.code, now, await work(c)], ['VR412', { intent_id: x.intent_id, state: 'UNKNOWN', sent: false }, []]);
+    assert.deepEqual([arrived(c, x), arrived(c, y)], [0, 1]);
+  });
+
   test('no callback arrives: the statement brings the money and does not say what it answers, so the worker asks about the requests', async () => {
     const c = await link();
     c.processor.courses.push({ callbacks: 0 }, { callbacks: 0, payment: 'rejected' }, { callbacks: 0, payment: 'pending' });

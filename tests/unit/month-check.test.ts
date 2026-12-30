@@ -186,6 +186,36 @@ describe('a month of payments: the files', () => {
     assert.deepEqual([same(s), s.elsewhere], [whole, 3], 'orders in another currency are not on this account');
   });
 
+  test('a file from the sandbox of pawaPay is read as it is, once the telephone numbers are gone', () => {
+    const text = readFileSync(new URL('../fixtures/pawapay-statement.csv', import.meta.url), 'utf8');
+    const { header, rows } = parseCsv(text);
+    const lines = rows.map(({ cells }) => Object.fromEntries(header.map((name, i) => [name, cells[i]!])) as Record<string, string>);
+    // What the merchant knows of each payment: one that is paid has fees, and a payout that failed came back.
+    const has = (id: string, word: RegExp) => lines.some((l) => l['Transaction ID'] === id && word.test(l.Type!));
+    const orders = lines.filter((l) => ['Payout', 'Refund', 'Deposit'].includes(l.Type!)).map((l, i) => {
+      const id = l['Transaction ID']!;
+      return [`o${i}`, id, l.Type!, l.Amount!, l['Creation date']!, has(id, /fee/) ? 'COMPLETED' : has(id, /^Failed/) ? 'FAILED' : 'IN_RECONCILIATION'];
+    });
+    const settings = {
+      merchant: 'M', provider: 'pawaPay', month: '2026-12', currency: 'GHS',
+      orders: { file: 'orders.csv', kinds: { Payout: 'payout', Refund: 'refund', Deposit: 'collection' },
+                statuses: { COMPLETED: 'paid', FAILED: 'failed', IN_RECONCILIATION: 'open' } },
+      statement: { file: 'statement.csv', format: 'pawapay', opening: '10,000.00', closing: '9,916.03' },
+    };
+    const files = { 'orders.csv': writeCsv([['order_id', 'transaction_id', 'kind', 'amount', 'created_at', 'status'], ...orders]) };
+    assert.match(refusal(settings, { ...files, 'statement.csv': text }), /^statement\.csv, column "MSISDN": it holds personal data .*remove the column$/);
+    const numbers = header.indexOf('MSISDN');
+    const r = check(settings, { ...files, 'statement.csv': writeCsv([header, ...rows.map((x) => x.cells)].map((cells) => cells.filter((_, i) => i !== numbers))) });
+    const count = new Map<string, number>();
+    for (const { code, doubt } of r.items) count.set(`${code} ${doubt ?? 'proved'}`, (count.get(`${code} ${doubt ?? 'proved'}`) ?? 0) + 1);
+    // Three payouts have no end yet. pawaPay takes the money first, so nobody can say that they arrived.
+    assert.deepEqual([Object.fromEntries(count), r.unexplained, r.corrections], [{ 'AGREED proved': 32, 'OPEN_LEFT proved': 3 }, [], []]);
+    assert.deepEqual(r.fees.map((f) => [f.type, f.count, f.sum]).sort(), [
+      ['Deposit pass through fees', 5, 67n], ['Deposit pawaPay fees', 5, 67n], ['Payout pass through fees', 15, 92n], ['Payout pawaPay fees', 15, 92n],
+      ['Refund pass-through fees', 6, 39n], ['pawaPay refund fee', 6, 39n],
+    ]);
+  });
+
   test('files that do not belong together are refused, instead of calling every payment lost', () => {
     const { settings, files, lines, statement } = inventMonth(3, { payouts: 60, deposits: 60 });
     const orders = parseCsv(files['orders.csv']!);

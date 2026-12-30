@@ -195,6 +195,32 @@ describe('against a processor with its own books', { concurrency: 4 }, () => {
     assert.deepEqual([(await orderStates(c.db, p.order_id)).instruction, c.notes.keys.size, c.processor.arrivals.length], ['PREPARED', 0, 0]);
   });
 
+  test('a payment that the adapter cannot put into words is not asked for: its money is not in flight, and it goes out when the adapter can',
+    async () => {
+      const c = await link();
+      c.processor.deposit(10_000n);
+      await hear(c);
+      const p = await pay(c, '1000');
+      const money = async () => (await c.w.api.call<{ books: Position[] }>('merchant_position', [])).books[0]!.in_flight;
+      const [seen, can, submit] = [[] as unknown[], c.adapter.obstacle.bind(c.adapter), c.adapter.submit.bind(c.adapter)];
+      c.adapter.obstacle = async (planned) => { seen.push(planned); return 'nobody has told this adapter who the payee is'; };
+      const nothing = { instruction_id: p.instruction_id, state: 'PREPARED', sent: false,
+                        refused: { code: 'ADAPTER', message: 'nobody has told this adapter who the payee is' } };
+      assert.deepEqual([await dispatched(c, p), await dispatched(c, p)], [nothing, nothing]);
+      assert.deepEqual([c.notes.keys.size, c.notes.receipts.size, c.notes.sends, c.processor.arrivals, await money()], [0, 0, [], [], '0']);
+      // An adapter that has to ask somebody else and gets no answer has said nothing either.
+      c.adapter.obstacle = async () => { throw new Error('the numbers do not answer'); };
+      await assert.rejects(dispatched(c, p), /the numbers do not answer/);
+      assert.deepEqual([(await orderStates(c.db, p.order_id)).instruction, c.notes.keys.size], ['PREPARED', 0]);
+
+      c.adapter.obstacle = can;
+      c.adapter.submit = async (handed) => { seen.push(handed); return submit(handed); };
+      assert.equal((await dispatched(c, p)).state, 'ACKNOWLEDGED');
+      assert.deepEqual([seen.length, seen[0], await money()], [3, seen[2], '1000'], 'what is shown beforehand is what is handed out');
+      await hear(c);
+      assert.equal(await orderState(p.order_id), 'EXECUTED');
+    });
+
   test('callbacks come twice and in another order; what comes too early waits and is acted on later', async () => {
     const c = await link();
     c.processor.collect(5_000n, 100n, 2);

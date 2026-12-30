@@ -1,6 +1,6 @@
 // Migrations: pinned checksums, idempotent re-runs, drift refusal before any change, serialised
 // concurrent runs, the security catalog invariants the last migration enforces, and migrations over
-// rows written before them (0030 to 0074).
+// rows written before them (0030 to 0077).
 
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
@@ -12,18 +12,18 @@ import { loadMigrations, migrate, MigrationDriftError, MIGRATIONS_DIR } from '..
 import { EvidenceWorker } from '../../modules/execution/evidence.ts';
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import {
-  admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveReconstruction, approveResume, approveUnfreeze, askAll,
-  askPlayer, assertBookIntegrity, assertGatewayWork, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount, collectionFee,
-  collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement, dispatch,
-  dispatchReceipt, dropDatabase, dropScratch, executed, executedPayout, exportStatement, fee, feeStatement, FIGURES, financeFor, IDENTITY_COLUMNS_SQL, integrate,
-  integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nonZero, notExecuted, notificationChannel, observe, orderFacts, orderState,
-  orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch, proposeBatchReconstruction, proposeCollectionCorrection,
-  proposeCorrection, proposeCreditNote, proposeDestination, proposeFeeCorrection, proposeLimits, proposePaymentReversal, proposeReconstruction,
-  proposeResume, proposeReturn, proposeReversal, proposeUnfreeze, provisioner, rejectsWith, releaseEvidence, reportReturn, reportSettlementReturn,
-  REQUEST_FIGURES, returnedAmount, returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES, settlementReceipt, settleTo, sha, sleep, state, timeOver,
-  uid, uuid, worldIn, type Accepted, type Asked, type BookFigures, type BookOfWork, type Collected, type ExportInput, type FeeProposal, type Figures,
-  type IntentTold, type LateWork, type MerchantWorld, type ObservationInput, type Page, type Proposed, type RecordedFee, type RequestFigures,
-  type StatementLine,
+  admin, adminFor, approveBatch, approveBatchReconstruction, approveDestination, approveMatch, approveReconstruction, approveResume, approveUnfreeze,
+  askAll, askPlayer, assertBookIntegrity, assertGatewayWork, batchFacts, behindTheTriggers, beneficiary, bound, collect, collectedAmount, collectionFee,
+  collectionStatement, commitBatch, compareStatement, conn, copyDatabase, creditedTotal, databaseAt, dbTime, debitStatement, dispatch, dispatchReceipt,
+  dropDatabase, dropScratch, executed, executedPayout, exportStatement, fee, feeStatement, FIGURES, financeFor, IDENTITY_COLUMNS_SQL, integrate,
+  integrateHolders, invoiceState, limitsOf, limitsWorld, merchantWorld, nameless, nonZero, notExecuted, notificationChannel, observe, openEvidence,
+  orderFacts, orderState, orderStates, payout, PAYOUT_LIMITS, payoutFee, platformWorld, prefund, proposeBatch, proposeBatchReconstruction,
+  proposeCollectionCorrection, proposeCorrection, proposeCreditNote, proposeDestination, proposeFeeCorrection, proposeLimits, proposeMatch,
+  proposePaymentReversal, proposeReconstruction, proposeResume, proposeReturn, proposeReversal, proposeUnfreeze, provisioner, rejectsWith,
+  releaseEvidence, reportReturn, reportSettlementReturn, REQUEST_FIGURES, returnedAmount, returnSettlement, reviewOf, row, scalar, SERVICE_SCOPES,
+  settlementReceipt, settleTo, sha, sleep, state, timeOver, uid, uuid, worldIn, type Accepted, type Asked, type BookFigures, type BookOfWork,
+  type Collected, type ExportInput, type FeeProposal, type Figures, type IntentTold, type LateWork, type MerchantWorld, type ObservationInput, type Page,
+  type Proposed, type RecordedFee, type RequestFigures, type StatementLine,
 } from './harness.ts';
 
 const migrator = { ...conn, user: 'vr_migrator', password: state.migratorPassword };
@@ -40,11 +40,11 @@ const instructionsBefore0048 = async (db = admin) => (await db.query<{ i: Record
     ORDER BY instruction_id`)).rows.map((r) => r.i);
 
 /** The rows of a table without the columns that a later migration adds: 0052 to the statements, what they are compared with and the
- *  comparisons, 0062 to the settlements and the cases of what came back, 0066 to the payments, 0071 to the credits of payers, 0074 to the
- *  requests to players. */
+ *  comparisons, 0062 to the settlements and the cases of what came back, 0066 to the payments, 0071 and 0075 to the credits of payers, 0074
+ *  to the requests to players. */
 const rowsAsBefore = async (table: string, db = admin) => {
   const later = ['db_seq', 'seen_until', 'open_from', 'failed_seq', ...(({ settlement_batch: ['returned_total'], obligation: ['returned_total'],
-    payment_reversal: ['obligation_id'], collection: ['intent_id'],
+    payment_reversal: ['obligation_id'], collection: ['intent_id', 'may_answer'],
     collection_intent: ['closed_at', 'closed_reason', 'closed_by_login', 'closed_by_person_id'] } as Record<string, string[]>)[table] ?? [])];
   return (await db.query<{ x: Record<string, unknown> }>(
     `SELECT to_jsonb(x) - $1::text[] AS x FROM vr.${table} x ORDER BY 1`, [later])).rows;
@@ -225,8 +225,8 @@ describe('migrations', () => {
       [channel.channel_id]);
   });
 
-  test('0035 applies over receipts presented before it: an order that one found missing is reconstructed from it, and one '
-     + 'whose debit was booked as an unexplained one before it is not', async () => {
+  test('0035 applies over receipts presented before it: an order that one found missing is reconstructed from it, also one '
+     + 'whose debit was booked as an unexplained one before it, since 0078 takes that debit back', async () => {
     const primary = await databaseAt('vr_upgrade', '0034');
     const w = await merchantWorld({ database: primary });
     await prefund(w, '1000');
@@ -251,15 +251,19 @@ describe('migrations', () => {
     assert.equal((await executed(r, lost[1]!.provider_execution_id, '200')).outcome, 'UNKNOWN_IDENTITY_DEBIT');
 
     assert.equal((await migrate({ ...migrator, database: backup })).applied[0], '0035_order_reconstruction');
+    await integrateHolders(backup); // the debit was reported by a callback, and since 0048 it is asked whether such a report is final
     const f = await financeFor(w.tenant, backup);
     // The payload that the kernel of 0034 sent is the one that 0035 builds from the same facts.
     await approveReconstruction(f.checkerB, await proposeReconstruction(f.makerA, found[0]!.receipt_id, kept[0]!.facts));
     assert.deepEqual(await orderStates(db, lost[0]!.order_id), { order: 'UNKNOWN', instruction: 'UNKNOWN', principal: 'IN_FLIGHT' });
-    await rejectsWith(proposeReconstruction(f.makerA, found[1]!.receipt_id, kept[1]!.facts), 'VR412',
-      /already booked as an unexplained one; its reconstruction would count it twice/);
     // The first is in flight, and the second's debit is held as an exception while the merchant's claim survives.
     assert.deepEqual(await nonZero(w.book, db),
       { P100: 698n, P120: 2n, P130: 100n, M200: 898n, M220: 2n, M230: 100n, X900: 200n });
+    const second = await approveReconstruction(f.checkerB, await proposeReconstruction(f.makerA, found[1]!.receipt_id, kept[1]!.facts));
+    assert.deepEqual(second.taken_back.map((x) => x.amount), ['200']);
+    assert.deepEqual(await nonZero(w.book, db), { P100: 698n, P120: 2n, P130: 300n, M200: 698n, M220: 2n, M230: 300n });
+    assert.deepEqual([await askAll(r), await openEvidence(r, db)], [['ACTED'], []]);
+    assert.deepEqual(await nonZero(w.book, db), { P100: 698n, P120: 2n, P130: 100n, M200: 698n, M220: 2n, M230: 100n });
     await assertBookIntegrity(w.book, db);
   });
 
@@ -1353,6 +1357,85 @@ describe('migrations', () => {
     await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
     assert.equal((await credit(x.provider_execution_id, '250')).intent_id, x.intent_id);
     assert.equal((await w.api.call<IntentTold>('collection_intent_status', [x.intent_id])).status, 'PAID');
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0076 applies over payouts and requests to players: each keeps the names that it had, and whoever repeats the call finds it', async () => {
+    const database = await databaseAt('vr_upgrade', '0075');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const same = { ref: 'order 1', key: `idem-${uid()}`, payer: sha('a player') };
+    const x = await askPlayer(w, same);
+    await prefund(w, '1000');
+    const call = { amount: '10', merchantRef: 'order 1', idemKey: `idem-${uid()}`, beneficiary: await beneficiary(w) };
+    const p = await payout(w, call);
+    const rows = () => Promise.all(['collection_intent', 'payment_order', 'execution_instruction'].map((t) => rowsAsBefore(t, db)));
+    const before = await rows();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0076_same_name_after_a_restore');
+    assert.deepEqual([before.map((t) => t.length), await rows()], [[1, 1, 1], before]);
+    assert.deepEqual(await askPlayer(w, same), { ...x, replayed: true });
+    assert.deepEqual(await payout(w, call), { ...p, replayed: true });
+    await rejectsWith(askPlayer(w, { ...same, key: `idem-${uid()}` }), 'VR409', /already used for another request to a player/);
+    await rejectsWith(payout(w, { ...call, idemKey: `idem-${uid()}` }), 'VR409', /already used by another order/);
+    await askPlayer(w, { ref: 'order 2' });
+    await payout(w, { ...call, merchantRef: 'order 2', idemKey: `idem-${uid()}` });
+    await assertBookIntegrity(w.book, db);
+  });
+
+  test('0077 applies over payments and requests that have left: the gateway shows them from then on, and a loss that it sees stops the merchant',
+    async () => {
+      const database = await databaseAt('vr_upgrade', '0076');
+      const db = adminFor(database);
+      const w = await merchantWorld({ database });
+      await prefund(w, '1000');
+      const [sent, open, asked] = [await payout(w, { amount: '10' }), await payout(w, { amount: '10' }), await askPlayer(w)];
+      await dispatch(w, sent.instruction_id);
+      await w.gateway.call('dispatch_collection', [asked.intent_id, `send-${uid()}`]);
+      await w.ops.call('pause_tenant', ['the bank is closed']);
+      const rows = () => Promise.all(['tenant', 'collection_intent', 'payment_order', 'execution_instruction'].map((t) => rowsAsBefore(t, db)));
+      const before = await rows();
+
+      assert.equal((await migrate({ ...migrator, database })).applied[0], '0077_restore_noticed');
+      assert.deepEqual(await rows(), before);
+      const { checkerB } = await financeFor(w.tenant, database);
+      await approveResume(checkerB, await proposeResume(w)); // a stop from before it is lifted as before
+      const shows = async (...left: object[]) => {
+        const x = await w.gateway.call<{ known: boolean; show_earlier: boolean }>('check_sends', [w.perimeter, JSON.stringify(left)]);
+        return [x.known, x.show_earlier];
+      };
+      const payment = (p: { instruction_id: string }) => ({ kind: 'PAYMENT', id: p.instruction_id, epoch: '1' });
+      const all = [payment(sent), { kind: 'REQUEST', id: asked.intent_id, epoch: '1' }];
+      assert.deepEqual([await shows(...all), await shows(...all, payment(open))], [[true, false], [false, true]]);
+      await rejectsWith(proposeResume(w), 'VR423', /before a recovery has made up for it/);
+      await assertBookIntegrity(w.book, db);
+    });
+
+  test('0075 applies over payments with and without a request: one waits for two people if its payer had been asked before it came', async () => {
+    const database = await databaseAt('vr_upgrade', '0074');
+    const db = adminFor(database);
+    const w = await merchantWorld({ database });
+    const send = (x: Asked) => w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+    const [answered, open, unsent, back] = [await askPlayer(w), await askPlayer(w), await askPlayer(w), await askPlayer(w)];
+    for (const x of [answered, open]) await send(x);
+    await w.api.call('cancel_collection', [back.intent_id]);
+    await w.recon.call('recognize_collection', [await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '100', movementRef: `credit-${uid()}`,
+      payerRef: answered.payer, providerExecutionId: answered.provider_execution_id })]);
+    const waits = await nameless(w, open);
+    for (const x of [answered, unsent, back]) await nameless(w, x);
+    await collect(w, '500'); // from somebody who was asked for nothing
+    await send(unsent);
+    const facts = async () => [await rowsAsBefore('collection', db), await rowsAsBefore('collection_intent', db), await rowsAsBefore('intent_day', db)];
+    const before = await facts();
+
+    assert.equal((await migrate({ ...migrator, database })).applied[0], '0075_matched_by_people');
+    assert.deepEqual(await facts(), before);
+    const unmatched = async () => (await w.ops.call<{ books: BookOfWork[] }>('work_queue', [])).books[0]!.items
+      .filter((i) => i.queue === 'UNMATCHED').map((i) => i.subject_id);
+    assert.deepEqual(await unmatched(), [waits]);
+    const f = await financeFor(w.tenant, database);
+    await approveMatch(f.checkerB, await proposeMatch(f.makerA, waits, open.intent_id));
+    assert.deepEqual([await unmatched(), (await w.api.call<IntentTold>('collection_intent_status', [open.intent_id])).status], [[], 'PAID']);
     await assertBookIntegrity(w.book, db);
   });
 

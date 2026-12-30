@@ -17,6 +17,11 @@
 // although a key was used, whether the last one or one before it, it was restored from before that send: the dispatch is
 // committed and nothing goes out.
 //
+// Before it asks, and once more before it marks the key, the sender shows the kernel what has left last through the account (check_sends, 0077),
+// the second time with what is about to leave. Books that lack any of it were restored. Then nothing leaves, and the kernel has paused the
+// merchant until somebody begins a recovery. Nor does anything leave that was permitted before a recovery began. Before books that have lost
+// something once, the sender goes back through all of it, so it also finds what a recovery has forgotten.
+//
 // A player is asked in the same order, by dispatch_collection and record_collection_outcome. No money is held for a request, so it has
 // no receipt: if the database was restored from before the send, the notes say so and the request is in doubt.
 //
@@ -46,6 +51,16 @@ export interface Receipt {
  *  one before it. */
 export interface LastKey { key: string; used: boolean; left: boolean }
 
+/** What is written down with a key that is used: through which account this leaves, what it is, and under which authority epoch it was handed out. */
+export interface SentAs { perimeter_id: string; kind: 'PAYMENT' | 'REQUEST'; epoch: string }
+/** What has left, by the notes: the instruction of a payment, or a request to a player. */
+export interface Left { kind: SentAs['kind']; id: string; epoch: string }
+
+/** So many sends are held against the books at a time, which is as many as the kernel takes: more than ever wait side by side for its answer or to
+ *  be written down. Whatever was committed last is among the last ones then, also if others were written down after it. And books that have
+ *  handed out so many in a row know all that left before them. */
+export const LAST_SENDS = 100;
+
 /**
  * The sender's own notes, on storage that does not share the database's fate. Each call returns once it is kept, and is one
  * step for whoever else writes there. `id` is the instruction of a payment, or a request to a player.
@@ -56,8 +71,13 @@ export interface DispatchStore {
   lastKey(id: string): Promise<LastKey | null>;
   /** Writes a new key behind the last one that the sender has seen. False, and nothing is written, if there is another by now. */
   writeKey(id: string, key: string, last: string | null): Promise<boolean>;
-  /** Marks a key as used. False if it was marked already: the request of another sender may have left. */
-  useKey(id: string, key: string): Promise<boolean>;
+  /** Marks a key as used, and with the first one of a payment or a request that this has left through the account. If that takes two steps the
+   *  mark comes last: after a crash between them what is marked already would be sent later under another key, and have no place among what has
+   *  left. False if the key was marked already: the request of another sender may have left. */
+  useKey(id: string, key: string, as: SentAs): Promise<boolean>;
+  /** What has left last through an account for the first time, at most so many, without the very last `skip`. What is sent again has its old
+   *  place: otherwise the repetitions of a bad hour would hide what the books lack. */
+  lastLeft(perimeterId: string, most: number, skip: number): Promise<Left[]>;
 }
 
 export type State = 'PREPARED' | 'CANCELLED_BEFORE_DISPATCH' | 'DISPATCH_COMMITTED' | 'ACKNOWLEDGED' | 'UNKNOWN' | 'EXECUTED'
@@ -97,12 +117,16 @@ async function certain<T>(k: Kernel, command: Command, args: Args, attempts: num
   }
 }
 
+/** What a payload of either kind says of itself. */
+interface Handed { authorization_epoch: number }
+
 /** The way of a payment through the kernel, or that of a request to a player. */
-interface Way<P, S extends string> {
+interface Way<P extends Handed, S extends string> {
   what: string;
+  kind: SentAs['kind'];
   /** Its state before it is handed out for the first time. */
   unsent: S;
-  read(k: Kernel, id: string): Promise<{ state: S; integration: string | null; receipt?: Receipt }>;
+  read(k: Kernel, id: string): Promise<{ state: S; integration: string | null; perimeter_id: string; receipt?: Receipt }>;
   /** Tells a database that was restored from before a send that one may have left. */
   learn(id: string): [Command, Args];
   first: Command;
@@ -120,13 +144,14 @@ const one = async <T extends object>(k: Kernel, sql: string, id: string, what: s
 };
 
 const PAYMENT: Way<Instruction, State> = {
-  what: 'payment', unsent: 'PREPARED',
+  what: 'payment', kind: 'PAYMENT', unsent: 'PREPARED',
   async read(k, id) {
     const { state, integration, ...identity } = await one<Omit<Receipt, 'receipt_ref' | 'integration'> & { state: State; integration: string | null }>(k,
       `SELECT perimeter_id, order_id, instruction_id, provider_execution_id, amount::text AS amount, payload_digest,
               authorization_epoch::text AS authorization_epoch, payload ->> 'integration' AS integration, state
          FROM vr.execution_instruction WHERE instruction_id = $1`, id, 'instruction');
-    return { state, integration, receipt: { receipt_ref: `receipt:${id}`, ...identity, ...(integration === null ? {} : { integration }) } };
+    const receipt = { receipt_ref: `receipt:${id}`, ...identity, ...(integration === null ? {} : { integration }) };
+    return { state, integration, perimeter_id: identity.perimeter_id, receipt };
   },
   learn: (id) => ['commit_dispatch', [id]],
   first: 'commit_dispatch', again: 'authorize_send', report: 'record_dispatch_outcome', timed: false,
@@ -134,28 +159,56 @@ const PAYMENT: Way<Instruction, State> = {
 };
 
 const REQUEST: Way<PlayerRequest, RequestState> = {
-  what: 'request', unsent: 'ACCEPTED',
-  read: (k, id) => one(k, 'SELECT state, integration FROM vr.collection_intent WHERE intent_id = $1', id, 'request'),
+  what: 'request', kind: 'REQUEST', unsent: 'ACCEPTED',
+  read: (k, id) => one(k, 'SELECT state, integration, perimeter_id FROM vr.collection_intent WHERE intent_id = $1', id, 'request'),
   learn: (id) => ['record_collection_outcome', [id, 'UNKNOWN']],
   first: 'dispatch_collection', again: 'dispatch_collection', report: 'record_collection_outcome', timed: true,
   submit: (adapter, payload) => adapter.askPlayer(payload),
 };
 
+/** Holds the notes against the books, from what has left last back to where nothing was ever lost. It says why nothing may leave: the books lack
+ *  something of it, or what the kernel had permitted before (`about`) was permitted before a recovery. A gateway asks this now and then, also if
+ *  it has nothing to send. */
+export async function objection(k: Kernel, store: DispatchStore, perimeterId: string, about?: Left, attempts = ATTEMPTS): Promise<string | null> {
+  let why: string | null = null;
+  let first: string | undefined;
+  for (let skip = 0; ; skip += LAST_SENDS) {
+    const left = await store.lastLeft(perimeterId, about ? LAST_SENDS - 1 : LAST_SENDS, skip);
+    // Otherwise this would go on for ever, just when the database was restored.
+    if (first !== undefined && first === left[0]?.id) throw new Error('the notes show the same sends again, and not those that left before them');
+    first = left[0]?.id;
+    const shown = about ? [...left, about] : left;
+    if (!shown.length) return why;
+    const books = await certain<{ known: boolean; show_earlier: boolean; authority_epoch: string }>(k, 'check_sends',
+      [perimeterId, JSON.stringify(shown)], attempts);
+    if (!books.known) why = 'the books do not know what has left: the database was restored';
+    else if (about && about.epoch !== books.authority_epoch) why = 'a recovery has begun since the kernel permitted this';
+    // With `about` it is the second time, and before it asked for the permission the sender has gone back already.
+    if (about || !books.show_earlier || left.length < LAST_SENDS) return why;
+  }
+}
+
 /** What the kernel would not do is an answer too. Anything else that went wrong is told as it is. */
-async function refused<P, S extends string>(way: Way<P, S>, k: Kernel, id: string, err: unknown): Promise<Outcome<S>> {
+async function refused<P extends Handed, S extends string>(way: Way<P, S>, k: Kernel, id: string, err: unknown): Promise<Outcome<S>> {
   if (!(err instanceof KernelError && ['VR412', 'VR423'].includes(err.code))) throw err;
   return { state: (await way.read(k, id)).state, sent: false, refused: { code: err.code, message: err.message } };
 }
 
-async function go<P, S extends string>(way: Way<P, S>, k: Kernel, adapter: Adapter, store: DispatchStore, id: string,
-                                       options: SenderOptions): Promise<Outcome<S>> {
+async function go<P extends Handed, S extends string>(way: Way<P, S>, k: Kernel, adapter: Adapter, store: DispatchStore, id: string,
+                                                      options: SenderOptions): Promise<Outcome<S>> {
   const attempts = options.attempts ?? ATTEMPTS;
   const after = async (step: Step): Promise<void> => { await options.after?.(step); };
   const now = async (sent: boolean): Promise<Outcome<S>> => ({ state: (await way.read(k, id)).state, sent });
+  const stays = async (why: string): Promise<Outcome<S>> => ({ ...await now(false), refused: { code: 'VR423', message: `check_sends: VR423 ${why}` } });
+  let account = '';
+  let left = false;
   try {
     let held = await way.read(k, id);
     // The kernel holds a payment to the integration it was written for; so does the sender, before it asks for it.
     if (held.integration !== adapter.integration) throw new Error(`this ${way.what} goes out through another integration`);
+    account = held.perimeter_id;
+    const lost = await objection(k, store, account, undefined, attempts);
+    if (lost !== null) return await stays(lost);
     let last = await store.lastKey(id);
     if (held.state === way.unsent && last?.left) {
       // The database was restored from before the send, which it knows nothing of. The request may have arrived.
@@ -181,8 +234,13 @@ async function go<P, S extends string>(way: Way<P, S>, k: Kernel, adapter: Adapt
       await store.keep(held.receipt);
       await after('receipt kept');
     }
-    if (!await store.useKey(id, last.key)) return await now(false);
+    // Other books may answer by now than those that permitted it a moment ago.
+    const as: SentAs = { perimeter_id: account, kind: way.kind, epoch: String(payload.authorization_epoch) };
+    const why = await objection(k, store, account, { kind: as.kind, id, epoch: as.epoch }, attempts);
+    if (why !== null) return await stays(why);
+    if (!await store.useKey(id, last.key, as)) return await now(false);
     await after('key used');
+    left = true;
     let arrival: Arrival;
     try {
       arrival = await way.submit(adapter, payload);
@@ -194,7 +252,10 @@ async function go<P, S extends string>(way: Way<P, S>, k: Kernel, adapter: Adapt
     await after('reported');
     return await now(true);
   } catch (err) {
+    // The kernel had permitted it and does not take the report: other books answer by now, and they lack it. They hear of it at once.
+    if (left && err instanceof KernelError) await objection(k, store, account, undefined, attempts);
     const outcome = await refused(way, k, id, err);
+    if (left) return { ...outcome, sent: true };
     if (!way.timed || outcome.state !== 'DISPATCH_COMMITTED' || outcome.refused?.code !== 'VR412') return outcome;
     // It was handed out and has not left, and its time is over. Somebody else may be about to send it under the same key, so nobody can say
     // that the player was not asked: it is in doubt, and no longer in the hands of the gateway.

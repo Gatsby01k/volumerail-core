@@ -16,19 +16,20 @@
 // players in another.
 
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { afterEach, describe, test } from 'node:test';
 import type pg from 'pg';
 import { COMMANDS, type Command, type Kernel } from '../../modules/finance/kernel.ts';
 import { moment, repeat, type Span } from './history.ts';
 import { Reads } from './reads.ts';
 import {
   admin, adminFor, askPlayer, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary,
-  bound, collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, executed, executedPayout, exportStatement,
-  fee, lowerLimits, merchantWorld, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund, proposeBatch,
-  proposeCollectionCorrection, proposeCorrection, proposeDebitCorrection, proposeDestination, proposeFeeCorrection, proposeLimits,
-  proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, provisioner, recognize, recordGroup, reportReturn, reportSettlementReturn,
-  saidAgain, scalar, sha, sleep, uid, timeOver, type Accepted, type BookOfWork, type Compared, type GatewayWork, type MerchantWorld,
-  type OpenQuestions, type Page, type Proposed, type RequestWork, type StatementLine,
+  bound, collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, dropScratch, executed, executedPayout,
+  exportStatement,
+  fee, lowerLimits, merchantWorld, nameless, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund,
+  proposeBatch, proposeCollectionCorrection, proposeCollectionMatch, proposeCorrection, proposeDebitCorrection, proposeDestination,
+  proposeFeeCorrection, proposeLimits, proposeMatch, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, provisioner, recognize,
+  recordGroup, releaseEvidence, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, timeOver, type Accepted, type BookOfWork,
+  type Compared, type GatewayWork, type MerchantWorld, type OpenQuestions, type Page, type Proposed, type RequestWork, type StatementLine,
 } from './harness.ts';
 
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
@@ -156,6 +157,11 @@ async function pay(m: Merchant): Promise<void> {
   await w.recon.call('recognize_collection', [await observe(w, { assertion: 'COLLECTION_CREDIT', amount: '100', movementRef: `collection-${uid()}`,
                                                                  payerRef: pays.payer, providerExecutionId: pays.provider_execution_id })]);
   await notExecuted(w, refuses.provider_execution_id);
+  // The gateway shows what has left last, which it does before every send.
+  const left = [failed, refund].map((p) => ({ kind: 'PAYMENT', id: p.instruction_id, epoch: 1 }))
+    .concat([pays, refuses].map((x) => ({ kind: 'REQUEST', id: x.intent_id, epoch: 1 })));
+  const shown = await w.gateway.call<{ known: boolean; show_earlier: boolean }>('check_sends', [w.perimeter, JSON.stringify(left)]);
+  assert.deepEqual([shown.known, shown.show_earlier], [true, false]);
   for (const x of [pays, refuses, spared]) await w.api.call('collection_intent_status', [x.intent_id]);
   for (const name of [pays.provider_execution_id, refuses.intent_id]) await w.api.call('find_payments', [name]);
   await w.api.call('payment_figures', lastYear());
@@ -194,6 +200,7 @@ async function correct(m: Merchant): Promise<void> {
   const { w, maker } = m;
   await approve(m, 'approve_prefund_correction', await proposeCorrection(w, maker));
   await approve(m, 'approve_collection_correction', await proposeCollectionCorrection(w, maker));
+  await approve(m, 'approve_collection_match', await proposeCollectionMatch(w, maker));
   await approve(m, 'approve_fee_correction', await proposeFeeCorrection(w, maker));
   await approve(m, 'approve_payment_reversal', await proposePaymentReversal(w, maker));
   await approve(m, 'approve_debit_correction', await proposeDebitCorrection(w, maker));
@@ -370,6 +377,9 @@ async function readTooMuch(m: Merchant, command: Command, t: { diagnostic: (mess
 const LONG = { timeout: 900_000 };
 
 describe('what a command reads', () => {
+  // Each measurement has databases of its own, and all of them together would not find room beside those of other tests.
+  afterEach(dropScratch);
+
   test('does not grow with what the merchant has done before, nor with what others have: at most a thousand rows of a table, '
      + 'next to one merchant with many thousands', LONG, async (t) => {
     const name = await copyDatabase('vr_reads');
@@ -796,8 +806,43 @@ describe('what a command reads', () => {
     m.reads.counting = false;
     const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
     t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
-    assert.deepEqual([received, payments.length, most.filter(([, n]) => n > LIMIT).map(([what]) => what)], ['100', 3, []],
+    // Whoever records a payment looks for it among those of its request (0075) and stops there. Without an index it is met early or late, by chance.
+    const much = most.filter(([, n]) => n > LIMIT).map(([what]) => what);
+    assert.deepEqual([received, payments.length, much.filter((what) => !what.startsWith('recognize_collection'))], ['100', 3, []],
                      'whoever asks about one request, or about the newest, reads what every player was asked for or has paid');
+    assert.deepEqual(much, [], 'whoever records the payment for one request reads what every player has paid');
+  });
+
+  test('which request a payment answers is looked up by its payer, and what waits for two people not among all payments', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    const { w } = m;
+    const asks = async () => {
+      const x = await askPlayer(w);
+      await w.gateway.call('dispatch_collection', [x.intent_id, `send-${uid()}`]);
+      return x;
+    };
+    const [since, first, movementRef] = [await moment(db), await asks(), `credit-${uid()}`];
+    const paid = await nameless(w, first, '100', movementRef);
+    await w.recon.call('release_collection', [await releaseEvidence(w, movementRef, '100')]);
+    // The queue reads a proposal until its time is over, also if it has been decided. So those of before had a minute, and the last of them is over.
+    await approve(m, 'approve_collection_match', await proposeMatch(m.maker, paid, first.intent_id, { ttl: 60 }));
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100, { hours: 0.02 });
+    await db.query('VACUUM ANALYZE');
+
+    m.reads.counting = true;
+    const x = await asks();
+    const c = await nameless(w, x);
+    const { books } = await w.ops.call<{ books: BookOfWork[] }>('work_queue', []);
+    await approve(m, 'approve_collection_match', await proposeMatch(m.maker, c, x.intent_id));
+    await approve(m, 'approve_collection_match', await proposeMatch(m.maker, c, null));
+    m.reads.counting = false;
+    const most = [...m.reads.most].sort((a, b) => b[1] - a[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual(books[0]!.items.filter((i) => i.queue === 'UNMATCHED').map((i) => i.subject_id), [c]);
+    assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what), [],
+                     'whoever matches one payment reads what every player was asked for or has paid');
   });
 
   test('has one plan for all values, through one index at a time, in every command and in what is checked at COMMIT, and no server '
@@ -824,7 +869,7 @@ describe('what a command reads', () => {
         WHERE c.relnamespace = 'vr'::regnamespace AND c.relkind = 'r' ORDER BY c.relname`)).rows;
     assert.deepEqual(tables.filter((x) => !x.expected).map((x) => x.name), [
       'account', 'account_balance', 'book', 'channel_backlog_change', 'control_change', 'fee_day', 'funding_perimeter', 'intent_day', 'login_binding',
-      'notification_channel', 'order_day', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
+      'lost_send', 'notification_channel', 'order_day', 'payout_limit_change', 'payout_total', 'settlement_destination', 'statement_coverage_change',
       'statement_progress', 'tenant',
     ]);
     // The indexes hold the deliveries of a channel, and the statements, the evidence and the requests to players of an account, in the order in

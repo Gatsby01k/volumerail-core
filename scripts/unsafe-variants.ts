@@ -10,8 +10,9 @@
 //   4. drops the copy.
 // A variant is KILLED when a probe fails; the failure is retained as its counterexample. It is
 // HELD when every probe passes. Each variant states which it must be.
-// Before any variant, every one must find what it changes, exactly once, and every probe runs against
-// an unmodified copy of its own and must pass. So a probe failure is caused by the edit alone.
+// Before any variant, every one must find what it changes, exactly once and in the last definition that the
+// migrations give it. And every probe runs against an unmodified copy of its own and must pass. So a probe
+// failure is caused by the edit alone.
 //
 // Several copies are tested at the same time: VR_UNSAFE_JOBS, or half of the processors, from two
 // to four. Copies share the server, but no data and no login. Those whose probe writes a long history
@@ -29,7 +30,7 @@
 // The source database must have no other connections while it is copied.
 
 import { spawn } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -219,9 +220,27 @@ export function edited(where: string, text: string, e: { find: string; replace: 
   return text.replace(e.find, () => e.replace);
 }
 
+const MIGRATIONS = 'db/migrations/';
+/** The functions that a migration defines, by their names, and where each begins and ends. */
+function functionsOf(file: string): { fn: string; from: number; to: number }[] {
+  const sql = readFileSync(resolve(ROOT, file), 'utf8');
+  return [...sql.matchAll(/^CREATE (?:OR REPLACE )?FUNCTION (vr(?:_api)?\.\w+)[^$]*?(\$\w*\$)/gm)].map((m) => (
+    { fn: m[1]!, from: m.index, to: sql.indexOf(m[2]!, m.index + m[0].length) }));
+}
+/** A later migration defines the function again in which this guard stands: then the database never sees an edit of it here. */
+function checkLast({ file, find }: SourceEdit): void {
+  if (!file.startsWith(MIGRATIONS)) return;
+  const at = readFileSync(resolve(ROOT, file), 'utf8').indexOf(find);
+  const own = functionsOf(file).find((f) => f.from <= at && at < f.to);
+  const later = own && readdirSync(resolve(ROOT, MIGRATIONS)).sort().map((name) => `${MIGRATIONS}${name}`)
+    .findLast((f) => f > file && functionsOf(f).some((x) => x.fn === own.fn));
+  if (later) throw new Error(`${file}: ${later} defines ${own.fn} again, so an edit here changes nothing`);
+}
+
 /**
  * The variants whose guard is not there exactly once, each with what is wrong: in a file and, if somebody can tell its definition, in a
- * function. Otherwise the run would come to the first of them after minutes, and to the next one only when it runs again.
+ * function. Otherwise the run would come to the first of them after minutes, and to the next one only when it runs again. A guard in a
+ * definition that is not the last one is not there either: such a variant would be held, whatever the tests notice.
  */
 export async function misfits(variants: UnsafeVariant[], definition?: (fn: string) => Promise<string>): Promise<string[]> {
   const wrong: string[] = [];
@@ -234,6 +253,7 @@ export async function misfits(variants: UnsafeVariant[], definition?: (fn: strin
       try {
         if (!asItIs.has(where)) asItIs.set(where, e.kind === 'source' ? readFileSync(resolve(ROOT, where), 'utf8') : await definition!(where));
         changed.set(where, edited(where, changed.get(where) ?? asItIs.get(where)!, e));
+        if (e.kind === 'source') checkLast(e);
       } catch (err) {
         wrong.push(`${v.id}: ${(err as Error).message}`);
       }

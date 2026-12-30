@@ -10,7 +10,7 @@ import { setTimeout as timer } from 'node:timers/promises';
 import type pg from 'pg';
 import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
 import { EvidenceWorker } from '../../modules/execution/evidence.ts';
-import { send, type DispatchStore, type LastKey } from '../../modules/execution/sender.ts';
+import { LAST_SENDS, send, type DispatchStore, type LastKey, type Left, type SentAs } from '../../modules/execution/sender.ts';
 import type { Command, Kernel } from '../../modules/finance/kernel.ts';
 import { deliverOnce } from '../../modules/notifications/worker.ts';
 import { FakeProcessor, type Course, type Delivery } from '../contract/fake-processor.ts';
@@ -69,6 +69,7 @@ export const at = (sorted: number[], share: number): number => sorted[Math.min(s
 
 class Notes implements DispatchStore {
   private readonly keys = new Map<string, LastKey>();
+  private readonly sends = new Map<string, Left[]>();
   async keep(): Promise<void> { /* no sender dies here */ }
   async lastKey(i: string): Promise<LastKey | null> { return this.keys.get(i) ?? null; }
   async writeKey(i: string, key: string, last: string | null): Promise<boolean> {
@@ -77,9 +78,19 @@ class Notes implements DispatchStore {
     this.keys.set(i, { key, used: false, left: before?.left ?? false });
     return true;
   }
-  async useKey(i: string, key: string): Promise<boolean> {
+  async useKey(i: string, key: string, as: SentAs): Promise<boolean> {
     const k = this.keys.get(i)!;
-    return k.key === key && !k.used && (k.used = k.left = true);
+    if (k.key !== key || k.used) return false;
+    if (!k.left) {
+      this.sends.set(as.perimeter_id, [...(this.sends.get(as.perimeter_id) ?? []).slice(1 - LAST_SENDS), { kind: as.kind, id: i, epoch: as.epoch }]);
+    }
+    return k.used = k.left = true;
+  }
+  /** These books lose nothing, so nobody asks for what left before the last ones. */
+  async lastLeft(perimeter: string, most: number, skip: number): Promise<Left[]> {
+    const all = this.sends.get(perimeter) ?? [];
+    const end = Math.max(0, all.length - skip);
+    return all.slice(Math.max(0, end - most), end);
   }
 }
 

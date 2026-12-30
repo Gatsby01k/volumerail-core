@@ -7,7 +7,7 @@ import { FakeProcessorV1 } from '../../adapters/fake-processor/v1.ts';
 import type { Observation, StatementExport } from '../../modules/execution/adapter.ts';
 import { EvidenceWorker, type Taken } from '../../modules/execution/evidence.ts';
 import {
-  send, sendRequest, type DispatchStore, type LastKey, type Receipt, type RequestSent, type Sent, type Step,
+  send, sendRequest, type DispatchStore, type LastKey, type Left, type Receipt, type RequestSent, type Sent, type SentAs, type Step,
 } from '../../modules/execution/sender.ts';
 import { KernelError } from '../../modules/finance/kernel.ts';
 import { FakeProcessor, type Guarantee } from '../contract/fake-processor.ts';
@@ -20,6 +20,8 @@ import {
 export class Notes implements DispatchStore {
   readonly receipts = new Map<string, Receipt>();
   readonly keys = new Map<string, { key: string; used: boolean }[]>();
+  /** What has left, in the order in which it was written down for the first time. Notes of before 0077 have none. */
+  sends: (Left & SentAs)[] = [];
   async keep(r: Receipt): Promise<void> {
     const kept = this.receipts.get(r.instruction_id);
     if (kept) assert.deepEqual(r, kept, 'a receipt never changes');
@@ -36,10 +38,16 @@ export class Notes implements DispatchStore {
     this.keys.set(i, [...keys, { key, used: false }]);
     return true;
   }
-  async useKey(i: string, key: string): Promise<boolean> {
+  async useKey(i: string, key: string, as: SentAs): Promise<boolean> {
     const k = this.keys.get(i)!.find((x) => x.key === key)!;
     if (k.used) return false;
+    if (!this.sends.some((x) => x.id === i)) this.sends.push({ ...as, id: i });
     return k.used = true;
+  }
+  async lastLeft(perimeter: string, most: number, skip = 0): Promise<Left[]> {
+    const all = this.sends.filter((x) => x.perimeter_id === perimeter).map(({ kind, id, epoch }) => ({ kind, id, epoch }));
+    const end = Math.max(0, all.length - skip);
+    return all.slice(Math.max(0, end - most), end);
   }
 }
 
@@ -51,6 +59,8 @@ export interface Link {
   asked: Map<string, string>;
   /** Who the players are, by the digest that stands for each. */
   players: Map<string, string>;
+  /** What the sender had written down of a payment or a request, and of its sends under this name, is lost. */
+  forget(id: string, name: string): void;
 }
 
 /** A merchant's account at a processor that breaks these guarantees, with these answers recorded about it. One that `setsAside` takes the
@@ -80,7 +90,13 @@ export async function link(o: { breaks?: Guarantee[]; setsAside?: boolean; answe
       return processor.request(r);
     },
   }, { account, asset: 'FIAT:GHS', keys: new Map(processor.keys), players });
-  return { w, db, processor, adapter, notes, early, asked, players, worker: workerOf(w, account) };
+  const forget = (id: string, name: string): void => {
+    notes.keys.delete(id);
+    notes.receipts.delete(id);
+    notes.sends = notes.sends.filter((x) => x.id !== id);
+    left.delete(name);
+  };
+  return { w, db, processor, adapter, notes, early, asked, players, forget, worker: workerOf(w, account) };
 }
 export const workerOf = (w: MerchantWorld, account: string): EvidenceWorker =>
   new EvidenceWorker(w.evidence, w.recon, { perimeter_id: w.perimeter, account_ref: account });
@@ -104,7 +120,8 @@ export const outcomes = (t: Taken[]): string[] => t.map((x) => `${x.assertion} $
 /** What a test does after a step of the sender. */
 export type After = (s: Step | 'last key read') => void | Promise<void>;
 const notesOf = (c: Link, after?: After): DispatchStore => ({
-  keep: (r) => c.notes.keep(r), writeKey: (i, key, last) => c.notes.writeKey(i, key, last), useKey: (i, key) => c.notes.useKey(i, key),
+  keep: (r) => c.notes.keep(r), writeKey: (i, key, last) => c.notes.writeKey(i, key, last), useKey: (i, key, as) => c.notes.useKey(i, key, as),
+  lastLeft: (perimeter, most, skip) => c.notes.lastLeft(perimeter, most, skip),
   lastKey: async (i) => {
     const last = await c.notes.lastKey(i);
     await after?.('last key read');
@@ -121,15 +138,18 @@ const inTime = async <T>(c: Link, sent: Promise<T>): Promise<T> => {
 export const dispatched = (c: Link, p: Accepted, after?: After): Promise<Sent> =>
   inTime(c, send(c.w.gateway, c.adapter, notesOf(c, after), p.instruction_id, { after }));
 /** The merchant asks a player, whom the adapter knows. */
-export const wants = async (c: Link, amount: string, o: { player?: string; seconds?: number } = {}): Promise<Asked> => {
+export const wants = async (c: Link, amount: string, o: { player?: string; seconds?: number; ref?: string; key?: string } = {}): Promise<Asked> => {
   const player = o.player ?? `player-${uid()}`;
   c.players.set(sha(player), player);
-  const x = await askPlayer(c.w, { amount, payer: sha(player), seconds: o.seconds });
+  const x = await askPlayer(c.w, { amount, payer: sha(player), seconds: o.seconds, ref: o.ref, key: o.key });
   c.asked.set(x.provider_execution_id, x.intent_id);
   return x;
 };
 export const asks = (c: Link, x: Asked, after?: After): Promise<RequestSent> =>
   inTime(c, sendRequest(c.w.gateway, c.adapter, notesOf(c, after), x.intent_id, { after }));
+/** From here on the notes do not say what has left last, like those of before 0077. So nobody notices that the books were restored
+ *  (restored-books.test.ts), and what is left is that the notes know of each payment and each request whether it may have left. */
+export const unordered = (c: Link): void => { c.notes.sends = []; };
 /** The sender died where the test let it. Anything else that went wrong is told as it is. */
 export const died = (err: Error): boolean => {
   if (err.message !== 'died') throw err;

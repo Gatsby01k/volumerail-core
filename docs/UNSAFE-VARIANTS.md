@@ -11,7 +11,7 @@ Every probe first passed against an unmodified copy, so each failure below is ca
 
 These variants show that these particular defects are detected. They do not show that every possible defect would be.
 
-**Result: every variant behaved as expected — 1148 killed, 66 held, 1214 in total.**
+**Result: every variant behaved as expected — 1253 killed, 67 held, 1320 in total.**
 
 | Variant | Unsafe behaviour | Property | Expected | Result |
 |---|---|---|---|---|
@@ -1229,6 +1229,112 @@ These variants show that these particular defects are detected. They do not show
 | U1212 | The merchant is told that somebody still looks for an answer that nobody can find | When nobody can find out more, the merchant is told that it has to decide | KILLED | **KILLED** |
 | U1213 | What a gateway was permitted to send and did not send in time stays in its hands for ever | Of every request that was handed out somebody says what became of it, or that nobody knows | KILLED | **KILLED** |
 | U1214 | A merchant login reads who closed its request to a player | The mapping of logins to persons stays private to staff | KILLED | **KILLED** |
+| U1215 | The match of a payment and a request proposed under an older authority epoch is approved | A proposal rejected or withdrawn on the lost primary is undecided again in the backup, and still no one approves it: it acts only under the epoch it was made under | KILLED | **KILLED** |
+| U1216 | The approval of the match of a payment and a request reads the authority epoch without holding it | An approval and an advance of the epoch at the same time wait for each other: nothing is approved under an epoch that is over | KILLED | **KILLED** |
+| U1217 | The digest of the match of a payment and a request leaves out its epoch | The checker approves a proposal with the epoch it was made under: an older one given the current epoch no longer digests | KILLED | **KILLED** |
+| U1218 | One person matches a payment and a request alone | Nobody approves what they have proposed | HELD | **HELD** |
+| U1219 | One person matches a payment and a request alone, and the table records it | Nobody approves what they have proposed | KILLED | **KILLED** |
+| U1220 | A payment that names no request waits for nobody | What a player paid after being asked for it is not left without an answer | KILLED | **KILLED** |
+| U1221 | Every payment without a request waits for finance | A payment of somebody who was asked for nothing is no work | KILLED | **KILLED** |
+| U1222 | What people see first is the newest request, whatever it was for | The requests that were for the same amount come first | KILLED | **KILLED** |
+| U1223 | A payment is said to be able to answer a request of long ago | What is shown is what the player was asked for lately | KILLED | **KILLED** |
+| U1224 | That a proposal waits for the second person is not shown | The next step of an item is the one that somebody can take | KILLED | **KILLED** |
+| U1225 | A match does not say that another amount came, or from somebody else | The second person approves what differs, and not only that there is a match | KILLED | **KILLED** |
+| U1226 | A match says that something differs, and nothing does | What a proposal says of the payment is true | KILLED | **KILLED** |
+| U1227 | Nobody has to say that somebody else has paid | A match names the account from which the money came if it is not the one that was asked | KILLED | **KILLED** |
+| U1228 | People say something else of a payment than the processor | What the processor has said of a payment people do not change | KILLED | **KILLED** |
+| U1229 | A payment is matched with a request that nobody has sent | Whoever was not asked has not answered | KILLED | **KILLED** |
+| U1230 | After a restore no payment answers a request that the lost database may have sent | What may have been sent may have been answered | KILLED | **KILLED** |
+| U1231 | A payment answers a request that was made after it | A payment that came before the player was asked answers something else | KILLED | **KILLED** |
+| U1232 | A payment answers a request that the processor has refused for good | What the processor refuses for good it does not execute later | KILLED | **KILLED** |
+| U1233 | No payment answers a request that the processor may still execute | Only a final refusal keeps a payment away from its request | KILLED | **KILLED** |
+| U1234 | A payment to one account answers a request for another | A payment and its request are in one account, and so in one currency | KILLED | **KILLED** |
+| U1235 | What is approved is not what differs by now | The second person approves what the payments of the request come to when they approve | KILLED | **KILLED** |
+| U1236 | A payment that was corrected or matched since is matched by an older proposal | Only the payment that was proposed is matched | KILLED | **KILLED** |
+| U1237 | The second person does not wait for the message that names the request | Whoever gives a payment its request holds the account | KILLED | **KILLED** |
+| U1238 | A request stays paid when its payment is taken away | A request is paid exactly if a payment answers it | KILLED | **KILLED** |
+| U1239 | A request stays paid when its payment is taken away, and nothing at COMMIT notices | A request is paid exactly if a payment answers it | KILLED | **KILLED** |
+| U1240 | Without the payment nobody remembers that the processor had refused | A request without its payment is what is known of it | KILLED | **KILLED** |
+| U1241 | Without the payment nobody remembers that people had stopped looking | A request without its payment is what is known of it | KILLED | **KILLED** |
+| U1242 | The merchant is not told that a request is no longer paid | What the merchant was told and is no longer true it is told again | KILLED | **KILLED** |
+| U1243 | What people took away from the requests of a day still counts there | Every day counts what came for its requests, once | KILLED | **KILLED** |
+| U1244 | A message that names nothing is told that the payment answers nothing | Whoever asks about a payment is told what it answers by now | KILLED | **KILLED** |
+| U1245 | Whoever writes the books takes a payment away from its request | A payment changes its request only as two people have matched it | KILLED | **KILLED** |
+| U1246 | Whoever writes the books calls a request paid that no payment answers | A request is paid exactly if a payment answers it | KILLED | **KILLED** |
+| U1247 | The payments of before that may answer a request wait for nobody | What came before is matched as what comes now | KILLED | **KILLED** |
+| U1248 | What waits for two people is looked for among all payments of the account | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
+| U1249 | What a payer was asked for is looked for among all requests of the account | What a command reads does not grow with what its merchant has done before | KILLED | **KILLED** |
+| U1250 | Which of two matches of a payment is the last one, the clock decides | What two people have said last counts | KILLED | **KILLED** |
+| U1251 | A request to a player gets other names after a restore | Nobody is asked twice for one payment, whatever a restore has lost | KILLED | **KILLED** |
+| U1252 | After a restore the processor knows a request to a player under another name than these books | Nobody is asked twice for one payment, whatever a restore has lost | KILLED | **KILLED** |
+| U1253 | The names of a request follow from the key of the call and not from the reference | Nobody is asked twice for one payment, whatever a restore has lost | KILLED | **KILLED** |
+| U1254 | Two merchants with the same reference share the names of a request | What one merchant does says nothing of another one and stops nothing there | KILLED | **KILLED** |
+| U1255 | A player is asked for a payment that the books hold already | Nobody is asked twice for one payment, whatever a restore has lost | KILLED | **KILLED** |
+| U1256 | The merchant is told that a request waits to be sent, and it is paid | The merchant is told what the books know | KILLED | **KILLED** |
+| U1257 | A payment gets its request while two people give it to another one | What two people have said, no message changes unnoticed | KILLED | **KILLED** |
+| U1258 | The merchant cannot repeat a request while two people give its payment to another one | What two people decide about one request stops no other | KILLED | **KILLED** |
+| U1259 | A payout gets other names after a restore | Nobody is paid twice, whatever a restore has lost | KILLED | **KILLED** |
+| U1260 | After a restore the processor knows a payout under another name than these books | Nobody is paid twice, whatever a restore has lost | KILLED | **KILLED** |
+| U1261 | What the processor says against two people counts as known when it arrives | Whoever contradicts the books waits until somebody has looked into it, whatever a restore has lost | KILLED | **KILLED** |
+| U1262 | After a restore the name of a debit does not find the payment that the merchant repeated | Whoever has a name of a payment finds it, whatever a restore has lost | KILLED | **KILLED** |
+| U1263 | The lines of a settlement get other names when it is committed once more after a restore | What leaves the account keeps its name, whatever a restore has lost | KILLED | **KILLED** |
+| U1264 | After a restore the merchant is told of a payment of a player as of another one | What a merchant was told of has the same name after a restore | KILLED | **KILLED** |
+| U1265 | Nobody holds the notes against the books before a payment is asked for | Books that lack what has left permit nothing more | KILLED | **KILLED** |
+| U1266 | A permission holds whatever books answer by now | What the books do not know as permitted does not leave | KILLED | **KILLED** |
+| U1267 | The sender shows what has left, and not what is about to | What the books do not know as permitted does not leave | KILLED | **KILLED** |
+| U1268 | A permission from before a recovery is still one | After the beginning of a recovery nothing leaves that was permitted before | KILLED | **KILLED** |
+| U1269 | The kernel does not take the report of a send, and the sender leaves it at that | A merchant whose books lack what has just left is stopped at once | KILLED | **KILLED** |
+| U1270 | The sender shows only what was written down last | A loss is seen in whatever order the senders write | KILLED | **KILLED** |
+| U1271 | A payment that the books have not sent counts as sent | Books know what has left only if they have it as sent | KILLED | **KILLED** |
+| U1272 | A request to a player that the books have not sent counts as sent | Books know what has left only if they have it as sent | KILLED | **KILLED** |
+| U1273 | A payment of another account counts as one of this account | The notes of an account are held against the books of this account | KILLED | **KILLED** |
+| U1274 | What a recovery has made up for is held against the books for ever | After a recovery a merchant goes on, whatever its old notes say | KILLED | **KILLED** |
+| U1275 | A recovery makes up for a payment whose receipt nobody has seen | An inventory without a payment that the gateway names is not complete | KILLED | **KILLED** |
+| U1276 | The gateway is told what the books lack, and nobody is stopped | A merchant whose books lack something accepts nothing more | KILLED | **KILLED** |
+| U1277 | A merchant that is paused already keeps its control version when the loss is seen | Two people resume only what they have looked at | KILLED | **KILLED** |
+| U1278 | Two gateways that see the loss at the same time stop the merchant twice | What stops a merchant is written once | KILLED | **KILLED** |
+| U1279 | The sender is told the epoch that was read before the recovery began | After the beginning of a recovery nothing leaves that was permitted before | KILLED | **KILLED** |
+| U1280 | Two people resume a merchant whose books lack something | Nothing leaves before what the books lack is known | KILLED | **KILLED** |
+| U1281 | Any later epoch counts as the recovery | Only a recovery makes up for what the books lack | KILLED | **KILLED** |
+| U1282 | The merchant is told what became of its payments by books that lack something | Nobody tells a merchant what books say that are known to lack something | KILLED | **KILLED** |
+| U1283 | Until the recovery begins, the money of what may have left can be released | What was not sent by restored books may have been | KILLED | **KILLED** |
+| U1284 | Until the recovery begins, a debit of a payment that the books lack is one that nobody can explain | What the processor says of a payment waits for the receipt of this payment | KILLED | **KILLED** |
+| U1285 | Until the recovery begins, the merchant withdraws a request that a player may have seen | A player who may have been asked can still pay | KILLED | **KILLED** |
+| U1286 | A recovery gets the next epoch, although something has left under a later one | No two epochs of an account have the same number | KILLED | **KILLED** |
+| U1287 | The queue asks operations to resume a merchant whose books lack something | The queue names a step that somebody can take | KILLED | **KILLED** |
+| U1288 | Every merchant reads what the books of another one lack | Each tenant sees and touches only its own rows | KILLED | **KILLED** |
+| U1289 | The receipt of a payment through another account makes up for it | What an account lacks is found among its own receipts | KILLED | **KILLED** |
+| U1290 | The queue asks for another recovery while one is open | The queue names a step that somebody can take | KILLED | **KILLED** |
+| U1291 | Nobody is told what is missing in the inventory before it is completed | Whoever completes an inventory knows what the gateway names and no receipt does | KILLED | **KILLED** |
+| U1292 | What a merchant had lost once is looked at again for each of its payments | What a command reads does not grow with what is over | KILLED | **KILLED** |
+| U1293 | The receipt of a payment is looked for among all receipts | What a command reads does not grow with what was lost beside it | KILLED | **KILLED** |
+| U1294 | Books that were told of a request afterwards count as whole | Only a recovery makes up for what the books lack | KILLED | **KILLED** |
+| U1295 | The kernel does not ask for what left before the last hundred sends | After a recovery everything that was lost is held against the books, however much it was | KILLED | **KILLED** |
+| U1296 | The sender shows the last hundred sends and leaves it at that | After a recovery everything that was lost is held against the books, however much it was | KILLED | **KILLED** |
+| U1297 | The sender stops at the first hundred of which something is missing | Whoever completes an inventory knows what the gateway names and no receipt does | KILLED | **KILLED** |
+| U1298 | Books that a receipt has told of a payment count as those that have sent it | After a recovery everything that was lost is held against the books, however much it was | KILLED | **KILLED** |
+| U1299 | Books that the gateway has told of a request afterwards count as those that have sent it | After a recovery everything that was lost is held against the books, however much it was | KILLED | **KILLED** |
+| U1300 | What was handed out through another account counts for this one | The notes of an account are held against the books of this account | KILLED | **KILLED** |
+| U1301 | The queue reads all that was lost again for each payment that waits | What a command reads does not grow with what was lost beside it | KILLED | **KILLED** |
+| U1302 | Until the recovery begins, the queue leaves it to the gateway to send what may have left | The queue names a step that somebody can take | KILLED | **KILLED** |
+| U1303 | The notes of one gateway can lift the epoch of all merchants as far as they like | The gateway of one merchant stops nobody else | KILLED | **KILLED** |
+| U1304 | A debit is taken back, and nobody asks about it again | Money that left is in the books, or its evidence is open | KILLED | **KILLED** |
+| U1305 | Of a debit that is taken back only the first message is asked about again | Whichever message proves a debit is heard, also if another one came first | KILLED | **KILLED** |
+| U1306 | What says the same is opened before the debit is taken back, and what came meanwhile is not | Whichever message proves a debit is heard, also if it comes while the debit is taken back | KILLED | **KILLED** |
+| U1307 | A message counts as known although what it repeats is being taken back | Whichever message proves a debit is heard, also if it comes while the debit is taken back | KILLED | **KILLED** |
+| U1308 | Two people lift the stop before the books hold again what was taken back | Money that left and is not in the ledger keeps its perimeter frozen | KILLED | **KILLED** |
+| U1309 | What is disputed again has the key of the journal that was taken back | Money that left is counted once: a journal that was reversed does not count it | KILLED | **KILLED** |
+| U1310 | An order comes back beside a debit of it that two people have corrected | What two people have decided stays, and no debit is counted twice | KILLED | **KILLED** |
+| U1311 | An order comes back beside a debit of it that came back itself | What two people have decided stays, and no debit is counted twice | KILLED | **KILLED** |
+| U1312 | A report that finance has rejected keeps an order from coming back | An account does not stay stopped for a report that nobody could prove | KILLED | **KILLED** |
+| U1313 | What is taken back is available again, and the deficit that it had left stays | What comes back covers the deficit first | KILLED | **KILLED** |
+| U1314 | Only the first of several debits is taken back | A debit is counted once: its order does not come back beside the exception that already holds it | KILLED | **KILLED** |
+| U1315 | Every unexplained debit of the account is taken back for one payment | Only what carries the name of the payment is taken back | KILLED | **KILLED** |
+| U1316 | A debit of the same name through another account is taken back | Only what left through the account of the payment is taken back | KILLED | **KILLED** |
+| U1317 | Whoever writes the tables can remove a debit | A movement never changes, and it goes only if it was taken back | KILLED | **KILLED** |
+| U1318 | Whoever writes the tables can say that a debit was taken back | What was taken back is reversed, belongs to the payment that came back, and somebody asks about it again | KILLED | **KILLED** |
+| U1319 | What takes a debit back has the time of the approval | A linked reversal keeps the time of the event | KILLED | **KILLED** |
+| U1320 | A correction that names a journal that was taken back is approved for the one that holds the debit now | An approval changes only what its two people have seen | KILLED | **KILLED** |
 
 ## U01 — A second real debit after execution is answered as a replay
 
@@ -4866,7 +4972,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR428 /different people/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U213 — A reconstruction proposed under an older authority epoch is approved
@@ -4880,7 +4986,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /made under authority epoch .*; propose again/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR423 /made under authority epoch .*; propose again/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U214 — The approval of a reconstruction reads the authority epoch without holding it
@@ -4908,7 +5014,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U216 — An expired reconstruction is approved
@@ -4922,7 +5028,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR410 /expired/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR410 /expired/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U217 — A reconstruction is approved under any digest
@@ -4936,7 +5042,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U218 — A reconstruction edited in the store is approved
@@ -4950,7 +5056,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U219 — The digest of a reconstruction leaves out the merchant's reference
@@ -4964,7 +5070,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › one person proposes and another approves, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /digest does not match the proposal/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U220 — A decided reconstruction is approved
@@ -5126,7 +5232,7 @@ AssertionError [ERR_ASSERTION]: expected VR423 /missing from the ledger \(order 
 Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR423 /two people in finance reconstruct the order/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"1512","evidence":[],"incidents":[{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"1500","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_FEE","amount":"12","order_id":null,"incident_id":"<uuid>"},{"kind":"RECOVERY_MISSI
+AssertionError [ERR_ASSERTION]: expected VR423 /two people in finance reconstruct the order/, but the command succeeded: {"exposure":{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"2312","evidence":[],"incidents":[{"kind":"UNKNOWN_IDENTITY_DEBIT","amount":"1500","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTITY_FEE","amount":"12","order_id":null,"incident_id":"<uuid>"},{"kind":"UNKNOWN_IDENTI
 ```
 
 Probe `tests/postgres/recovery.test.ts` › receipts rebuild surviving orders under their original identities: **failed**
@@ -5175,12 +5281,25 @@ Mirrors the foundation's control: RB05: "Reconcile every affected funding/obliga
 
 Edits:
 
-- `vr.require_missing_order: -- UNSAFE: a debit booked as an exception is counted again by its order`
+- `vr_api.approve_order_reconstruction: -- UNSAFE: a debit booked as an exception is counted again by its order`
 
 Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /already booked as an unexplained one; its reconstruction would count it twice/, but the command succeeded: {"amount":"1500","fee_cap":"20","order_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","payload_digest":"<hex>"}
+AssertionError [ERR_ASSERTION]: the approval says what it takes back
++ actual - expected
+
++ []
+- [
+-   [
+-     'exec-<id>',
+-     '1500'
+-   ],
+-   [
+-     'fee-<id>',
+-     '12'
+-   ]
+- ]
 ```
 
 ## U231 — A reconstructed refund does not use its original payment's remainder
@@ -5225,7 +5344,7 @@ Edits:
 Probe `tests/postgres/order-reconstruction.test.ts` › what the order rested on must be in the ledger again: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /is not released in the ledger/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /is not released in the ledger/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U233 — A reconstructed order gets a new id
@@ -7135,7 +7254,7 @@ Edits:
 Probe `tests/postgres/debit-corrections.test.ts` › another person approves the exact digest, once: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /corrected after the proposal/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /corrected after the proposal/, got VR412: approve_debit_correction: VR412 the debit was taken back after the proposal, and it is in another journal now; propose again
 ```
 
 ## U356 — A payment stays executed by a debit of another amount
@@ -12111,7 +12230,7 @@ Edits:
 Probe `tests/postgres/integrations.test.ts` › the receipt names it, the digest proves it: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR412 /nothing is recorded of the integration fake-processor\/v2\/test-pack/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR412 /nothing is recorded of the integration fake-processor\/v2\/test-pack/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
 ```
 
 ## U599 — Whoever resumes does not see what the restore knows of the processor
@@ -13100,7 +13219,7 @@ Mirrors the foundation's control: Network boundary: "Database fencing prevents a
 
 Edits:
 
-- `modules/execution/sender.ts: await store.useKey(id, last.key); // UNSAFE: the kernel gave it to us`
+- `modules/execution/sender.ts: await store.useKey(id, last.key, as); // UNSAFE: the kernel gave it to us`
 
 Probe `tests/postgres/processor.test.ts` › send it once, wherever they meet (the processor executes whatever arrives): **failed**
 
@@ -14206,7 +14325,7 @@ Edits:
 
 - `vr.recorded_as_said: /* UNSAFE: both name the same execution */`
 
-Held: an instruction keeps the name that the processor knows it by, and an order whose debit is booked as an unexplained one is not reconstructed (0036), so what names the same execution names the same payment.
+Held: an instruction keeps the name that the processor knows it by, and what is booked as an unexplained debit is taken back before its order comes back (0078), so what names the same execution names the same payment.
 
 Probe `tests/postgres/held-books.test.ts` › evidence of what is recorded already is answered while the book is held: **passed**
 
@@ -18045,7 +18164,7 @@ Mirrors the foundation's control: Operational controls: "internal command API p9
 
 Edits:
 
-- `db/migrations/0060_merchant_work.sql: EXISTS (SELECT 1 FROM vr.send_authorization z WHERE z.instruction_id = w.instruction_id) /* UNSAFE */`
+- `db/migrations/0077_restore_noticed.sql: EXISTS (SELECT 1 FROM vr.send_authorization z WHERE z.instruction_id = w.instruction_id) /* UNSAFE */`
 
 Probe `tests/postgres/bounded-reads.test.ts` › nor in a new database: **failed**
 
@@ -22990,7 +23109,7 @@ AssertionError [ERR_ASSERTION]: expected VR423 /older authority epoch/, but the 
 
 Edits:
 
-- `vr_api.cancel_collection: IF x.state <> 'ACCEPTED' /* UNSAFE */ THEN`
+- `vr_api.cancel_collection: IF x.state <> 'ACCEPTED' /* UNSAFE */ OR vr.recovery_due(c.tenant_id) THEN`
 
 Probe `tests/postgres/collection-intents.test.ts` › it may have been sent in the time that the books lost: **failed**
 
@@ -23065,12 +23184,12 @@ Mirrors the foundation's control: Pay-in: "Merchant creates intent; player autho
 
 Edits:
 
-- `vr.answers_intent: IF false /* UNSAFE */ THEN`
+- `vr.answers_intent: ELSIF false /* UNSAFE */ THEN`
 
 Probe `tests/postgres/collection-intents.test.ts` › money that names no request, or one that nobody knows, is recorded: **failed**
 
 ```text
-AssertionError [ERR_ASSERTION]: expected VR409 /payment of another request/, but the command succeeded: {"replayed":true,"intent_id":"<uuid>","journal_id":"<uuid>","collection_id":"<uuid>"}
+AssertionError [ERR_ASSERTION]: expected VR409 /payment of another request/, got VR500: recognize_collection: VR500 a payment changes its request only as two people have matched it
 ```
 
 ## U1123 — Only the first message about a payment can say which request it answers
@@ -24507,7 +24626,7 @@ Mirrors the foundation's control: Product architecture: "Invalid customer reques
 
 Edits:
 
-- `vr.count_received: SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day`
+- `vr.count_received: SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day FROM vr.collection_intent x WHERE x.intent_id = NEW.intent_id`
 
 Probe `tests/postgres/payment-figures.test.ts` › a request belongs to the day on which it was accepted: **failed**
 
@@ -25092,4 +25211,2072 @@ AssertionError [ERR_ASSERTION]: identities a merchant login can read
 +   'collection_intent: t_operations_<id>'
 + ]
 - []
+```
+
+## U1215 — The match of a payment and a request proposed under an older authority epoch is approved
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_match: -- UNSAFE: a proposal of an older epoch is approved`
+
+Probe `tests/postgres/recovery.test.ts` › a stop recorded after the backup is lost with the primary: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /the proposal was made under authority epoch 1; current epoch is 2/, but the command succeeded: {"differs":[],"intent_id":"<uuid>","from_state":null,"collection_id":"<uuid>","from_intent_id":null}
+```
+
+## U1216 — The approval of the match of a payment and a request reads the authority epoch without holding it
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_match: SELECT current_epoch INTO STRICT v_epoch FROM vr.authority_epoch; -- UNSAFE: the epoch is not held`
+
+Probe `tests/postgres/epochs.test.ts` › an approval and an advance at the same time cannot miss each other: **failed**
+
+```text
+Error: t_provisioning_<id> never waited for a lock
+```
+
+## U1217 — The digest of the match of a payment and a request leaves out its epoch
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr.collection_match_digest: -- UNSAFE: the digest leaves out the epoch`
+
+Probe `tests/postgres/epochs.test.ts` › after an advance no proposal made before it is approved: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /approved digest does not match the proposal/, but the command succeeded: {"differs":[],"intent_id":"<uuid>","from_state":null,"collection_id":"<uuid>","from_intent_id":null}
+```
+
+## U1218 — One person matches a payment and a request alone
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr_api.approve_collection_match: IF false /* UNSAFE */ THEN`
+
+Held: the table of decisions refuses a decision whose checker is the proposal's maker (approval_consumption_independent, 0027), whichever command writes it, and reports it as the same refusal (VR428).
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment that names no request waits for them if its payer was asked: **passed**
+
+## U1219 — One person matches a payment and a request alone, and the table records it
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr_api.approve_collection_match: IF false /* UNSAFE */ THEN`
+- `vr.check_independent_decision: IF false THEN -- UNSAFE: the table records a decision by the proposal's maker`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment that names no request waits for them if its payer was asked: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR428 /maker and checker must be different people/, but the command succeeded: {"differs":[],"intent_id":"<uuid>","from_state":null,"collection_id":"<uuid>","from_intent_id":null}
+```
+
+## U1220 — A payment that names no request waits for nobody
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr_api.recognize_collection: IF false /* UNSAFE */ AND EXISTS (`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment that names no request waits for them if its payer was asked: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+-     amount: '700',
+      escalate_at: null,
+-     escalated: false,
+      evidence_age_seconds: null,
+      evidence_at: null,
+-     facts: {
+-       movement_ref: 'credit-<id>',
+-       requests: [
+-         {
+```
+
+## U1221 — Every payment without a request waits for finance
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr_api.recognize_collection: IF v_intent IS NULL /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › it says which requests the payment may answer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+3 !== 2
+```
+
+## U1222 — What people see first is the newest request, whatever it was for
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.may_be_answered: ORDER BY i.created_at DESC /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › it says which requests the payment may answer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: first those of the same amount, then the newest
++ actual - expected
+
+  [
+    [
+      '<uuid>',
++     '<uuid>',
+      '<uuid>',
+-     '<uuid>'
+    ]
+  ]
+```
+
+## U1223 — A payment is said to be able to answer a request of long ago
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.may_be_answered: /* UNSAFE */`
+- `vr.may_be_answered: /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › it says which requests the payment may answer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: first those of the same amount, then the newest
++ actual - expected
+
+  [
+    [
+      '<uuid>',
+      '<uuid>',
++     '<uuid>'
+-     '<uuid>'
+    ]
+  ]
+```
+
+## U1224 — That a proposal waits for the second person is not shown
+
+Mirrors the foundation's control: Operations home: "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time".
+
+Edits:
+
+- `vr.waiting_requests: false /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment that names no request waits for them if its payer was asked: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     '<uuid> finance PROPOSE'
+-     '<uuid> finance AWAIT_APPROVAL'
+    ],
+    'ASKED'
+  ]
+```
+
+Probe `tests/postgres/matched-payments.test.ts` › that nobody says it is told as everything else that waits too long: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   0,
++   []
+-   1,
+-   [
+-     'UNMATCHED 1/1 700: 1 finance AWAIT_APPROVAL'
+-   ]
+  ]
+```
+
+## U1225 — A match does not say that another amount came, or from somebody else
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr_api.propose_collection_match: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › what differs from what the player was asked for has to be said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /differs in AMOUNT: the proposal has to say so/, but the command succeeded: {"amount":"650","differs":["AMOUNT"],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":null,"payload_digest":"<hex>"}
+```
+
+## U1226 — A match says that something differs, and nothing does
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr_api.propose_collection_match: IF NOT (p.match_differs <@ coalesce(p_differs, '{}')) /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › what differs from what the player was asked for has to be said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /differs in AMOUNT/, but the command succeeded: {"amount":"650","differs":["AMOUNT"],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":null,"payload_digest":"<hex>"}
+```
+
+## U1227 — Nobody has to say that somebody else has paid
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.match_differs: CASE WHEN r.strangers /* UNSAFE */ THEN 'PAYER' END`
+
+Probe `tests/postgres/matched-payments.test.ts` › what differs from what the player was asked for has to be said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /differs in PAYER, SEVERAL/, but the command succeeded: {"amount":"50","differs":["SEVERAL"],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":null,"payload_digest":"<hex>"}
+```
+
+## U1228 — People say something else of a payment than the processor
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.match_differs: IF false /* UNSAFE */ AND EXISTS (SELECT 1 FROM vr.collection_intent i JOIN vr.observation o`
+
+Probe `tests/postgres/matched-payments.test.ts` › what people cannot say: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /the processor itself names the request that this payment answers/, but the command succeeded: {"amount":"100","differs":[],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":"<uuid>","payload_digest":"<hex>"}
+```
+
+## U1229 — A payment is matched with a request that nobody has sent
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.unanswerable: WHEN false /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › what people cannot say: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /nobody has asked this player/, got VR412: propose_collection_match: VR412 the payment came before the player was asked: it answers something else
+```
+
+## U1230 — After a restore no payment answers a request that the lost database may have sent
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr.unanswerable: OR x.state = 'ACCEPTED' /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › may answer a request that the books take for unsent: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   [
+-     '<uuid>'
+-   ]
+- ]
+```
+
+## U1231 — A payment answers a request that was made after it
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.unanswerable: WHEN false /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › what people cannot say: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /the payment came before the player was asked/, got VR422: propose_collection_match: VR422 what the player was asked for differs in PAYER: the proposal has to say so
+```
+
+## U1232 — A payment answers a request that the processor has refused for good
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.unanswerable: WHEN false /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › what people cannot say: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /what it refuses it does not execute later/, but the command succeeded: {"amount":"100","differs":[],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":null,"payload_digest":"<hex>"}
+```
+
+## U1233 — No payment answers a request that the processor may still execute
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr.unanswerable: WHEN x.state = 'NOT_PAID' /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › a refusal that is not known to be final leaves room for the payment after all: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   [
+-     '<uuid>'
+-   ]
+- ]
+```
+
+## U1234 — A payment to one account answers a request for another
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.match_differs: ELSIF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › what people cannot say: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /asked to pay into another account/, but the command succeeded: {"amount":"100","differs":[],"intent_id":"<uuid>","expires_at":"<time>","proposal_id":"<uuid>","collection_id":"<uuid>","from_intent_id":null,"payload_digest":"<hex>"}
+```
+
+## U1235 — What is approved is not what differs by now
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_match: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › what changes between the two people makes the first one begin again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /another payment for this request changed what differs/, but the command succeeded: {"differs":[],"intent_id":"<uuid>","from_state":null,"collection_id":"<uuid>","from_intent_id":null}
+```
+
+## U1236 — A payment that was corrected or matched since is matched by an older proposal
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_match: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › what changes between the two people makes the first one begin again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /matched, named or corrected after the proposal/, but the command succeeded: {"differs":["AMOUNT","SEVERAL"],"intent_id":"<uuid>","from_state":null,"collection_id":"<uuid>","from_intent_id":null}
+```
+
+## U1237 — The second person does not wait for the message that names the request
+
+Mirrors the foundation's control: Roles: "Authorization rechecks current restrictions at consumption, not only when a proposal was created".
+
+Edits:
+
+- `vr_api.approve_collection_match: SELECT * INTO v_col FROM vr.collection x WHERE x.collection_id = p.collection_id; -- UNSAFE`
+
+Probe `tests/postgres/matched-payments.test.ts` › the second person and the message that names the request at the same time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /matched, named or corrected after the proposal/, got 42703: approve_collection_match: 42703 record "x" has no field "collection_id"
+```
+
+## U1238 — A request stays paid when its payment is taken away
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.no_longer_paid_by: WHEN true /* UNSAFE */ THEN 'PAID'`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people take back what two people have said: **failed**
+
+```text
+Error [KernelError]: approve_collection_match: VR500 a request to a player is PAID, and its payments say otherwise
+```
+
+## U1239 — A request stays paid when its payment is taken away, and nothing at COMMIT notices
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.no_longer_paid_by: WHEN true /* UNSAFE */ THEN 'PAID'`
+- `vr.assert_paid: IF false /* UNSAFE */ AND (v_state = 'PAID') <> EXISTS (`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people take back what two people have said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   'UNKNOWN',
+-   'CLOSED',
+    'PAID',
++   'PAID',
++   'PAID'
+  ]
+```
+
+## U1240 — Without the payment nobody remembers that the processor had refused
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.no_longer_paid_by: AND o.assertion = 'NO_EXECUTION' AND false /* UNSAFE */) THEN 'NOT_PAID'`
+
+Probe `tests/postgres/matched-payments.test.ts` › a refusal that is not known to be final leaves room for the payment after all: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: without the payment the word of the processor counts again
++ actual - expected
+
++ 'UNKNOWN'
+- 'NOT_PAID'
+```
+
+## U1241 — Without the payment nobody remembers that people had stopped looking
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr.no_longer_paid_by: WHEN false /* UNSAFE */ THEN 'CLOSED'`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people take back what two people have said: **failed**
+
+```text
+Error [KernelError]: approve_collection_match: 23514 new row for relation "collection_intent" violates check constraint "collection_intent_closed"
+```
+
+## U1242 — The merchant is not told that a request is no longer paid
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.no_longer_paid_by: -- UNSAFE: nobody is told`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people take back what two people have said: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'collection_intent.dispatch_committed',
+    'collection_intent.paid',
+-   'collection_intent.payment_withdrawn'
+  ]
+```
+
+## U1243 — What people took away from the requests of a day still counts there
+
+Mirrors the foundation's control: Product architecture: "Invalid customer requests and provider outages must not be silently removed to improve a marketing percentage".
+
+Edits:
+
+- `vr.count_received: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment moves from one request to another, also of another day: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
++     '0 300 300',
+-     '0 300 0',
+      '300 0 300'
+    ],
+    'UNKNOWN',
+    'PAID'
+  ]
+```
+
+## U1244 — A message that names nothing is told that the payment answers nothing
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.answers_intent: RETURN v_named; -- UNSAFE`
+
+Probe `tests/postgres/matched-payments.test.ts` › a message of the processor that comes later agrees: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    collection_id: '<uuid>',
++   intent_id: null,
+-   intent_id: '<uuid>',
+    journal_id: '<uuid>',
+    replayed: true
+  }
+```
+
+## U1245 — Whoever writes the books takes a payment away from its request
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.assert_matched: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment changes its request only as two people have matched it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /only as two people have matched it/, got VR500: a request to a player is PAID, and its payments say otherwise
+```
+
+## U1246 — Whoever writes the books calls a request paid that no payment answers
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.assert_paid: IF false /* UNSAFE */ AND (v_state = 'PAID') <> EXISTS (`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment changes its request only as two people have matched it: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /is DISPATCH_COMMITTED, and its payments say otherwise/, but the command succeeded: {"command":"UPDATE","rowCount":1,"rows":[]}
+```
+
+## U1247 — The payments of before that may answer a request wait for nobody
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `db/migrations/0075_matched_by_people.sql: WHERE false /* UNSAFE */ AND`
+
+Probe `tests/postgres/migrations.test.ts` › 0075 applies over payments with and without a request: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   '<uuid>'
+- ]
+```
+
+## U1248 — What waits for two people is looked for among all payments of the account
+
+Edits:
+
+- `DROP INDEX vr.collection_unmatched`
+
+Probe `tests/postgres/bounded-reads.test.ts` › which request a payment answers is looked up by its payer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever matches one payment reads what every player was asked for or has paid
++ actual - expected
+
++ [
++   'work_queue collection'
++ ]
+- []
+```
+
+## U1249 — What a payer was asked for is looked for among all requests of the account
+
+Edits:
+
+- `DROP INDEX vr.collection_intent_payer`
+
+Probe `tests/postgres/bounded-reads.test.ts` › which request a payment answers is looked up by its payer: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever matches one payment reads what every player was asked for or has paid
++ actual - expected
+
++ [
++   'work_queue collection_intent',
++   'recognize_collection collection_intent'
++ ]
+- []
+```
+
+## U1250 — Which of two matches of a payment is the last one, the clock decides
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.assert_matched: ORDER BY y.matched_at DESC /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › a payment moves from one request to another: **failed**
+
+```text
+Error [KernelError]: approve_collection_match: VR500 a payment changes its request only as two people have matched it
+```
+
+## U1251 — A request to a player gets other names after a restore
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.accept_collection: VALUES (gen_random_uuid(), gen_random_uuid(), /* UNSAFE: the names of 0071 */`
+
+Probe `tests/postgres/asking-players.test.ts` › the merchant asks again for what the backup does not have: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has paid twice
++ actual - expected
+
+  [
++   2,
+    1,
++   2,
+-   0,
+    1,
++   2
+-   1,
+-   1
+  ]
+```
+
+## U1252 — After a restore the processor knows a request to a player under another name than these books
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.accept_collection: VALUES (vr.lasting_name('request', c.tenant_id, p_merchant_ref), gen_random_uuid(), /* UNSAFE */`
+
+Probe `tests/postgres/asking-players.test.ts` › the merchant asks again for what the backup does not have: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has paid twice
++ actual - expected
+
+  [
+    1,
+    0,
+    1,
+    1,
++   2
+-   1
+  ]
+```
+
+## U1253 — The names of a request follow from the key of the call and not from the reference
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.accept_collection: VALUES (vr.lasting_name('request', c.tenant_id, p_idem_key), /* UNSAFE */`
+
+Probe `tests/postgres/asking-players.test.ts` › the merchant asks again for what the backup does not have: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: nobody has paid twice
++ actual - expected
+
+  [
+    1,
+-   0,
+    1,
+    1,
+    1,
++   1
+  ]
+```
+
+## U1254 — Two merchants with the same reference share the names of a request
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr.lasting_name: vr.digest(jsonb_build_array(p_what, p_merchant_ref)) /* UNSAFE */`
+
+Probe `tests/postgres/collection-intents.test.ts` › the names of a request follow from the merchant and its reference: **failed**
+
+```text
+Error [KernelError]: accept_collection: VR409 merchant reference order 1 was already used for another request to a player
+```
+
+## U1255 — A player is asked for a payment that the books hold already
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.accept_collection: AND n.state = 'DONE' AND false /* UNSAFE */`
+
+Probe `tests/postgres/asking-players.test.ts` › the processor names the payments before the merchant asks again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a request is paid at once if the books hold its payment already
++ actual - expected
+
+  [
+-   'PAID',
+    'ACCEPTED',
+-   'PAID',
+    'ACCEPTED',
++   'ACCEPTED',
++   'ACCEPTED',
++   'ACCEPTED'
+-   'PAID'
+  ]
+```
+
+## U1256 — The merchant is told that a request waits to be sent, and it is paid
+
+Mirrors the foundation's control: Pay-in: "Expired screen is not proof money did not arrive; late payment allocated or held in suspense".
+
+Edits:
+
+- `vr_api.accept_collection: NULL; /* UNSAFE */`
+
+Probe `tests/postgres/asking-players.test.ts` › the processor names the payments before the merchant asks again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a request is paid at once if the books hold its payment already
++ actual - expected
+
+  [
+-   'PAID',
+    'ACCEPTED',
+-   'PAID',
+    'ACCEPTED',
++   'ACCEPTED',
++   'ACCEPTED',
++   'ACCEPTED'
+-   'PAID'
+  ]
+```
+
+## U1257 — A payment gets its request while two people give it to another one
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr.answers_intent: NULL; /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people give a payment to another request while the merchant repeats the one: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR409 /already recorded as the payment of another request/, got VR500: recognize_collection: VR500 a payment changes its request only as two people have matched it
+```
+
+## U1258 — The merchant cannot repeat a request while two people give its payment to another one
+
+Mirrors the foundation's control: Workflows, collection: "Reusing intent after late payment requires safe allocation".
+
+Edits:
+
+- `vr_api.accept_collection: IF false /* UNSAFE */ THEN`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people give a payment to another request while the merchant repeats the one: **failed**
+
+```text
+Error [KernelError]: accept_collection: VR409 external movement credit-<id> was already recorded as the payment of another request
+```
+
+## U1259 — A payout gets other names after a restore
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr.create_order: gen_random_uuid(), gen_random_uuid(), p_direction, /* UNSAFE: the names of 0003 */`
+
+Probe `tests/postgres/processor.test.ts` › the merchant repeats what the backup lacks: each payout has the names of before: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: somebody was paid twice
+
+6200n !== 7900n
+```
+
+## U1260 — After a restore the processor knows a payout under another name than these books
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr.create_order: gen_random_uuid() /* UNSAFE */`
+
+Probe `tests/postgres/processor.test.ts` › the merchant repeats what the backup lacks: each payout has the names of before: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: somebody was paid twice
+
+7200n !== 7900n
+```
+
+## U1261 — What the processor says against two people counts as known when it arrives
+
+Mirrors the foundation's control: Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval".
+
+Edits:
+
+- `vr.books_say_so: AND false /* UNSAFE */`
+
+Probe `tests/postgres/matched-payments.test.ts` › two people give a payment to another request while the merchant repeats: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+'DONE' !== 'OPEN'
+```
+
+## U1262 — After a restore the name of a debit does not find the payment that the merchant repeated
+
+Mirrors the foundation's control: System architecture, §9: "create/get collection, payout and refund; positions; settlement view" and "cursor pagination".
+
+Edits:
+
+- `vr.found_by_name: WHERE y.instruction_id = (SELECT e.instruction_id FROM vr.external_movement e /* UNSAFE */`
+
+Probe `tests/postgres/processor.test.ts` › the books heard of the debit before the merchant repeats the payout: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a name does not find what has it
++ actual - expected
+
+  {
+    extra: [],
++   missing: [
++     'MOVEMENT <uuid>'
++   ]
+-   missing: []
+  }
+```
+
+## U1263 — The lines of a settlement get other names when it is committed once more after a restore
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.commit_settlement: gen_random_uuid() /* UNSAFE: the names of 0024 */`
+
+Probe `tests/postgres/settlement-receipts.test.ts` › a settlement that operations commits once more, after a restore that nobody declared: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  {
+    batch: {
+      committed: true,
+      discharged_total: '0',
+      state: 'COMMITTED',
+...
+    journals: [
++     'J13 settlement:<uuid> <hex>',
++     'J13 settlement:<uuid> <hex>'
+-     'J13 settlement:<uuid> <hex>',
+```
+
+## U1264 — After a restore the merchant is told of a payment of a player as of another one
+
+Mirrors the foundation's control: Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount"..
+
+Edits:
+
+- `vr_api.recognize_collection: gen_random_uuid() /* UNSAFE: the names of 0003 */`
+
+Probe `tests/postgres/asking-players.test.ts` › the merchant asks again for what the backup does not have: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: a payment is another one after the restore
++ actual - expected
+
+  [
+    {
++     collection_id: '<uuid>',
+-     collection_id: '<uuid>',
+      movement_ref: 'm-<id>'
+    }
+  ]
+```
+
+## U1265 — Nobody holds the notes against the books before a payment is asked for
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `modules/execution/sender.ts: const lost: string | null = null; /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    instruction_id: '<uuid>',
+    refused: {
+      code: 'VR423',
+      message: 'check_sends: VR423 the books do not know what has left: the database was restored'
+    },
+    sent: false,
++   state: 'DISPATCH_COMMITTED'
+-   state: 'PREPARED'
+  }
+```
+
+## U1266 — A permission holds whatever books answer by now
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `modules/execution/sender.ts: const why: string | null = null; /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › a standby takes over that does not know of the permission for a payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   true,
+-   false,
+    'PREPARED',
+    {
++     code: 'VR412',
++     message: 'record_dispatch_outcome: VR412 no dispatch commitment exists for this instruction'
+-     code: 'VR423',
+-     message: 'check_sends: VR423 the books do not know what has left: the database was restored'
+    }
+  ]
+```
+
+## U1267 — The sender shows what has left, and not what is about to
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `modules/execution/sender.ts: const why = await objection(k, store, account, undefined, attempts); /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › a standby takes over that does not know of the permission for a request to a player: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   true,
+-   false,
+    'ACCEPTED',
+    {
++     code: 'VR412',
++     message: 'record_collection_outcome: VR412 this request was not handed out to be sent'
+-     code: 'VR423',
+-     message: 'check_sends: VR423 the books do not know what has left: the database was restored'
+    }
+  ]
+```
+
+## U1268 — A permission from before a recovery is still one
+
+Mirrors the foundation's control: Network boundary: "Database fencing prevents a stale process from committing a new dispatch; it cannot retract bytes already in flight or force a provider to honor an internal epoch.".
+
+Edits:
+
+- `modules/execution/sender.ts: // UNSAFE: whenever it was`
+
+Probe `tests/postgres/restored-books.test.ts` › a recovery begins after the permission for a payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   true,
++   'ACKNOWLEDGED',
++   undefined
+-   false,
+-   'DISPATCH_COMMITTED',
+-   {
+-     code: 'VR423',
+-     message: 'check_sends: VR423 a recovery has begun since the kernel permitted this'
+-   }
+  ]
+```
+
+## U1269 — The kernel does not take the report of a send, and the sender leaves it at that
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `modules/execution/sender.ts: // UNSAFE: the next send will show it`
+
+Probe `tests/postgres/restored-books.test.ts` › it takes over while a payment is on its way: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    1,
++   'ACTIVE',
++   []
+-   'PAUSED',
+-   [
+-     'PAYMENT <uuid> 1/1'
+-   ]
+  ]
+```
+
+## U1270 — The sender shows only what was written down last
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `modules/execution/sender.ts: export const LAST_SENDS = 1; // UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › the one whose payment was committed last writes it down first: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ undefined
+- 'check_sends: VR423 the books do not know what has left: the database was restored'
+```
+
+## U1271 — A payment that the books have not sent counts as sent
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.known_as_sent: /* UNSAFE: it is there */`
+
+Probe `tests/postgres/restored-books.test.ts` › what was not sent by these books is lost: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    authority_epoch: '1',
++   known: true,
+-   control_version: 3,
+-   execution_state: 'PAUSED',
+-   known: false,
+-   lost: 2,
+    show_earlier: true
+  }
+```
+
+## U1272 — A request to a player that the books have not sent counts as sent
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.known_as_sent: /* UNSAFE: it is there */`
+
+Probe `tests/postgres/restored-books.test.ts` › what was not sent by these books is lost: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    authority_epoch: '1',
+    control_version: 4,
+    execution_state: 'PAUSED',
+    known: false,
++   lost: 3,
+-   lost: 5,
+    show_earlier: true
+  }
+```
+
+## U1273 — A payment of another account counts as one of this account
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.known_as_sent: WHERE i.instruction_id = p_id /* UNSAFE: through whichever account */`
+
+Probe `tests/postgres/restored-books.test.ts` › through another account of the merchant did not leave through this one: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   undefined,
+    1,
+    1,
+    1,
+-   1
+  ]
+```
+
+## U1274 — What a recovery has made up for is held against the books for ever
+
+Mirrors the foundation's control: Failure table, recovery from a backup: "New epoch, disabled execution, external replay/reconciliation, account-by-account release".
+
+Edits:
+
+- `vr.made_up_for: SELECT false AND CASE p_kind /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'RECONSTRUCTED',
+      'MISSING_IDENTITY'
+    ],
++   'provisioning COMPLETE_RECOVERY 2'
+-   'provisioning COMPLETE_RECOVERY 0'
+  ]
+```
+
+## U1275 — A recovery makes up for a payment whose receipt nobody has seen
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.made_up_for: WHEN 'NOBODY ASKS' THEN false /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › the receipts are listed without one that the gateway names: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ undefined
+- 'check_sends: VR423 the books do not know what has left: the database was restored'
+```
+
+## U1276 — The gateway is told what the books lack, and nobody is stopped
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr_api.check_sends: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: paused, and only once
++ actual - expected
+
+  {
++   control_version: 1,
++   execution_state: 'ACTIVE',
++   paused_reason: null
+-   control_version: 2,
+-   execution_state: 'PAUSED',
+-   paused_reason: 'the books do not know what has left: the database was restored'
+  }
+```
+
+## U1277 — A merchant that is paused already keeps its control version when the loss is seen
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.check_sends: IF v_changed THEN -- UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › a proposal to resume from before the loss was noticed is void: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /control state changed after the proposal/, but the command succeeded: {"change_id":"<uuid>","tenant_id":"<uuid>","control_version":3,"execution_state":"ACTIVE"}
+```
+
+## U1278 — Two gateways that see the loss at the same time stop the merchant twice
+
+Mirrors the foundation's control: Approval envelope: "Changing any sensitive target invalidates approval".
+
+Edits:
+
+- `vr_api.check_sends: SELECT * INTO STRICT t FROM vr.tenant WHERE tenant_id = c.tenant_id; -- UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › two senders notice it at the same moment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+... Skipped lines
+
+  [
+    {
+      authority_epoch: '1',
+      control_version: 2,
+      execution_state: 'PAUSED',
+...
+      authority_epoch: '1',
++     control_version: 3,
+-     control_version: 2,
+      execution_state: 'PAUSED',
+```
+
+## U1279 — The sender is told the epoch that was read before the recovery began
+
+Mirrors the foundation's control: Network boundary: "Database fencing prevents a stale process from committing a new dispatch; it cannot retract bytes already in flight or force a provider to honor an internal epoch.".
+
+Edits:
+
+- `vr_api.check_sends: PERFORM vr.lock_epoch(); -- UNSAFE: the epoch of before`
+
+Probe `tests/postgres/restored-books.test.ts` › a request is shown while a recovery is being declared: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
++     authority_epoch: '1',
+-     authority_epoch: '2',
+      known: true,
+      show_earlier: true
+    },
+    []
+  ]
+```
+
+## U1280 — Two people resume a merchant whose books lack something
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr_api.propose_resume: IF false THEN -- UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /nobody resumes the tenant before a recovery has made up for it/, but the command succeeded: {"exposure":{"books":[{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","evidence":[{"code":"VR412","amount":"1000","assertion":"EXECUTED","movement_ref":"m-<id>","closed_reason":null,"observation_id":"<uuid>"},{"code":"VR412","amount":"0","assertion":"FEE","movement_ref":null,"closed_reason":null,"observation
+```
+
+## U1281 — Any later epoch counts as the recovery
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.made_up_for: (SELECT e.current_epoch > p_epoch FROM vr.authority_epoch e) /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › another epoch alone does not, nor an inventory without the receipt of the payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    false,
++   2,
+-   3,
+    [
+      'PAYMENT <uuid> 1/2',
+-     'REQUEST <uuid> 1/2',
+      'REQUEST <uuid> 6/2'
+    ]
+  ]
+```
+
+## U1282 — The merchant is told what became of its payments by books that lack something
+
+Mirrors the foundation's control: Failure table, recovery from a backup: "New epoch, disabled execution, external replay/reconciliation, account-by-account release".
+
+Edits:
+
+- `vr.awaits_recovery_resume: /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423, but the command succeeded: {"fee":{"charged":null,"disputed":"0"},"as_of":"<time>","attempts":["<uuid>"],"evidence":{"last_at":null,"age_seconds":null,"statements_until":null},"observed":{"debited":"0","disputed":"0","returned":"0","set_aside":"0"},"order_id":"<uuid>","direction":"PAYOUT","requested":{"amount":"1000","fee_cap":"0","asset_id":"FIAT
+```
+
+## U1283 — Until the recovery begins, the money of what may have left can be released
+
+Mirrors the foundation's control: Recovery: "After restore, all post-backup receipts are treated as potentially sent.".
+
+Edits:
+
+- `vr.restored_pending_inventory: /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /was restored from a backup and may have been dispatched after it/, but the command succeeded: {"state":"CANCELLED","order_id":"<uuid>","replayed":false,"journal_id":"<uuid>"}
+```
+
+## U1284 — Until the recovery begins, a debit of a payment that the books lack is one that nobody can explain
+
+Mirrors the foundation's control: Recovery targets: "recovery may require reconstructing missing facts from provider statements, merchant records and immutable dispatch receipts".
+
+Edits:
+
+- `vr.await_reconstruction: /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED WAITS',
++   'EXECUTED ACTED'
+-   'EXECUTED WAITS'
+  ]
+```
+
+## U1285 — Until the recovery begins, the merchant withdraws a request that a player may have seen
+
+Mirrors the foundation's control: Workflows, collection: "Expiry screen does not say 'money cannot arrive'; late-payment investigation path".
+
+Edits:
+
+- `vr_api.cancel_collection: THEN -- UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /the player may have been asked already/, but the command succeeded: {"state":"CANCELLED","replayed":false,"intent_id":"<uuid>"}
+```
+
+## U1286 — A recovery gets the next epoch, although something has left under a later one
+
+Mirrors the foundation's control: Network boundary: "Database fencing prevents a stale process from committing a new dispatch; it cannot retract bytes already in flight or force a provider to honor an internal epoch.".
+
+Edits:
+
+- `vr_api.prov_begin_recovery: current_epoch + 1 /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › another epoch alone does not, nor an inventory without the receipt of the payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
++     epoch: 4,
+-     epoch: 7,
+      outcomes: []
+    },
++   'provisioning BEGIN_RECOVERY 2'
+-   'provisioning BEGIN_RECOVERY 1'
+  ]
+```
+
+## U1287 — The queue asks operations to resume a merchant whose books lack something
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.waiting_cases: false, /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'operations PROPOSE 2',
+-   'provisioning BEGIN_RECOVERY 2',
+    0
+  ]
+```
+
+## U1288 — Every merchant reads what the books of another one lack
+
+Edits:
+
+- `policy tenant_scope on vr.lost_send: USING (true)`
+
+Probe `tests/postgres/restored-books.test.ts` › only the gateway of the merchant shows its notes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'PAUSED',
+    'ACTIVE',
+    1,
++   1
+-   0
+  ]
+```
+
+## U1289 — The receipt of a payment through another account makes up for it
+
+Mirrors the foundation's control: RB05: "Reconcile every affected funding/obligation position".
+
+Edits:
+
+- `vr.made_up_for: WHERE x.instruction_id = p_id) /* UNSAFE: through whichever account */`
+
+Probe `tests/postgres/restored-books.test.ts` › another epoch alone does not, nor an inventory without the receipt of the payment: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    {
+      epoch: 8,
+      outcomes: [
+        'MISSING_IDENTITY'
+      ]
+    },
++   'operations PROPOSE 0'
+-   'provisioning BEGIN_RECOVERY 1'
+  ]
+```
+
+## U1290 — The queue asks for another recovery while one is open
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.waiting_cases: (5 /* UNSAFE */, EXISTS (SELECT 1 FROM vr.recovery r WHERE r.completed_at IS NULL),`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'provisioning BEGIN_RECOVERY 2'
+- 'provisioning COMPLETE_RECOVERY 2'
+                ^
+```
+
+## U1291 — Nobody is told what is missing in the inventory before it is completed
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.waiting_cases: 0 /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'provisioning BEGIN_RECOVERY 0',
+-   'provisioning BEGIN_RECOVERY 2',
+    0
+  ]
+```
+
+## U1292 — What a merchant had lost once is looked at again for each of its payments
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.recovery_due: WHEN 'NEVER' THEN false ELSE EXISTS (SELECT 1 FROM vr.sends_missing(p_tenant)) END /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › among many receipts that of a payment is looked up: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    [
+      'merchant_work',
+      'propose_resume',
+      'work_queue'
+    ],
++   [
++     'work_queue lost_send 100',
++     'merchant_work lost_send 100'
++   ]
+-   []
+```
+
+## U1293 — The receipt of a payment is looked for among all receipts
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `DROP INDEX vr.recovery_receipt_payment`
+
+Probe `tests/postgres/restored-books.test.ts` › among many receipts that of a payment is looked up: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: whoever resumes reads all receipts for each payment that was lost
+```
+
+## U1294 — Books that were told of a request afterwards count as whole
+
+Mirrors the foundation's control: Boundary between a restore and external money: "No fresh submission before gap reconstructed".
+
+Edits:
+
+- `vr.sends_missing: WHERE l.tenant_id = p_tenant AND NOT vr.known_as_sent(l.perimeter_id, l.kind, l.subject_id) /* UNSAFE */ AND NOT`
+
+Probe `tests/postgres/restored-books.test.ts` › a proposal to resume from before the loss was noticed is void: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /nobody resumes the tenant before a recovery has made up for it/, but the command succeeded: {"exposure":{"books":[{"book_id":"<uuid>","deficit":"0","asset_id":"FIAT:GHS","disputed":"0","evidence":[],"incidents":[],"statements":{"open":[],"stops_at":null,"matched_until":null,"complete_until":null},"integration":{"status":"IN_FORCE","version":1,"asset_id":"FIAT:GHS","guarantees":{"FEE_IS_BOUNDED":"YES","SAME_REQUEST_ONCE":"YES","EXECUTION_IS_FINAL":"YES","REJE
+```
+
+## U1295 — The kernel does not ask for what left before the last hundred sends
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr_api.check_sends: RETURN jsonb_build_object('known', true, 'show_earlier', false, /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › more has left since the backup than the notes show at a time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ undefined
+- 'check_sends: VR423 the books do not know what has left: the database was restored'
+```
+
+## U1296 — The sender shows the last hundred sends and leaves it at that
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `modules/execution/sender.ts: return why; // UNSAFE`
+
+Probe `tests/postgres/restored-books.test.ts` › more has left since the backup than the notes show at a time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ undefined
+- 'check_sends: VR423 the books do not know what has left: the database was restored'
+```
+
+## U1297 — The sender stops at the first hundred of which something is missing
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `modules/execution/sender.ts: if (about || !books.known /* UNSAFE */ || !books.show_earlier || left.length < LAST_SENDS) return why;`
+
+Probe `tests/postgres/restored-books.test.ts` › more has left since the backup than the notes show at a time: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   100,
++   'provisioning BEGIN_RECOVERY 100'
+-   152,
+-   'provisioning BEGIN_RECOVERY 152'
+  ]
+```
+
+## U1298 — Books that a receipt has told of a payment count as those that have sent it
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.handed_out: vr.known_as_sent(p_perimeter, p_kind, p_id) /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › the receipts are listed without one that the gateway names: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    authority_epoch: '3',
+    known: true,
++   show_earlier: false
+-   show_earlier: true
+  }
+```
+
+## U1299 — Books that the gateway has told of a request afterwards count as those that have sent it
+
+Mirrors the foundation's control: RB05: "If receipt completeness or provider history is unavailable, remain paused and treat exposure as unknown".
+
+Edits:
+
+- `vr.handed_out: vr.known_as_sent(p_perimeter, p_kind, p_id) /* UNSAFE */`
+
+Probe `tests/postgres/restored-books.test.ts` › a proposal to resume from before the loss was noticed is void: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    authority_epoch: '1',
+    known: true,
++   show_earlier: false
+-   show_earlier: true
+  }
+```
+
+## U1300 — What was handed out through another account counts for this one
+
+Mirrors the foundation's control: Recovery targets: "After restore, all post-backup receipts are treated as potentially sent".
+
+Edits:
+
+- `vr.handed_out: WHERE a.instruction_id = p_id) /* UNSAFE: through whichever account */`
+
+Probe `tests/postgres/restored-books.test.ts` › through another account of the merchant did not leave through this one: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   undefined,
+    1,
+    1,
+    1,
+-   1
+  ]
+```
+
+## U1301 — The queue reads all that was lost again for each payment that waits
+
+Mirrors the foundation's control: Operational controls: "internal command API p95 acknowledgement <=500 ms at the declared synthetic load"; evolution map: "p95 financial lock wait >50 ms or command SLO missed repeatedly at tested load".
+
+Edits:
+
+- `vr.waiting_payments: vr.restored_pending_inventory(i.authorization_epoch) /* UNSAFE: as in 0060 */ AS inventory`
+
+Probe `tests/postgres/restored-books.test.ts` › among many receipts that of a payment is looked up: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the queue reads all that was lost for each payment that waits
+```
+
+## U1302 — Until the recovery begins, the queue leaves it to the gateway to send what may have left
+
+Mirrors the foundation's control: Major workflows, unknown execution: "explicit next action and owner".
+
+Edits:
+
+- `vr.waiting_payments: EXISTS (SELECT 1 FROM vr.recovery y WHERE y.completed_at IS NULL AND y.recovery_epoch > i.authorization_epoch) /* UNSAFE */ AS inventory`
+
+Probe `tests/postgres/restored-books.test.ts` › what left after the backup is in the notes: nothing more leaves: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the queue leaves it to somebody to send what may have left
++ actual - expected
+
+  [
++   'gateway AWAIT_DISPATCH',
++   'gateway AWAIT_DISPATCH'
+-   'provisioning AWAIT_RECOVERY',
+-   'provisioning AWAIT_RECOVERY'
+  ]
+```
+
+## U1303 — The notes of one gateway can lift the epoch of all merchants as far as they like
+
+Mirrors the foundation's control: Network boundary: "Database fencing prevents a stale process from committing a new dispatch; it cannot retract bytes already in flight or force a provider to honor an internal epoch.".
+
+Edits:
+
+- `vr_api.check_sends: IF false THEN -- UNSAFE: whatever a gateway has noted`
+
+Probe `tests/postgres/restored-books.test.ts` › only the gateway of the merchant shows its notes: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR422 /an epoch that is far ahead of these books/, but the command succeeded: {"lost":1,"known":false,"show_earlier":true,"authority_epoch":"1","control_version":2,"execution_state":"PAUSED"}
+```
+
+## U1304 — A debit is taken back, and nobody asks about it again
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.withdraw_debits: WHERE false; -- UNSAFE: its evidence stays done`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+Error [KernelError]: approve_order_reconstruction: VR500 debit exec-<id> was taken back, and the books do not show how or for which payment
+```
+
+## U1305 — Of a debit that is taken back only the first message is asked about again
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.withdraw_debits: x.observation_id IN (/* UNSAFE */ SELECT w.first_observation_id FROM vr.withdrawn_debit w WHERE w.proposal_id = p_proposal)`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+-   10,
+    9,
++   9
+  ]
+```
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a report that may still change waits for the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED never tried',
+    'EXECUTED never tried',
+-   'EXECUTED never tried'
+  ]
+```
+
+## U1306 — What says the same is opened before the debit is taken back, and what came meanwhile is not
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.withdraw_debits: UPDATE vr.inbox x SET state = 'OPEN', attempts = 0, tried_at = NULL, code = NULL, message = NULL -- UNSAFE: too early`
+- `vr.withdraw_debits: WHERE false; -- UNSAFE: not once more at the end`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a report that may still change waits for the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED never tried',
+    'EXECUTED never tried',
+-   'EXECUTED never tried'
+  ]
+```
+
+## U1307 — A message counts as known although what it repeats is being taken back
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.follow_observation: v_known := true; -- UNSAFE: the books said so a moment ago`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a report that may still change waits for the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    'EXECUTED never tried',
+    'EXECUTED never tried',
+-   'EXECUTED never tried'
+  ]
+```
+
+## U1308 — Two people lift the stop before the books hold again what was taken back
+
+Mirrors the foundation's control: Validation strategy: "Missing order/config, lost receipt history, key loss and cloud restore remain fail-closed pending approved reconstruction and full drill".
+
+Edits:
+
+- `vr.withdraw_debits: SELECT m.tenant_id, j.book_id, 'RECOVERY_PENDING_DEBIT', m.first_observation_id, m.amount WHERE false -- UNSAFE: no incident`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /a debit that waited for its order is not in the ledger yet \(movement /, got VR423: propose_unfreeze: VR423 the kernel was never asked about evidence of this funding perimeter (observations: 10); it stays frozen until recognize_observation has answered
+```
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a report that may still change waits for the statement: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR423 /a debit that waited for its order is not in the ledger yet \(movement exec-<id>\)/, got VR423: propose_unfreeze: VR423 the kernel was never asked about evidence of this funding perimeter (observations: 1); it stays frozen until recognize_observation has answered
+```
+
+## U1309 — What is disputed again has the key of the journal that was taken back
+
+Mirrors the foundation's control: Safe retry and authority table, provider completed: "Recognize once from trusted query/evidence; reconcile".
+
+Edits:
+
+- `vr.external_debit_exception: THEN /* UNSAFE */ '' ELSE '' END;`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    M200: 8353n,
+    M220: 8n,
+    M230: 620n,
++   P100: 8351n,
+-   P100: 8060n,
+    P120: 8n,
+    P130: 620n,
++   X900: 2n
+-   X900: 293n
+  }
+```
+
+## U1310 — An order comes back beside a debit of it that two people have corrected
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.require_missing_order: false /* UNSAFE: whatever was corrected */`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › what two people have decided about it since stays: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /booked as an unexplained one, and it was corrected or came back since \(exec-<id>\): it is not taken back/, got 23505: approve_order_reconstruction: 23505 duplicate key value violates unique constraint "journal_reversed_once"
+```
+
+## U1311 — An order comes back beside a debit of it that came back itself
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.require_missing_order: false /* UNSAFE: whatever came back */`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › what two people have decided about it since stays: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /booked as an unexplained one, and it was corrected or came back since \(exec-<id>\): it is not taken back/, but the command succeeded: {"state":"UNKNOWN","order_id":"<uuid>","taken_back":[{"amount":"200","movement_ref":"exec-<id>","reversal_journal_id":"<uuid>"}],"instruction_id":"<uuid>","reserve_journal_id":"<uuid>","dispatch_journal_id":"<uuid>"}
+```
+
+## U1312 — A report that finance has rejected keeps an order from coming back
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.require_missing_order: x.debit_journal_id = m.journal_id /* UNSAFE: any report */)`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › what two people have decided about it since stays: **failed**
+
+```text
+Error [KernelError]: approve_order_reconstruction: VR412 a debit of this order was booked as an unexplained one, and it was corrected or came back since (exec-<id>): it is not taken back, and the order beside it would count it twice. A return that is only reported can be rejected first
+```
+
+## U1313 — What is taken back is available again, and the deficit that it had left stays
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.withdraw_debits: v_covers := 0; -- UNSAFE: the deficit is not looked at`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › its money is there for its order again: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    M220: 20n,
+    M230: 10500n,
++   P100: 500n,
+    P120: 20n,
+    P130: 10500n,
++   X901: 500n
+  }
+```
+
+## U1314 — Only the first of several debits is taken back
+
+Mirrors the foundation's control: RB05: "Reconcile every affected funding/obligation position".
+
+Edits:
+
+- `vr.withdraw_debits: EXIT; -- UNSAFE: the others stay`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a debit that was booked as an unexplained one before the recovery: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: the approval says what it takes back
++ actual - expected
+
+  [
+    [
+      'exec-<id>',
+      '1500'
+    ],
+-   [
+-     'fee-<id>',
+-     '12'
+-   ]
+  ]
+```
+
+## U1315 — Every unexplained debit of the account is taken back for one payment
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.unexplained_debits: /* UNSAFE: whatever its name */`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only what has the name that the receipt gives: **failed**
+
+```text
+Error [KernelError]: approve_order_reconstruction: VR500 debit exec-<id> was taken back, and the books do not show how or for which payment
+```
+
+## U1316 — A debit of the same name through another account is taken back
+
+Mirrors the foundation's control: RB05: "Reconstruct missing identities and journals with original recognition keys".
+
+Edits:
+
+- `vr.unexplained_debits: /* UNSAFE: through whatever account */`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only what has the name that the receipt gives: **failed**
+
+```text
+Error [KernelError]: approve_order_reconstruction: 23503 insert or update on table "withdrawn_debit" violates foreign key constraint "withdrawn_debit_tenant_id_book_id_order_id_fkey"
+```
+
+## U1317 — Whoever writes the tables can remove a debit
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.guard_movement: IF TG_OP = 'DELETE' OR /* UNSAFE */ EXISTS (`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only what has the name that the receipt gives: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /external_movement is append-only: DELETE is not permitted/, but the command succeeded: {"command":"DELETE","rowCount":1,"rows":[]}
+```
+
+## U1318 — Whoever writes the tables can say that a debit was taken back
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.assert_withdrawn_debit: RETURN NULL; -- UNSAFE: nobody looks at it`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only what has the name that the receipt gives: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR500 /was taken back, and the books do not show how or for which payment/, but the command succeeded: {"command":"COMMIT","rowCount":null,"rows":[]}
+```
+
+## U1319 — What takes a debit back has the time of the approval
+
+Mirrors the foundation's control: Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and actual recorded time".
+
+Edits:
+
+- `vr.withdraw_debits: ); -- UNSAFE: now`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › only what has the name that the receipt gives: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    later: true,
+    linked: true,
++   same_event: false
+-   same_event: true
+  }
+```
+
+## U1320 — A correction that names a journal that was taken back is approved for the one that holds the debit now
+
+Mirrors the foundation's control: Approval envelope: "Checkers see exact destination, amount, reason and exposure, not a vague 'approve action' screen".
+
+Edits:
+
+- `vr_api.approve_debit_correction: IF false THEN -- UNSAFE: whatever holds it now`
+
+Probe `tests/postgres/order-reconstruction.test.ts` › a correction of it that was proposed before: **failed**
+
+```text
+AssertionError [ERR_ASSERTION]: expected VR412 /taken back after the proposal, and it is in another journal now; propose again/, but the command succeeded: {"amount":"100","outcome":"AMOUNT_MISMATCH","order_id":"<uuid>","order_state":"UNKNOWN","movement_ref":"exec-<id>","corrected_amount":"90","exception_amount":"90","reversal_journal_id":"<uuid>","corrected_journal_id":"<uuid>"}
 ```

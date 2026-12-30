@@ -52,8 +52,9 @@ export const ADD_UP_ORDERS = `
   SELECT o.*, x.last_seq, x.heard_until FROM (${ORDER_DAYS}) o
     LEFT JOIN (${EXECUTION_DAYS}) x ON (x.book_id, x.day, x.direction, 'EXECUTED') = (o.book_id, o.day, o.direction, o.counted_as)`;
 
-/** The requests to players of every account and day (0073) once more from the requests, and from every credit that came for one. */
-export const INTENT_DAYS = `
+/** The requests to players of every account and day (0073) once more from the requests, and from every credit that came for one; `matched`: also
+ *  from those that people took for one and took away again (0075), of which only the last counts. */
+export const intentDays = (matched: boolean): string => `
   SELECT i.tenant_id, i.perimeter_id, i.day, c.counted_as, count(*) AS requests, sum(i.amount) AS amount,
          NULL::bigint AS last_seq, NULL::timestamptz AS heard_until
     FROM (SELECT x.*, (x.created_at AT TIME ZONE 'UTC')::date AS day FROM vr.collection_intent x) i,
@@ -62,12 +63,17 @@ export const INTENT_DAYS = `
                          ('ASKED', i.state IN ('DISPATCH_COMMITTED', 'ACKNOWLEDGED', 'UNKNOWN', 'PAID', 'NOT_PAID', 'CLOSED'))) AS c (counted_as, does)
    WHERE c.does GROUP BY 1, 2, 3, 4
    UNION ALL
-  SELECT i.tenant_id, i.perimeter_id, (i.created_at AT TIME ZONE 'UTC')::date, 'RECEIVED', count(*), sum(c.amount), max(m.db_seq), max(r.received_at)
-    FROM vr.collection_intent i JOIN vr.collection c USING (intent_id) JOIN vr.external_movement m USING (movement_ref)
+  SELECT i.tenant_id, i.perimeter_id, (i.created_at AT TIME ZONE 'UTC')::date, 'RECEIVED',
+         count(*) FILTER (WHERE a.answers), coalesce(sum(c.amount) FILTER (WHERE a.answers), 0), max(m.db_seq), max(r.received_at)
+    FROM vr.collection_intent i
+    JOIN (SELECT intent_id, collection_id, true AS answers FROM vr.collection
+          ${matched ? 'UNION ALL SELECT from_intent_id, collection_id, false FROM vr.collection_match' : ''}) a USING (intent_id)
+    JOIN vr.collection c USING (collection_id) JOIN vr.external_movement m USING (movement_ref)
     JOIN vr.observation r ON r.observation_id = m.first_observation_id
    WHERE c.perimeter_id = i.perimeter_id AND m.perimeter_id = i.perimeter_id GROUP BY 1, 2, 3`;
+/** In a database of the newest version. */
 export const ADD_UP_REQUESTS = `DELETE FROM vr.intent_day; INSERT INTO vr.intent_day
-  (tenant_id, perimeter_id, day, counted_as, requests, amount, last_seq, heard_until) ${INTENT_DAYS}`;
+  (tenant_id, perimeter_id, day, counted_as, requests, amount, last_seq, heard_until) ${intentDays(true)}`;
 
 /** How far the statements of every account are complete (0053), from the statements and their last comparisons alone. */
 export const COMPLETE_STATEMENTS = `

@@ -22,7 +22,7 @@ import {
   type Accepted, type FinancePair, type GatewayWork, type Position, type Proposed,
 } from './harness.ts';
 import {
-  agrees, ask, died, dispatched, exported, hear, link, mulberry32, outcomes, pay, said, statement, unless, workerOf, type Link,
+  agrees, ask, died, dispatched, exported, hear, link, mulberry32, outcomes, pay, said, statement, unless, unordered, workerOf, type Link,
 } from './link.ts';
 
 const ALL = GUARANTEES as Guarantee[];
@@ -679,6 +679,7 @@ describe('a database that is restored from before a payment', () => {
 
     const w = await worldIn(c.w, backup);
     const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    unordered(r);
     for (let i = 0; i < 2; i++) {
       const again = await dispatched(r, sent);
       assert.deepEqual([again.sent, again.state, again.refused?.code], [false, 'DISPATCH_COMMITTED', 'VR412']);
@@ -707,12 +708,72 @@ describe('a database that is restored from before a payment', () => {
 
     const w = await worldIn(c.w, backup);
     const r: Link = { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    unordered(r);
     const again = await dispatched(r, p);
     assert.equal(c.processor.debits(p.provider_execution_id).length, 1, 'the payment left a second time');
     assert.deepEqual([again.sent, again.refused?.code], [false, 'VR412']);
     await hear(r);
     assert.equal((await orderStates(r.db, p.order_id)).order, 'EXECUTED');
     await agrees(r);
+  });
+
+  /** An account with money, and the database that is restored later. The payouts are accepted in between, so the backup lacks them. */
+  const lostPayouts = async (...amounts: string[]) => {
+    const primary = await copyDatabase('vr_primary');
+    const c = await link({ database: primary });
+    c.processor.deposit(10_000n);
+    await hear(c);
+    const ben = await beneficiary(c.w);
+    const backup = await copyDatabase('vr_backup', primary);
+    const calls = amounts.map((amount) => [`idem-${uid()}`, `ref-${uid()}`, c.w.book, amount, '0', ben, 900, null]);
+    const lost: Accepted[] = [];
+    for (const x of calls) lost.push(await c.w.api.call<Accepted>('accept_payout', x));
+    const restored = async (): Promise<Link> => {
+      await dropDatabase(primary);
+      unordered(c);
+      const w = await worldIn(c.w, backup);
+      return { ...c, w, db: adminFor(backup), worker: workerOf(w, c.processor.account) };
+    };
+    return { c, calls, lost, restored, backup };
+  };
+
+  test('nobody began a recovery, and the merchant repeats what the backup lacks: each payout has the names of before and is paid once', async () => {
+    const { c, calls, lost, restored } = await lostPayouts('1000', '700', '400');
+    // Two were sent. Of the second one the sender's notes are lost as well.
+    for (const p of lost.slice(0, 2)) await dispatched(c, p);
+    c.forget(lost[1]!.instruction_id, lost[1]!.provider_execution_id);
+    const r = await restored();
+    const again: Accepted[] = [];
+    for (const x of calls) again.push(await r.w.api.call<Accepted>('accept_payout', x));
+    const sent: Sent[] = [];
+    for (const p of again) sent.push(await dispatched(r, p));
+    assert.equal(c.processor.balance, 7_900n, 'somebody was paid twice');
+    assert.deepEqual(sent.map((x) => [x.sent, x.state]), [[false, 'DISPATCH_COMMITTED'], [true, 'ACKNOWLEDGED'], [true, 'ACKNOWLEDGED']]);
+    await hear(r);
+    assert.deepEqual(await Promise.all(again.map((p) => orderState(p.order_id, r.db))), ['EXECUTED', 'EXECUTED', 'EXECUTED']);
+    assert.deepEqual(again.map((p) => [p.order_id, p.instruction_id, p.provider_execution_id]),
+      lost.map((p) => [p.order_id, p.instruction_id, p.provider_execution_id]));
+    await ask(r);
+    assert.equal((await statement(r)).compared.state, 'MATCHED');
+    await agrees(r);
+  });
+
+  test('the books heard of the debit before the merchant repeats the payout: it is not sent, and nobody tells the merchant to pay again', async () => {
+    const { c, calls: [call], lost: [paid], restored, backup } = await lostPayouts('1000');
+    await dispatched(c, paid!);
+    const r = await restored();
+    assert.deepEqual(outcomes(await hear(r)).filter((x) => x.startsWith('EXECUTED')), ['EXECUTED ACTED']);
+    await rejectsWith(r.w.api.call('accept_payout', call!), 'VR423');
+    const f = await financeFor(r.w.tenant, backup);
+    await approveUnfreeze(f.checkerB, await proposeUnfreeze(r.w));
+    const again = await r.w.api.call<Accepted>('accept_payout', call!);
+    const sent = await dispatched(r, again);
+    assert.equal(c.processor.balance, 9_000n, 'it was paid twice');
+    assert.deepEqual([sent.sent, sent.state, sent.refused?.code], [false, 'PREPARED', 'VR412']);
+    await r.w.api.call('cancel_order', [again.order_id]);
+    const told = await r.w.api.call<{ may_pay_again: boolean; next_action: string; observed: { disputed: string } }>('payment_status', [again.order_id]);
+    assert.deepEqual([told.may_pay_again, told.next_action, told.observed.disputed], [false, 'INVESTIGATE', '1000']);
+    await assertBookIntegrity(r.w.book, r.db);
   });
 });
 

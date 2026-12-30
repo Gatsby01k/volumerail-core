@@ -22,7 +22,7 @@ export const COMMANDS = [
   'accept_collection', 'cancel_collection', 'collection_intent_status', 'payment_figures',
   // gateway
   'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold', 'dispatch_work',
-  'dispatch_collection', 'record_collection_outcome', 'expire_collection', 'collection_work',
+  'dispatch_collection', 'record_collection_outcome', 'expire_collection', 'collection_work', 'check_sends',
   // evidence
   'record_observation', 'record_observations', 'record_statement',
   // reconciliation
@@ -39,6 +39,7 @@ export const COMMANDS = [
   // finance
   'record_founder_funding', 'issue_service_invoice', 'record_invoice_payment', 'propose_invoice_reversal',
   'approve_invoice_reversal', 'propose_prefund_correction', 'approve_prefund_correction',
+  'propose_collection_match', 'approve_collection_match',
   'propose_settlement_destination', 'approve_settlement_destination', 'approve_resume', 'approve_unfreeze',
   'approve_payout_limits', 'propose_settlement_batch', 'approve_settlement_batch', 'reject_settlement_batch',
   'reject_proposal', 'withdraw_finance_proposal', 'cancel_settlement_batch', 'propose_order_reconstruction',

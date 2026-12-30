@@ -26,7 +26,8 @@ const READABLE_COLUMNS_SQL = `
 interface Readable { table: string; columns: string[] }
 interface Identity { table: string; column: string }
 
-const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'collection_intent', 'journal', 'notification_channel',
+const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'collection_intent', 'journal', 'lost_send',
+                  'notification_channel',
                   'observation', 'payment_reversal', 'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
                   'send_exchange', 'settlement_batch', 'settlement_destination', 'statement', 'statement_comparison'];
 /** Service logins read delivery attempts too, which the merchant-facing group does not read at all. */
@@ -82,7 +83,7 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
  *  finance person cancels one that two people approved, operations revokes the destination, the tenant is
  *  paused and resumed by two people, two people raise the book's payout limits, the notifications worker
  *  delivers the tenant's events, operations closes a request that no player answered, the processor's statement
- *  is recorded and compared, and operations disables a channel. */
+ *  is recorded and compared, and operations disables a channel. At last its gateway shows a send that the books lack. */
 async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType<typeof financeFor>>;
                                        checker: { login: string; person: string };
                                        canceller: { login: string; person: string } }> {
@@ -141,6 +142,7 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   // It lacks all of this, so the account stops.
   await compareStatement(w, await exportStatement(w, []));
   await w.ops.call('disable_notification_channel', [hooks.channel_id, 'the merchant moved to a new endpoint']);
+  await w.gateway.call('check_sends', [w.perimeter, JSON.stringify([{ kind: 'PAYMENT', id: crypto.randomUUID(), epoch: '1' }])]);
   return { w, fin, checker: { login: checker.login, person: checkerPerson },
            canceller: { login: canceller.login, person: cancellerPerson } };
 }

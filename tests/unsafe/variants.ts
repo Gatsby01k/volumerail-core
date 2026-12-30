@@ -160,6 +160,7 @@ const T = {
   lists: 'tests/postgres/merchant-lists.test.ts', named: 'tests/postgres/find-payments.test.ts',
   intents: 'tests/postgres/collection-intents.test.ts', requestWork: 'tests/postgres/collection-work.test.ts',
   players: 'tests/postgres/asking-players.test.ts', unanswered: 'tests/postgres/closed-requests.test.ts',
+  matched: 'tests/postgres/matched-payments.test.ts', restored: 'tests/postgres/restored-books.test.ts',
 } as const;
 
 const MODEL: Probe = { file: T.model, test: 'match the abstract model step by step' };
@@ -362,6 +363,12 @@ const CREATION_RACE = { file: T.accessEvents, test: 'a tenant or a perimeter in 
 const PROPOSE_RECONSTRUCTION =
   'vr_api.propose_order_reconstruction(uuid,text,text,text,text,text,text,text,text,integer,uuid)';
 const APPROVE_RECONSTRUCTION = 'vr_api.approve_order_reconstruction(uuid,text)';
+const TAKE_BACK = 'vr.withdraw_debits(uuid,vr.recovery_receipt)';
+const UNEXPLAINED = 'vr.unexplained_debits(vr.recovery_receipt)';
+const MISSING_ORDER = 'vr.require_missing_order(vr.recovery_receipt)';
+const DEBIT_EXCEPTION = 'vr.external_debit_exception(uuid,uuid,numeric,text,text,uuid,uuid,timestamptz)';
+const LINKED_CORRECTION = 'Posting: "Correction means a linked reversing journal and corrected journal; both retain original event time and '
+                        + 'actual recorded time"';
 const RECONSTRUCTION_DIGEST = 'vr.reconstruction_digest(vr.approval_proposal)';
 const AWAIT_RECONSTRUCTION = 'vr.await_reconstruction(vr.book,vr.observation)';
 const RECOGNIZE_EXECUTION = 'vr_api.recognize_execution(uuid)';
@@ -373,6 +380,10 @@ const RESTED_ON = { file: T.orderReconstruction, test: 'what the order rested on
 const WAITS = { file: T.orderReconstruction, test: 'a debit waits while its order may come back' };
 const EXACT = { file: T.orderReconstruction, test: 'the perimeter is unfrozen when the ledger holds exactly what each receipt' };
 const BOOKED = { file: T.orderReconstruction, test: 'a debit that was booked as an unexplained one before the recovery' };
+const MONEY_BACK = { file: T.orderReconstruction, test: 'its money is there for its order again' };
+const DECIDED_SINCE = { file: T.orderReconstruction, test: 'what two people have decided about it since stays' };
+const ONLY_ITS_NAME = { file: T.orderReconstruction, test: 'only what has the name that the receipt gives' };
+const STATEMENT_MEANWHILE = { file: T.orderReconstruction, test: 'a report that may still change waits for the statement' };
 const RECONSTRUCTION_RACE = { file: T.orderReconstruction, test: 'evidence and an approval at the same time cannot miss each other' };
 const MISSING_FACTS = 'Recovery targets: "recovery may require reconstructing missing facts from provider statements, '
                     + 'merchant records and immutable dispatch receipts"';
@@ -749,6 +760,7 @@ const OPERATIONS_HOME = 'Product architecture: "Operations home is a work queue 
                       + 'then deadline"; "Every item has an owner, amount/currency, source, evidence age, next safe action and escalation time"';
 const STEP_OF_PAYMENT = 'vr.next_step(vr.payment_order,vr.execution_instruction,vr.reservation,vr.book,text,timestamp with time zone)';
 const WAITING_PAYMENTS = 'vr.waiting_payments(vr.tenant,vr.book,timestamp with time zone,interval,interval,boolean)';
+const OPEN_SINCE = 'EXISTS (SELECT 1 FROM vr.recovery y WHERE y.completed_at IS NULL AND y.recovery_epoch > i.authorization_epoch)';
 const WAITING_MONEY = 'vr.waiting_money(vr.book,timestamp with time zone,interval)';
 const WAITING_CASES = 'vr.waiting_cases(vr.tenant,vr.book,timestamp with time zone,interval)';
 const WORK_OF_BOOK = 'vr.work_of_book(vr.tenant,vr.book,timestamp with time zone,interval,interval,integer)';
@@ -786,8 +798,8 @@ const TAKEN_WITHOUT_REASON = { file: T.position, test: 'money that the processor
 const EACH_REASON = { file: T.position, test: 'each reason by itself, as the command that is refused says it' };
 const BEFORE_THE_FIRST = { file: T.position, test: 'nobody has confirmed anything before the first complete statement' };
 const AS_OLD_AS_THE_LAST = { file: T.position, test: 'it is as old as the last statement that follows the others without a hole' };
-// What waits for a merchant (0060).
-const MERCHANT_WORK = 'db/migrations/0060_merchant_work.sql';
+// What waits for a merchant (0060), as 0077 writes it.
+const MERCHANT_WORK = 'db/migrations/0077_restore_noticed.sql';
 /** Since 0062 what waits for a merchant names what came back of a settlement: that function is written again there. */
 const WORK_WITH_RETURNS = 'db/migrations/0062_returned_settlement.sql';
 const MERCHANT_LIST = 'vr.merchant_work_of_book(vr.tenant,vr.book,timestamp with time zone,integer)';
@@ -1001,6 +1013,14 @@ const NOT_SENT_IN_TIME = { file: T.players, test: 'a sender dies before it has a
 const TIME_ENDS = { file: T.players, test: 'time ends a request that nobody has sent' };
 const BY_ITS_NAME = { file: T.worker, test: 'each question goes to the processor under the name that it knows' };
 const ENDS_OF_A_REQUEST = { file: T.adapter, test: 'PAID, DECLINED and EXPIRED are the only ends of a request to a player' };
+// The names of a payment and of a request follow from the merchant's reference (0076).
+const NAMES_OF_REQUEST = `VALUES (vr.lasting_name('request', c.tenant_id, p_merchant_ref), v_name,`;
+const ASKED_AGAIN_AFTER_RESTORE = { file: T.players, test: 'the merchant asks again for what the backup does not have' };
+const PAID_BEFORE_ASKED_AGAIN = { file: T.players, test: 'the processor names the payments before the merchant asks again' };
+const PAYOUT_ASKED_AGAIN = { file: T.processor, test: 'the merchant repeats what the backup lacks: each payout has the names of before' };
+const GIVEN_AWAY_MEANWHILE = { file: T.matched, test: 'two people give a payment to another request while the merchant repeats the one' };
+const NO_NEW_IDENTITY = 'Safe retry and authority table, for an unknown request outcome: "Query status; optionally resend identical payload/identity within '
+  + 'verified contract window"; its forbidden action: "New ID, new beneficiary, new processor or refreshed amount".';
 const NAMES_THE_PLAYER = { file: T.adapter, test: 'a request to a player names the player and until when' };
 const NOT_FOR_THIS_ONE = { file: T.adapter, test: 'a payment that was written for another integration or in another currency does not leave' };
 // What players were asked for is listed, found and counted by day (0073).
@@ -1070,6 +1090,42 @@ const MAY_BE_TAKEN_BACK = { file: T.unanswered, test: 'after a refusal that the 
 const LATE_REQUESTS = { file: T.unanswered, test: 'that nobody ends it or answers it is told as everything else that waits too long' };
 const EACH_ACCOUNT = { file: T.unanswered, test: 'each account of a merchant shows its own requests' };
 const BEFORE_A_RESTORE = { file: T.unanswered, test: 'waits for an answer although the books take it for unsent' };
+// Two people say which request a payment answers (0075).
+const MATCH_DIFFERS = 'vr.match_differs(vr.collection,uuid)';
+const UNANSWERABLE = 'vr.unanswerable(vr.collection_intent,timestamptz)';
+const MAY_BE_ANSWERED = 'vr.may_be_answered(vr.collection,timestamptz,integer)';
+const NO_LONGER_PAID = 'vr.no_longer_paid_by(vr.collection_intent,uuid)';
+const PROPOSE_MATCH = 'vr_api.propose_collection_match(uuid,uuid,text[],text,integer)';
+const APPROVE_MATCH = 'vr_api.approve_collection_match(uuid,text)';
+const ASSERT_MATCHED = 'vr.assert_matched()';
+const ASSERT_PAID = 'vr.assert_paid()';
+const MATCHES_MIGRATION = 'db/migrations/0075_matched_by_people.sql';
+const MANUAL_MATCH = 'Workflows, reconciliation: "Manual match requires amount/currency/account/reference evidence; correction needs separate approval"';
+const SAFE_ALLOCATION = 'Workflows, collection: "Reusing intent after late payment requires safe allocation"';
+const WAITS_FOR_TWO = { file: T.matched, test: 'a payment that names no request waits for them if its payer was asked' };
+const OFFERED = { file: T.matched, test: 'it says which requests the payment may answer' };
+const SAID_DIFFERS = { file: T.matched, test: 'what differs from what the player was asked for has to be said' };
+const CANNOT_SAY = { file: T.matched, test: 'what people cannot say' };
+const ROOM_LEFT = { file: T.matched, test: 'a refusal that is not known to be final leaves room for the payment after all' };
+const ANSWERS_NOTHING = { file: T.matched, test: 'they may also say that it answers nothing' };
+const TAKEN_AWAY = { file: T.matched, test: 'two people take back what two people have said' };
+const MOVES = { file: T.matched, test: 'a payment moves from one request to another, also of another day' };
+const LATER_MESSAGE = { file: T.matched, test: 'a message of the processor that comes later agrees' };
+const BEGINS_AGAIN = { file: T.matched, test: 'what changes between the two people makes the first one begin again' };
+const MESSAGE_AND_CHECKER = { file: T.matched, test: 'the second person and the message that names the request at the same time' };
+const LATE_MATCHES = { file: T.matched, test: 'that nobody says it is told as everything else that waits too long' };
+const MATCHED_ONLY = { file: T.matched, test: 'a payment changes its request only as two people have matched it' };
+const UNSENT_IN_BOOKS = { file: T.matched, test: 'may answer a request that the books take for unsent' };
+const LOOKED_UP_BY_PAYER = { file: T.boundedReads, test: 'which request a payment answers is looked up by its payer' };
+const WAITS_SINCE_BEFORE = { file: T.migrations, test: '0075 applies over payments with and without a request' };
+const CHECK_SENDS = 'vr_api.check_sends(uuid,jsonb)';
+const NOTHING_MORE_LEAVES = { file: T.restored, test: 'what left after the backup is in the notes: nothing more leaves' };
+const NOT_SENT_BY_THESE = { file: T.restored, test: 'what was not sent by these books is lost' };
+const MAKES_UP = { file: T.restored, test: 'another epoch alone does not, nor an inventory without the receipt of the payment' };
+const MANY_RECEIPTS = { file: T.restored, test: 'among many receipts that of a payment is looked up' };
+const FURTHER_BACK = { file: T.restored, test: 'more has left since the backup than the notes show at a time' };
+const MADE_UP_FOR = 'vr.made_up_for(uuid,text,uuid,bigint)';
+const HANDED_OUT = 'vr.handed_out(uuid,text,uuid)';
 
 // The report about one month of a merchant's payments. It reads files and no database.
 const MONTH = {
@@ -3314,8 +3370,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     property: 'The merchant learns of an ordinary pause while it lasts',
     edits: [{
       kind: 'function', fn: AWAITS_RESUME,
-      find: '     AND coalesce((SELECT max(r.recovery_epoch) FROM vr.recovery r)',
-      replace: '     -- UNSAFE: a pause is enough\n      OR coalesce((SELECT max(r.recovery_epoch) FROM vr.recovery r)',
+      find: '     AND (coalesce((SELECT max(r.recovery_epoch) FROM vr.recovery r)',
+      replace: '     -- UNSAFE: a pause is enough\n      OR (coalesce((SELECT max(r.recovery_epoch) FROM vr.recovery r)',
     }],
     probes: [NOTHING_SENT],
     expect: 'killed',
@@ -3942,10 +3998,9 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     property: 'A debit is counted once: its order does not come back beside the exception that already holds it',
     foundation: 'RB05: "Reconcile every affected funding/obligation position"',
     edits: [{
-      kind: 'function', fn: 'vr.require_missing_order(vr.recovery_receipt)',
-      find: '  IF EXISTS (SELECT 1 FROM vr.external_movement m JOIN vr.observation o ON o.observation_id = m.first_observation_id',
-      replace: '  -- UNSAFE: a debit booked as an exception is counted again by its order\n'
-             + '  IF false AND EXISTS (SELECT 1 FROM vr.external_movement m JOIN vr.observation o ON o.observation_id = m.first_observation_id',
+      kind: 'function', fn: APPROVE_RECONSTRUCTION,
+      find: '  PERFORM vr.withdraw_debits(p.proposal_id, r);',
+      replace: '  -- UNSAFE: a debit booked as an exception is counted again by its order',
     }],
     probes: [BOOKED],
     expect: 'killed',
@@ -8996,7 +9051,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: BLIND_RESEND,
     edits: [{
       kind: 'source', file: SENDER,
-      find: `    if (!await store.useKey(id, last.key)) return await now(false);
+      find: `    if (!await store.useKey(id, last.key, as)) return await now(false);
     await after('key used');
 `,
       replace: `    // UNSAFE: the key is marked when the request has left
@@ -9006,7 +9061,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
       find: `    await after('submitted');
 `,
       replace: `    await after('submitted');
-    await store.useKey(id, last.key);
+    await store.useKey(id, last.key, as);
 `,
     }],
     probes: [DIES_ONCE],
@@ -9263,8 +9318,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: STALE_PROCESS,
     edits: [{
       kind: 'source', file: SENDER,
-      find: 'if (!await store.useKey(id, last.key)) return await now(false);',
-      replace: 'await store.useKey(id, last.key); // UNSAFE: the kernel gave it to us',
+      find: 'if (!await store.useKey(id, last.key, as)) return await now(false);',
+      replace: 'await store.useKey(id, last.key, as); // UNSAFE: the kernel gave it to us',
     }],
     probes: [TWO_SENDERS],
     expect: 'killed',
@@ -9913,8 +9968,8 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     }],
     probes: [EVIDENCE_MEANWHILE, BOOKED],
     expect: 'held',
-    heldBy: 'an instruction keeps the name that the processor knows it by, and an order whose debit is booked as an unexplained one '
-          + 'is not reconstructed (0036), so what names the same execution names the same payment',
+    heldBy: 'an instruction keeps the name that the processor knows it by, and what is booked as an unexplained debit is taken back '
+          + 'before its order comes back (0078), so what names the same execution names the same payment',
   },
   {
     id: 'U701',
@@ -10494,7 +10549,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     foundation: OPERATIONS_HOME,
     edits: [{
       kind: 'function', fn: WAITING_PAYMENTS,
-      find: 'vr.restored_pending_inventory(i.authorization_epoch) AS inventory',
+      find: `e.due OR ${OPEN_SINCE} AS inventory`,
       replace: 'false /* UNSAFE */ AS inventory',
     }],
     probes: [BEFORE_THE_RESTORE],
@@ -10680,8 +10735,7 @@ const LISTED_TO_0070: UnsafeVariant[] = [
     edits: [{
       kind: 'function', fn: FOLLOW,
       find: `  INSERT INTO vr.inbox (observation_id, tenant_id, perimeter_id, received_at, state)
-  VALUES (NEW.observation_id, NEW.tenant_id, NEW.perimeter_id, NEW.received_at,
-          CASE WHEN vr.books_say_so(NEW) THEN 'DONE' ELSE 'OPEN' END);
+  VALUES (NEW.observation_id, NEW.tenant_id, NEW.perimeter_id, NEW.received_at, CASE WHEN v_known THEN 'DONE' ELSE 'OPEN' END);
 `,
       replace: `  -- UNSAFE: the observation is kept, that is enough
 `,
@@ -15168,8 +15222,8 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     property: 'After a restore nobody takes a request for unsent because the restored books do not know of the send',
     edits: [{
       kind: 'function', fn: CANCEL_COLLECTION,
-      find: `IF x.state <> 'ACCEPTED' OR x.authorization_epoch <> v_epoch THEN`,
-      replace: `IF x.state <> 'ACCEPTED' /* UNSAFE */ THEN`,
+      find: `IF x.state <> 'ACCEPTED' OR x.authorization_epoch <> v_epoch OR vr.recovery_due(c.tenant_id) THEN`,
+      replace: `IF x.state <> 'ACCEPTED' /* UNSAFE */ OR vr.recovery_due(c.tenant_id) THEN`,
     }],
     probes: [ASKED_BEFORE_RESTORE],
     expect: 'killed',
@@ -15218,12 +15272,10 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: PAY_IN,
     edits: [{
       kind: 'function', fn: ANSWERS_INTENT,
-      find: `  IF NOT FOUND THEN
-    RETURN NULL;
-  END IF;`,
-      replace: `  IF NOT FOUND THEN
+      find: `  IF v_named IS NULL OR v_named = v_answers THEN`,
+      replace: `  IF v_named IS NULL AND o.provider_execution_id IS NOT NULL THEN
     RAISE EXCEPTION USING ERRCODE = 'VR412', MESSAGE = 'UNSAFE: an unknown request';
-  END IF;`,
+  ELSIF v_named IS NULL OR v_named = v_answers THEN`,
     }],
     probes: [NAMES_NO_REQUEST],
     expect: 'killed',
@@ -15235,8 +15287,8 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: PAY_IN,
     edits: [{
       kind: 'function', fn: ANSWERS_INTENT,
-      find: `IF v_answers <> x.intent_id THEN`,
-      replace: `IF false /* UNSAFE */ THEN`,
+      find: `ELSIF v_answers IS NOT NULL THEN`,
+      replace: `ELSIF false /* UNSAFE */ THEN`,
     }],
     probes: [NAMES_NO_REQUEST],
     expect: 'killed',
@@ -16067,7 +16119,7 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: NOTHING_REMOVED,
     edits: [{
       kind: 'function', fn: COUNT_RECEIVED,
-      find: `CASE WHEN OLD.intent_id IS NULL THEN 1 ELSE 0 END`,
+      find: `CASE WHEN v_before IS NULL THEN 1 ELSE 0 END`,
       replace: `0 /* UNSAFE */`,
     }],
     probes: [EVERY_REQUEST],
@@ -16080,8 +16132,8 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: NOTHING_REMOVED,
     edits: [{
       kind: 'function', fn: COUNT_RECEIVED,
-      find: `SELECT vr.utc_day(x.created_at) INTO STRICT v_day`,
-      replace: `SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day`,
+      find: `SELECT vr.utc_day(x.created_at) INTO STRICT v_day FROM vr.collection_intent x WHERE x.intent_id = NEW.intent_id`,
+      replace: `SELECT vr.utc_day(clock_timestamp()) /* UNSAFE */ INTO STRICT v_day FROM vr.collection_intent x WHERE x.intent_id = NEW.intent_id`,
     }],
     probes: [REQUEST_DAY],
     expect: 'killed',
@@ -16093,7 +16145,7 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     foundation: NOTHING_REMOVED,
     edits: [{
       kind: 'function', fn: COUNT_RECEIVED,
-      find: ` - CASE WHEN OLD.intent_id IS NULL THEN 0 ELSE OLD.amount END`,
+      find: ` - coalesce(v_before, 0)`,
       replace: ` /* UNSAFE */`,
     }],
     probes: [REQUEST_CORRECTED],
@@ -16436,6 +16488,1252 @@ const LISTED_SINCE_0071: UnsafeVariant[] = [
     probes: [NO_IDENTITY_READ],
     expect: 'killed',
   },
+  {
+    id: 'U1218',
+    title: 'One person matches a payment and a request alone',
+    property: 'Nobody approves what they have proposed',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: APPROVE_MATCH,
+      find: `IF c.person_id = p.maker_person_id THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [WAITS_FOR_TWO],
+    expect: 'held',
+    heldBy: TABLE_RULE_HOLDS,
+  },
+  {
+    id: 'U1220',
+    title: 'A payment that names no request waits for nobody',
+    property: 'What a player paid after being asked for it is not left without an answer',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_COLLECTION,
+      find: `IF v_intent IS NULL AND EXISTS (`,
+      replace: `IF false /* UNSAFE */ AND EXISTS (`,
+    }],
+    probes: [WAITS_FOR_TWO],
+    expect: 'killed',
+  },
+  {
+    id: 'U1221',
+    title: 'Every payment without a request waits for finance',
+    property: 'A payment of somebody who was asked for nothing is no work',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_COLLECTION,
+      find: `IF v_intent IS NULL AND EXISTS (SELECT 1 FROM vr.may_be_answered(v_col, o.received_at, 1)) THEN`,
+      replace: `IF v_intent IS NULL /* UNSAFE */ THEN`,
+    }],
+    probes: [OFFERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1222',
+    title: 'What people see first is the newest request, whatever it was for',
+    property: 'The requests that were for the same amount come first',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: MAY_BE_ANSWERED,
+      find: `ORDER BY i.amount = (c).amount DESC, i.created_at DESC`,
+      replace: `ORDER BY i.created_at DESC /* UNSAFE */`,
+    }],
+    probes: [OFFERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1223',
+    title: 'A payment is said to be able to answer a request of long ago',
+    property: 'What is shown is what the player was asked for lately',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: MAY_BE_ANSWERED,
+      find: `AND y.created_at > p_heard - interval '8 days'`,
+      replace: `/* UNSAFE */`,
+    }, {
+      kind: 'function', fn: MAY_BE_ANSWERED,
+      find: `i.open_until > p_heard - interval '7 days' AND`,
+      replace: `/* UNSAFE */`,
+    }],
+    probes: [OFFERED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1224',
+    title: 'That a proposal waits for the second person is not shown',
+    property: 'The next step of an item is the one that somebody can take',
+    foundation: EVERY_ITEM,
+    edits: [{
+      kind: 'function', fn: WAITING_REQUESTS,
+      find: `p.action = 'COLLECTION_MATCH' AND p.collection_id = c.collection_id`,
+      replace: `false /* UNSAFE */`,
+    }],
+    probes: [WAITS_FOR_TWO, LATE_MATCHES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1225',
+    title: 'A match does not say that another amount came, or from somebody else',
+    property: 'The second person approves what differs, and not only that there is a match',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: PROPOSE_MATCH,
+      find: `IF NOT (coalesce(p_differs, '{}') <@ p.match_differs AND p.match_differs <@ coalesce(p_differs, '{}')) THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [SAID_DIFFERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1226',
+    title: 'A match says that something differs, and nothing does',
+    property: 'What a proposal says of the payment is true',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: PROPOSE_MATCH,
+      find: `IF NOT (coalesce(p_differs, '{}') <@ p.match_differs AND p.match_differs <@ coalesce(p_differs, '{}')) THEN`,
+      replace: `IF NOT (p.match_differs <@ coalesce(p_differs, '{}')) /* UNSAFE */ THEN`,
+    }],
+    probes: [SAID_DIFFERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1227',
+    title: 'Nobody has to say that somebody else has paid',
+    property: 'A match names the account from which the money came if it is not the one that was asked',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: MATCH_DIFFERS,
+      find: `CASE WHEN r.strangers OR c.payer_ref <> x.payer_ref THEN 'PAYER' END`,
+      replace: `CASE WHEN r.strangers /* UNSAFE */ THEN 'PAYER' END`,
+    }],
+    probes: [SAID_DIFFERS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1228',
+    title: 'People say something else of a payment than the processor',
+    property: 'What the processor has said of a payment people do not change',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: MATCH_DIFFERS,
+      find: `IF EXISTS (SELECT 1 FROM vr.collection_intent i JOIN vr.observation o`,
+      replace: `IF false /* UNSAFE */ AND EXISTS (SELECT 1 FROM vr.collection_intent i JOIN vr.observation o`,
+    }],
+    probes: [CANNOT_SAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1229',
+    title: 'A payment is matched with a request that nobody has sent',
+    property: 'Whoever was not asked has not answered',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: UNANSWERABLE,
+      find: `WHEN x.state IN ('CANCELLED', 'NOT_ASKED') OR x.state = 'ACCEPTED' AND x.authorization_epoch = (SELECT e.current_epoch FROM vr.authority_epoch e)`,
+      replace: `WHEN false /* UNSAFE */`,
+    }],
+    probes: [CANNOT_SAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1230',
+    title: 'After a restore no payment answers a request that the lost database may have sent',
+    property: 'What may have been sent may have been answered',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: UNANSWERABLE,
+      find: `OR x.state = 'ACCEPTED' AND x.authorization_epoch = (SELECT e.current_epoch FROM vr.authority_epoch e)`,
+      replace: `OR x.state = 'ACCEPTED' /* UNSAFE */`,
+    }],
+    probes: [UNSENT_IN_BOOKS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1231',
+    title: 'A payment answers a request that was made after it',
+    property: 'A payment that came before the player was asked answers something else',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: UNANSWERABLE,
+      find: `WHEN p_heard < coalesce((SELECT min(e.authorized_at) FROM vr.collection_send e WHERE e.intent_id = x.intent_id), x.created_at)`,
+      replace: `WHEN false /* UNSAFE */`,
+    }],
+    probes: [CANNOT_SAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1232',
+    title: 'A payment answers a request that the processor has refused for good',
+    property: 'What the processor refuses for good it does not execute later',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: UNANSWERABLE,
+      find: `WHEN x.state = 'NOT_PAID' AND vr.refusal_is_final(x)`,
+      replace: `WHEN false /* UNSAFE */`,
+    }],
+    probes: [CANNOT_SAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1233',
+    title: 'No payment answers a request that the processor may still execute',
+    property: 'Only a final refusal keeps a payment away from its request',
+    foundation: EXPIRED_SCREEN,
+    edits: [{
+      kind: 'function', fn: UNANSWERABLE,
+      find: `WHEN x.state = 'NOT_PAID' AND vr.refusal_is_final(x)`,
+      replace: `WHEN x.state = 'NOT_PAID' /* UNSAFE */`,
+    }],
+    probes: [ROOM_LEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1234',
+    title: 'A payment to one account answers a request for another',
+    property: 'A payment and its request are in one account, and so in one currency',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: MATCH_DIFFERS,
+      find: `ELSIF x.perimeter_id <> c.perimeter_id THEN`,
+      replace: `ELSIF false /* UNSAFE */ THEN`,
+    }],
+    probes: [CANNOT_SAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1235',
+    title: 'What is approved is not what differs by now',
+    property: 'The second person approves what the payments of the request come to when they approve',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: APPROVE_MATCH,
+      find: `IF vr.match_differs(v_col, p.intent_id) <> p.match_differs THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [BEGINS_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1236',
+    title: 'A payment that was corrected or matched since is matched by an older proposal',
+    property: 'Only the payment that was proposed is matched',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: APPROVE_MATCH,
+      find: `IF v_col.intent_id IS DISTINCT FROM p.from_intent_id OR v_col.amount <> p.amount THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [BEGINS_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1237',
+    title: 'The second person does not wait for the message that names the request',
+    property: 'Whoever gives a payment its request holds the account',
+    foundation: RECHECKED,
+    edits: [{
+      kind: 'function', fn: APPROVE_MATCH,
+      find: `v_col := vr.lock_collection(c.tenant_id, p.collection_id);`,
+      replace: `SELECT * INTO v_col FROM vr.collection x WHERE x.collection_id = p.collection_id; -- UNSAFE`,
+    }],
+    probes: [MESSAGE_AND_CHECKER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1238',
+    title: 'A request stays paid when its payment is taken away',
+    property: 'A request is paid exactly if a payment answers it',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: NO_LONGER_PAID,
+      find: `WHEN EXISTS (SELECT 1 FROM vr.collection y WHERE y.intent_id = x.intent_id) THEN 'PAID'`,
+      replace: `WHEN true /* UNSAFE */ THEN 'PAID'`,
+    }],
+    probes: [TAKEN_AWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1239',
+    title: 'A request stays paid when its payment is taken away, and nothing at COMMIT notices',
+    property: 'A request is paid exactly if a payment answers it',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: NO_LONGER_PAID,
+      find: `WHEN EXISTS (SELECT 1 FROM vr.collection y WHERE y.intent_id = x.intent_id) THEN 'PAID'`,
+      replace: `WHEN true /* UNSAFE */ THEN 'PAID'`,
+    }, {
+      kind: 'function', fn: ASSERT_PAID,
+      find: `IF (v_state = 'PAID') <> EXISTS (`,
+      replace: `IF false /* UNSAFE */ AND (v_state = 'PAID') <> EXISTS (`,
+    }],
+    probes: [TAKEN_AWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1240',
+    title: 'Without the payment nobody remembers that the processor had refused',
+    property: 'A request without its payment is what is known of it',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: NO_LONGER_PAID,
+      find: `AND o.assertion = 'NO_EXECUTION' AND n.state = 'DONE') THEN 'NOT_PAID'`,
+      replace: `AND o.assertion = 'NO_EXECUTION' AND false /* UNSAFE */) THEN 'NOT_PAID'`,
+    }],
+    probes: [ROOM_LEFT],
+    expect: 'killed',
+  },
+  {
+    id: 'U1241',
+    title: 'Without the payment nobody remembers that people had stopped looking',
+    property: 'A request without its payment is what is known of it',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: NO_LONGER_PAID,
+      find: `WHEN x.closed_at IS NOT NULL THEN 'CLOSED'`,
+      replace: `WHEN false /* UNSAFE */ THEN 'CLOSED'`,
+    }],
+    probes: [TAKEN_AWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1242',
+    title: 'The merchant is not told that a request is no longer paid',
+    property: 'What the merchant was told and is no longer true it is told again',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: NO_LONGER_PAID,
+      find: `PERFORM vr.emit(x.tenant_id, 'collection_intent.payment_withdrawn', 'collection_intent', x.intent_id,
+                  jsonb_build_object('intent_id', x.intent_id, 'state', v_state, 'collection_id', p_collection));`,
+      replace: `-- UNSAFE: nobody is told`,
+    }],
+    probes: [TAKEN_AWAY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1243',
+    title: 'What people took away from the requests of a day still counts there',
+    property: 'Every day counts what came for its requests, once',
+    foundation: NOTHING_REMOVED,
+    edits: [{
+      kind: 'function', fn: COUNT_RECEIVED,
+      find: `IF OLD.intent_id IS NOT NULL THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [MOVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1244',
+    title: 'A message that names nothing is told that the payment answers nothing',
+    property: 'Whoever asks about a payment is told what it answers by now',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: ANSWERS_INTENT,
+      find: `  IF v_named IS NULL OR v_named = v_answers THEN
+    RETURN v_answers;`,
+      replace: `  IF v_named IS NULL OR v_named = v_answers THEN
+    RETURN v_named; -- UNSAFE`,
+    }],
+    probes: [LATER_MESSAGE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1245',
+    title: 'Whoever writes the books takes a payment away from its request',
+    property: 'A payment changes its request only as two people have matched it',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: ASSERT_MATCHED,
+      find: `IF NOT FOUND OR v_answers IS DISTINCT FROM v_said THEN`,
+      replace: `IF false /* UNSAFE */ THEN`,
+    }],
+    probes: [MATCHED_ONLY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1246',
+    title: 'Whoever writes the books calls a request paid that no payment answers',
+    property: 'A request is paid exactly if a payment answers it',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: ASSERT_PAID,
+      find: `IF (v_state = 'PAID') <> EXISTS (`,
+      replace: `IF false /* UNSAFE */ AND (v_state = 'PAID') <> EXISTS (`,
+    }],
+    probes: [MATCHED_ONLY],
+    expect: 'killed',
+  },
+  {
+    id: 'U1247',
+    title: 'The payments of before that may answer a request wait for nobody',
+    property: 'What came before is matched as what comes now',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'source', file: MATCHES_MIGRATION,
+      find: `UPDATE vr.collection c SET may_answer = true
+ WHERE c.intent_id IS NULL AND`,
+      replace: `UPDATE vr.collection c SET may_answer = true
+ WHERE false /* UNSAFE */ AND`,
+    }],
+    probes: [WAITS_SINCE_BEFORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1248',
+    title: 'What waits for two people is looked for among all payments of the account',
+    property: 'What a command reads does not grow with what its merchant has done before',
+    edits: [{ kind: 'index', index: 'vr.collection_unmatched' }],
+    probes: [LOOKED_UP_BY_PAYER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1249',
+    title: 'What a payer was asked for is looked for among all requests of the account',
+    property: 'What a command reads does not grow with what its merchant has done before',
+    edits: [{ kind: 'index', index: 'vr.collection_intent_payer' }],
+    probes: [LOOKED_UP_BY_PAYER],
+    expect: 'killed',
+  },
+  {
+    id: 'U1250',
+    title: 'Which of two matches of a payment is the last one, the clock decides',
+    property: 'What two people have said last counts',
+    foundation: MANUAL_MATCH,
+    edits: [{ kind: 'function', fn: 'vr.assert_matched()', find: 'ORDER BY y.db_seq DESC', replace: 'ORDER BY y.matched_at DESC /* UNSAFE */' }],
+    probes: [{ file: T.matched, test: 'a payment moves from one request to another' }],
+    expect: 'killed',
+  },
+  // What a merchant asks for keeps its names through a restore (0076).
+  {
+    id: 'U1251',
+    title: 'A request to a player gets other names after a restore',
+    property: 'Nobody is asked twice for one payment, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION, find: NAMES_OF_REQUEST,
+      replace: 'VALUES (gen_random_uuid(), gen_random_uuid(), /* UNSAFE: the names of 0071 */',
+    }],
+    probes: [ASKED_AGAIN_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1252',
+    title: 'After a restore the processor knows a request to a player under another name than these books',
+    property: 'Nobody is asked twice for one payment, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION, find: NAMES_OF_REQUEST,
+      replace: `VALUES (vr.lasting_name('request', c.tenant_id, p_merchant_ref), gen_random_uuid(), /* UNSAFE */`,
+    }],
+    probes: [ASKED_AGAIN_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1253',
+    title: 'The names of a request follow from the key of the call and not from the reference',
+    property: 'Nobody is asked twice for one payment, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION, find: NAMES_OF_REQUEST,
+      replace: `VALUES (vr.lasting_name('request', c.tenant_id, p_idem_key), /* UNSAFE */
+            vr.lasting_name('request at the processor', c.tenant_id, p_idem_key),`,
+    }],
+    probes: [ASKED_AGAIN_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1254',
+    title: 'Two merchants with the same reference share the names of a request',
+    property: 'What one merchant does says nothing of another one and stops nothing there',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: 'vr.lasting_name(text,uuid,text)',
+      find: 'vr.digest(jsonb_build_array(p_what, p_tenant, p_merchant_ref))', replace: 'vr.digest(jsonb_build_array(p_what, p_merchant_ref)) /* UNSAFE */',
+    }],
+    probes: [{ file: T.intents, test: 'the names of a request follow from the merchant and its reference' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1255',
+    title: 'A player is asked for a payment that the books hold already',
+    property: 'Nobody is asked twice for one payment, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: ACCEPT_COLLECTION, find: `AND n.state = 'DONE' AND z.intent_id IS NULL`, replace: `AND n.state = 'DONE' AND false /* UNSAFE */`,
+    }],
+    probes: [PAID_BEFORE_ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1256',
+    title: 'The merchant is told that a request waits to be sent, and it is paid',
+    property: 'The merchant is told what the books know',
+    foundation: EXPIRED_SCREEN,
+    edits: [{ kind: 'function', fn: ACCEPT_COLLECTION, find: `x.state := 'PAID';`, replace: 'NULL; /* UNSAFE */' }],
+    probes: [PAID_BEFORE_ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1257',
+    title: 'A payment gets its request while two people give it to another one',
+    property: 'What two people have said, no message changes unnoticed',
+    foundation: SAFE_ALLOCATION,
+    edits: [{
+      kind: 'function', fn: ANSWERS_INTENT, find: 'v_answers := (vr.lock_collection(o.tenant_id, p_collection)).intent_id;', replace: 'NULL; /* UNSAFE */',
+    }],
+    probes: [GIVEN_AWAY_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1258',
+    title: 'The merchant cannot repeat a request while two people give its payment to another one',
+    property: 'What two people decide about one request stops no other',
+    foundation: SAFE_ALLOCATION,
+    edits: [{ kind: 'function', fn: ACCEPT_COLLECTION, find: 'IF v_told THEN', replace: 'IF false /* UNSAFE */ THEN' }],
+    probes: [GIVEN_AWAY_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1259',
+    title: 'A payout gets other names after a restore',
+    property: 'Nobody is paid twice, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: CREATE_ORDER,
+      find: `vr.lasting_name('instruction', p_tenant, p_merchant_ref),
+                              vr.lasting_name('payment at the processor', p_tenant, p_merchant_ref), p_direction,`,
+      replace: 'gen_random_uuid(), gen_random_uuid(), p_direction, /* UNSAFE: the names of 0003 */',
+    }],
+    probes: [PAYOUT_ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1260',
+    title: 'After a restore the processor knows a payout under another name than these books',
+    property: 'Nobody is paid twice, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: CREATE_ORDER, find: `vr.lasting_name('payment at the processor', p_tenant, p_merchant_ref)`,
+      replace: 'gen_random_uuid() /* UNSAFE */',
+    }],
+    probes: [PAYOUT_ASKED_AGAIN],
+    expect: 'killed',
+  },
+  {
+    id: 'U1261',
+    title: 'What the processor says against two people counts as known when it arrives',
+    property: 'Whoever contradicts the books waits until somebody has looked into it, whatever a restore has lost',
+    foundation: MANUAL_MATCH,
+    edits: [{
+      kind: 'function', fn: 'vr.books_say_so(vr.observation)', find: 'AND z.intent_id IS DISTINCT FROM i.intent_id',
+      replace: 'AND false /* UNSAFE */',
+    }],
+    probes: [{ file: T.matched, test: 'two people give a payment to another request while the merchant repeats' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1262',
+    title: 'After a restore the name of a debit does not find the payment that the merchant repeated',
+    property: 'Whoever has a name of a payment finds it, whatever a restore has lost',
+    foundation: PAGES,
+    edits: [{
+      kind: 'function', fn: FOUND_BY_NAME,
+      find: `WHERE y.perimeter_id = m.perimeter_id AND y.provider_execution_id = m.payment OFFSET 0`,
+      replace: `WHERE y.instruction_id = (SELECT e.instruction_id FROM vr.external_movement e /* UNSAFE */
+                                         WHERE e.perimeter_id = m.perimeter_id AND e.movement_ref = p_name) OFFSET 0`,
+    }],
+    probes: [{ file: T.processor, test: 'the books heard of the debit before the merchant repeats the payout' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1263',
+    title: 'The lines of a settlement get other names when it is committed once more after a restore',
+    property: 'What leaves the account keeps its name, whatever a restore has lost',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: COMMIT_SETTLEMENT, find: `vr.lasting_name('settlement line', c.tenant_id, b.batch_id || ':' || i)`,
+      replace: 'gen_random_uuid() /* UNSAFE: the names of 0024 */',
+    }],
+    probes: [{ file: T.settlementReceipts, test: 'a settlement that operations commits once more, after a restore that nobody declared' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1264',
+    title: 'After a restore the merchant is told of a payment of a player as of another one',
+    property: 'What a merchant was told of has the same name after a restore',
+    foundation: NO_NEW_IDENTITY,
+    edits: [{
+      kind: 'function', fn: RECOGNIZE_COLLECTION,
+      find: `vr.lasting_name('payment of a player', o.tenant_id, o.perimeter_id || ':' || o.movement_ref)`,
+      replace: 'gen_random_uuid() /* UNSAFE: the names of 0003 */',
+    }],
+    probes: [ASKED_AGAIN_AFTER_RESTORE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1265',
+    title: 'Nobody holds the notes against the books before a payment is asked for',
+    property: 'Books that lack what has left permit nothing more',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'const lost = await objection(k, store, account, undefined, attempts);',
+      replace: 'const lost: string | null = null; /* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1266',
+    title: 'A permission holds whatever books answer by now',
+    property: 'What the books do not know as permitted does not leave',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'const why = await objection(k, store, account, { kind: as.kind, id, epoch: as.epoch }, attempts);',
+      replace: 'const why: string | null = null; /* UNSAFE */',
+    }],
+    probes: [{ file: T.restored, test: 'a standby takes over that does not know of the permission for a payment' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1267',
+    title: 'The sender shows what has left, and not what is about to',
+    property: 'What the books do not know as permitted does not leave',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'const why = await objection(k, store, account, { kind: as.kind, id, epoch: as.epoch }, attempts);',
+      replace: 'const why = await objection(k, store, account, undefined, attempts); /* UNSAFE */',
+    }],
+    probes: [{ file: T.restored, test: 'a standby takes over that does not know of the permission for a request to a player' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1268',
+    title: 'A permission from before a recovery is still one',
+    property: 'After the beginning of a recovery nothing leaves that was permitted before',
+    foundation: STALE_PROCESS,
+    edits: [{
+      kind: 'source', file: SENDER,
+      find: `else if (about && about.epoch !== books.authority_epoch) why = 'a recovery has begun since the kernel permitted this';`,
+      replace: '// UNSAFE: whenever it was',
+    }],
+    probes: [{ file: T.restored, test: 'a recovery begins after the permission for a payment' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1269',
+    title: 'The kernel does not take the report of a send, and the sender leaves it at that',
+    property: 'A merchant whose books lack what has just left is stopped at once',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'if (left && err instanceof KernelError) await objection(k, store, account, undefined, attempts);',
+      replace: '// UNSAFE: the next send will show it',
+    }],
+    probes: [{ file: T.restored, test: 'it takes over while a payment is on its way' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1270',
+    title: 'The sender shows only what was written down last',
+    property: 'A loss is seen in whatever order the senders write',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'export const LAST_SENDS = 100;', replace: 'export const LAST_SENDS = 1; // UNSAFE',
+    }],
+    probes: [{ file: T.restored, test: 'the one whose payment was committed last writes it down first' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1271',
+    title: 'A payment that the books have not sent counts as sent',
+    property: 'Books know what has left only if they have it as sent',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: 'vr.known_as_sent(uuid,text,uuid)', find: `AND i.state NOT IN ('PREPARED', 'CANCELLED_BEFORE_DISPATCH')`,
+      replace: '/* UNSAFE: it is there */',
+    }],
+    probes: [NOT_SENT_BY_THESE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1272',
+    title: 'A request to a player that the books have not sent counts as sent',
+    property: 'Books know what has left only if they have it as sent',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: 'vr.known_as_sent(uuid,text,uuid)', find: `AND i.state NOT IN ('ACCEPTED', 'CANCELLED', 'NOT_ASKED')`,
+      replace: '/* UNSAFE: it is there */',
+    }],
+    probes: [NOT_SENT_BY_THESE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1273',
+    title: 'A payment of another account counts as one of this account',
+    property: 'The notes of an account are held against the books of this account',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: 'vr.known_as_sent(uuid,text,uuid)', find: 'WHERE i.instruction_id = p_id AND i.perimeter_id = p_perimeter',
+      replace: 'WHERE i.instruction_id = p_id /* UNSAFE: through whichever account */',
+    }],
+    probes: [{ file: T.restored, test: 'through another account of the merchant did not leave through this one' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1274',
+    title: 'What a recovery has made up for is held against the books for ever',
+    property: 'After a recovery a merchant goes on, whatever its old notes say',
+    foundation: ONE_BY_ONE,
+    edits: [{
+      kind: 'function', fn: MADE_UP_FOR, find: 'SELECT CASE p_kind', replace: 'SELECT false AND CASE p_kind /* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1275',
+    title: 'A recovery makes up for a payment whose receipt nobody has seen',
+    property: 'An inventory without a payment that the gateway names is not complete',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: MADE_UP_FOR,
+      find: `WHEN 'PAYMENT' THEN EXISTS (SELECT 1 FROM vr.recovery_receipt x WHERE x.instruction_id = p_id AND x.perimeter_id = p_perimeter)`,
+      replace: `WHEN 'NOBODY ASKS' THEN false /* UNSAFE */`,
+    }],
+    probes: [{ file: T.restored, test: 'the receipts are listed without one that the gateway names' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1276',
+    title: 'The gateway is told what the books lack, and nobody is stopped',
+    property: 'A merchant whose books lack something accepts nothing more',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS, find: 'IF v_changed OR v_new > 0 THEN', replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1277',
+    title: 'A merchant that is paused already keeps its control version when the loss is seen',
+    property: 'Two people resume only what they have looked at',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS, find: 'IF v_changed OR v_new > 0 THEN', replace: 'IF v_changed THEN -- UNSAFE',
+    }],
+    probes: [{ file: T.restored, test: 'a proposal to resume from before the loss was noticed is void' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1278',
+    title: 'Two gateways that see the loss at the same time stop the merchant twice',
+    property: 'What stops a merchant is written once',
+    foundation: STALE_APPROVAL,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS, find: 'SELECT * INTO STRICT t FROM vr.tenant WHERE tenant_id = c.tenant_id FOR UPDATE;',
+      replace: 'SELECT * INTO STRICT t FROM vr.tenant WHERE tenant_id = c.tenant_id; -- UNSAFE',
+    }],
+    probes: [{ file: T.restored, test: 'two senders notice it at the same moment' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1279',
+    title: 'The sender is told the epoch that was read before the recovery began',
+    property: 'After the beginning of a recovery nothing leaves that was permitted before',
+    foundation: STALE_PROCESS,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS, find: 'v_epoch := vr.lock_epoch();', replace: 'PERFORM vr.lock_epoch(); -- UNSAFE: the epoch of before',
+    }],
+    probes: [{ file: T.restored, test: 'a request is shown while a recovery is being declared' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1280',
+    title: 'Two people resume a merchant whose books lack something',
+    property: 'Nothing leaves before what the books lack is known',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: 'vr_api.propose_resume(text,text,integer)', find: 'IF vr.recovery_due(c.tenant_id) THEN', replace: 'IF false THEN -- UNSAFE',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1281',
+    title: 'Any later epoch counts as the recovery',
+    property: 'Only a recovery makes up for what the books lack',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: MADE_UP_FOR, find: 'EXISTS (SELECT 1 FROM vr.recovery r WHERE r.recovery_epoch > p_epoch)',
+      replace: '(SELECT e.current_epoch > p_epoch FROM vr.authority_epoch e) /* UNSAFE */',
+    }],
+    probes: [MAKES_UP],
+    expect: 'killed',
+  },
+  {
+    id: 'U1282',
+    title: 'The merchant is told what became of its payments by books that lack something',
+    property: 'Nobody tells a merchant what books say that are known to lack something',
+    foundation: ONE_BY_ONE,
+    edits: [{
+      kind: 'function', fn: AWAITS_RESUME, find: 'OR vr.recovery_due(t.tenant_id)', replace: '/* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1283',
+    title: 'Until the recovery begins, the money of what may have left can be released',
+    property: 'What was not sent by restored books may have been',
+    foundation: SENT_PERHAPS,
+    edits: [{
+      kind: 'function', fn: 'vr.restored_pending_inventory(bigint)', find: 'OR vr.recovery_due((SELECT vr.rls_tenant()))', replace: '/* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1284',
+    title: 'Until the recovery begins, a debit of a payment that the books lack is one that nobody can explain',
+    property: 'What the processor says of a payment waits for the receipt of this payment',
+    foundation: MISSING_FACTS,
+    edits: [{
+      kind: 'function', fn: 'vr.await_reconstruction(vr.book,vr.observation)', find: 'AND NOT vr.recovery_due(p_book.tenant_id)', replace: '/* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1285',
+    title: 'Until the recovery begins, the merchant withdraws a request that a player may have seen',
+    property: 'A player who may have been asked can still pay',
+    foundation: LATE_PAYMENT,
+    edits: [{
+      kind: 'function', fn: 'vr_api.cancel_collection(uuid)', find: 'OR vr.recovery_due(c.tenant_id) THEN', replace: 'THEN -- UNSAFE',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1286',
+    title: 'A recovery gets the next epoch, although something has left under a later one',
+    property: 'No two epochs of an account have the same number',
+    foundation: STALE_PROCESS,
+    edits: [{
+      kind: 'function', fn: 'vr_api.prov_begin_recovery(text)', find: 'greatest(current_epoch, (SELECT max(l.sent_epoch) FROM vr.lost_send l)) + 1',
+      replace: 'current_epoch + 1 /* UNSAFE */',
+    }],
+    probes: [MAKES_UP],
+    expect: 'killed',
+  },
+  {
+    id: 'U1287',
+    title: 'The queue asks operations to resume a merchant whose books lack something',
+    property: 'The queue names a step that somebody can take',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: WAITING_CASES, find: 'vr.recovery_due((t).tenant_id),', replace: 'false, /* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1288',
+    title: 'Every merchant reads what the books of another one lack',
+    property: 'Each tenant sees and touches only its own rows',
+    edits: [{
+      kind: 'policy', table: 'vr.lost_send', policy: 'tenant_scope', using: 'true',
+    }],
+    probes: [{ file: T.restored, test: 'only the gateway of the merchant shows its notes' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1289',
+    title: 'The receipt of a payment through another account makes up for it',
+    property: 'What an account lacks is found among its own receipts',
+    foundation: EVERY_POSITION,
+    edits: [{
+      kind: 'function', fn: MADE_UP_FOR, find: 'WHERE x.instruction_id = p_id AND x.perimeter_id = p_perimeter)',
+      replace: 'WHERE x.instruction_id = p_id) /* UNSAFE: through whichever account */',
+    }],
+    probes: [MAKES_UP],
+    expect: 'killed',
+  },
+  {
+    id: 'U1290',
+    title: 'The queue asks for another recovery while one is open',
+    property: 'The queue names a step that somebody can take',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: WAITING_CASES, find: '(1, EXISTS (SELECT 1 FROM vr.recovery r WHERE r.completed_at IS NULL),',
+      replace: '(5 /* UNSAFE */, EXISTS (SELECT 1 FROM vr.recovery r WHERE r.completed_at IS NULL),',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1291',
+    title: 'Nobody is told what is missing in the inventory before it is completed',
+    property: 'Whoever completes an inventory knows what the gateway names and no receipt does',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: WAITING_CASES, find: '(SELECT count(*) FROM vr.sends_missing((t).tenant_id))', replace: '0 /* UNSAFE */',
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1292',
+    title: 'What a merchant had lost once is looked at again for each of its payments',
+    property: 'What a command reads does not grow with what is over',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: 'vr.recovery_due(uuid)', find: `WHEN 'PAUSED' THEN EXISTS (SELECT 1 FROM vr.sends_missing(p_tenant)) ELSE false END`,
+      replace: `WHEN 'NEVER' THEN false ELSE EXISTS (SELECT 1 FROM vr.sends_missing(p_tenant)) END /* UNSAFE */`,
+    }],
+    probes: [MANY_RECEIPTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1293',
+    title: 'The receipt of a payment is looked for among all receipts',
+    property: 'What a command reads does not grow with what was lost beside it',
+    foundation: NOT_IN_TIME,
+    edits: [{ kind: 'index', index: 'vr.recovery_receipt_payment' }],
+    probes: [MANY_RECEIPTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1294',
+    title: 'Books that were told of a request afterwards count as whole',
+    property: 'Only a recovery makes up for what the books lack',
+    foundation: RESTORED_MONEY,
+    edits: [{
+      kind: 'function', fn: 'vr.sends_missing(uuid)', find: 'WHERE l.tenant_id = p_tenant AND NOT',
+      replace: 'WHERE l.tenant_id = p_tenant AND NOT vr.known_as_sent(l.perimeter_id, l.kind, l.subject_id) /* UNSAFE */ AND NOT',
+    }],
+    probes: [{ file: T.restored, test: 'a proposal to resume from before the loss was noticed is void' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1295',
+    title: 'The kernel does not ask for what left before the last hundred sends',
+    property: 'After a recovery everything that was lost is held against the books, however much it was',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS,
+      find: `NOT EXISTS (SELECT 1 FROM vr.sends_lost(p_perimeter_id, p_sends)) THEN
+    RETURN jsonb_build_object('known', true, 'show_earlier', v_earlier,`,
+      replace: `NOT EXISTS (SELECT 1 FROM vr.sends_lost(p_perimeter_id, p_sends)) THEN
+    RETURN jsonb_build_object('known', true, 'show_earlier', false, /* UNSAFE */`,
+    }],
+    probes: [FURTHER_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1296',
+    title: 'The sender shows the last hundred sends and leaves it at that',
+    property: 'After a recovery everything that was lost is held against the books, however much it was',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'if (about || !books.show_earlier || left.length < LAST_SENDS) return why;', replace: 'return why; // UNSAFE',
+    }],
+    probes: [FURTHER_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1297',
+    title: 'The sender stops at the first hundred of which something is missing',
+    property: 'Whoever completes an inventory knows what the gateway names and no receipt does',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'source', file: SENDER, find: 'if (about || !books.show_earlier || left.length < LAST_SENDS) return why;',
+      replace: 'if (about || !books.known /* UNSAFE */ || !books.show_earlier || left.length < LAST_SENDS) return why;',
+    }],
+    probes: [FURTHER_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1298',
+    title: 'Books that a receipt has told of a payment count as those that have sent it',
+    property: 'After a recovery everything that was lost is held against the books, however much it was',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: HANDED_OUT, find: `EXISTS (SELECT 1 FROM vr.send_authorization a JOIN vr.execution_instruction i USING (instruction_id)
+                                 WHERE a.instruction_id = p_id AND i.perimeter_id = p_perimeter)`,
+      replace: 'vr.known_as_sent(p_perimeter, p_kind, p_id) /* UNSAFE */',
+    }],
+    probes: [{ file: T.restored, test: 'the receipts are listed without one that the gateway names' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1299',
+    title: 'Books that the gateway has told of a request afterwards count as those that have sent it',
+    property: 'After a recovery everything that was lost is held against the books, however much it was',
+    foundation: UNKNOWN_EXPOSURE,
+    edits: [{
+      kind: 'function', fn: HANDED_OUT, find: `EXISTS (SELECT 1 FROM vr.collection_send s JOIN vr.collection_intent i USING (intent_id)
+                  WHERE s.intent_id = p_id AND i.perimeter_id = p_perimeter)`,
+      replace: 'vr.known_as_sent(p_perimeter, p_kind, p_id) /* UNSAFE */',
+    }],
+    probes: [{ file: T.restored, test: 'a proposal to resume from before the loss was noticed is void' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1300',
+    title: 'What was handed out through another account counts for this one',
+    property: 'The notes of an account are held against the books of this account',
+    foundation: POTENTIALLY_SENT,
+    edits: [{
+      kind: 'function', fn: HANDED_OUT, find: 'WHERE a.instruction_id = p_id AND i.perimeter_id = p_perimeter)',
+      replace: 'WHERE a.instruction_id = p_id) /* UNSAFE: through whichever account */',
+    }],
+    probes: [{ file: T.restored, test: 'through another account of the merchant did not leave through this one' }],
+    expect: 'killed',
+  },
+  {
+    id: 'U1301',
+    title: 'The queue reads all that was lost again for each payment that waits',
+    property: 'What a command reads does not grow with what was lost beside it',
+    foundation: NOT_IN_TIME,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS, find: `e.due OR ${OPEN_SINCE} AS inventory`,
+      replace: 'vr.restored_pending_inventory(i.authorization_epoch) /* UNSAFE: as in 0060 */ AS inventory',
+    }],
+    probes: [MANY_RECEIPTS],
+    expect: 'killed',
+  },
+  {
+    id: 'U1302',
+    title: 'Until the recovery begins, the queue leaves it to the gateway to send what may have left',
+    property: 'The queue names a step that somebody can take',
+    foundation: NEXT_STEP,
+    edits: [{
+      kind: 'function', fn: WAITING_PAYMENTS, find: `e.due OR ${OPEN_SINCE} AS inventory`, replace: `${OPEN_SINCE} /* UNSAFE */ AS inventory`,
+    }],
+    probes: [NOTHING_MORE_LEAVES],
+    expect: 'killed',
+  },
+  {
+    id: 'U1303',
+    title: 'The notes of one gateway can lift the epoch of all merchants as far as they like',
+    property: 'The gateway of one merchant stops nobody else',
+    foundation: STALE_PROCESS,
+    edits: [{
+      kind: 'function', fn: CHECK_SENDS, find: 'IF EXISTS (SELECT 1 FROM jsonb_to_recordset(p_sends) AS x (epoch bigint) WHERE x.epoch > v_epoch + 1000000) THEN',
+      replace: 'IF false THEN -- UNSAFE: whatever a gateway has noted',
+    }],
+    probes: [{ file: T.restored, test: 'only the gateway of the merchant shows its notes' }],
+    expect: 'killed',
+  },
+  // A debit that was heard before its payment came back (0078).
+  {
+    id: 'U1304',
+    title: 'A debit is taken back, and nobody asks about it again',
+    property: 'Money that left is in the books, or its evidence is open',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: "   WHERE x.state <> 'CLOSED' AND x.observation_id IN (SELECT vr.debits_evidence(r, v_taken));",
+      replace: '   WHERE false; -- UNSAFE: its evidence stays done',
+    }],
+    probes: [BOOKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1305',
+    title: 'Of a debit that is taken back only the first message is asked about again',
+    property: 'Whichever message proves a debit is heard, also if another one came first',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: 'x.observation_id IN (SELECT vr.debits_evidence(r, v_taken))',
+      replace: 'x.observation_id IN (/* UNSAFE */ SELECT w.first_observation_id FROM vr.withdrawn_debit w WHERE w.proposal_id = p_proposal)',
+    }],
+    probes: [BOOKED, STATEMENT_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1306',
+    title: 'What says the same is opened before the debit is taken back, and what came meanwhile is not',
+    property: 'Whichever message proves a debit is heard, also if it comes while the debit is taken back',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: "v_taken text[] := '{}';\nBEGIN\n",
+      replace: "v_taken text[] := '{}';\nBEGIN\n"
+             + "  UPDATE vr.inbox x SET state = 'OPEN', attempts = 0, tried_at = NULL, code = NULL, message = NULL -- UNSAFE: too early\n"
+             + "   WHERE x.state <> 'CLOSED' AND x.observation_id IN (\n"
+             + '           SELECT vr.debits_evidence(r, ARRAY(SELECT u.movement_ref FROM vr.unexplained_debits(r) u)));\n',
+    }, {
+      kind: 'function', fn: TAKE_BACK, find: "   WHERE x.state <> 'CLOSED' AND x.observation_id IN (SELECT vr.debits_evidence(r, v_taken));",
+      replace: '   WHERE false; -- UNSAFE: not once more at the end',
+    }],
+    probes: [STATEMENT_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1307',
+    title: 'A message counts as known although what it repeats is being taken back',
+    property: 'Whichever message proves a debit is heard, also if it comes while the debit is taken back',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: 'vr.follow_observation()', find: '    v_known := FOUND;',
+      replace: '    v_known := true; -- UNSAFE: the books said so a moment ago',
+    }],
+    probes: [STATEMENT_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1308',
+    title: 'Two people lift the stop before the books hold again what was taken back',
+    property: 'Money that left and is not in the ledger keeps its perimeter frozen',
+    foundation: FAIL_CLOSED,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: "    VALUES (m.tenant_id, j.book_id, 'RECOVERY_PENDING_DEBIT', m.first_observation_id, m.amount)",
+      replace: "    SELECT m.tenant_id, j.book_id, 'RECOVERY_PENDING_DEBIT', m.first_observation_id, m.amount WHERE false -- UNSAFE: no incident",
+    }],
+    probes: [BOOKED, STATEMENT_MEANWHILE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1309',
+    title: 'What is disputed again has the key of the journal that was taken back',
+    property: 'Money that left is counted once: a journal that was reversed does not count it',
+    foundation: RECOGNIZE_ONCE,
+    edits: [{
+      kind: 'function', fn: DEBIT_EXCEPTION, find: "THEN ':' || p_observation ELSE '' END;", replace: "THEN /* UNSAFE */ '' ELSE '' END;",
+    }],
+    probes: [BOOKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1310',
+    title: 'An order comes back beside a debit of it that two people have corrected',
+    property: 'What two people have decided stays, and no debit is counted twice',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: MISSING_ORDER,
+      find: 'EXISTS (SELECT 1 FROM vr.debit_correction k WHERE k.perimeter_id = m.perimeter_id AND k.movement_ref = m.movement_ref)',
+      replace: 'false /* UNSAFE: whatever was corrected */',
+    }],
+    probes: [DECIDED_SINCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1311',
+    title: 'An order comes back beside a debit of it that came back itself',
+    property: 'What two people have decided stays, and no debit is counted twice',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: MISSING_ORDER,
+      find: "EXISTS (SELECT 1 FROM vr.payment_reversal x WHERE x.debit_journal_id = m.journal_id AND x.state <> 'REJECTED_EVIDENCE')",
+      replace: 'false /* UNSAFE: whatever came back */',
+    }],
+    probes: [DECIDED_SINCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1312',
+    title: 'A report that finance has rejected keeps an order from coming back',
+    property: 'An account does not stay stopped for a report that nobody could prove',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: MISSING_ORDER, find: "x.debit_journal_id = m.journal_id AND x.state <> 'REJECTED_EVIDENCE')",
+      replace: 'x.debit_journal_id = m.journal_id /* UNSAFE: any report */)',
+    }],
+    probes: [DECIDED_SINCE],
+    expect: 'killed',
+  },
+  {
+    id: 'U1313',
+    title: 'What is taken back is available again, and the deficit that it had left stays',
+    property: 'What comes back covers the deficit first',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: "    v_covers := least(m.amount, coalesce(vr.balance_of(j.book_id, 'X901'), 0));",
+      replace: '    v_covers := 0; -- UNSAFE: the deficit is not looked at',
+    }],
+    probes: [MONEY_BACK],
+    expect: 'killed',
+  },
+  {
+    id: 'U1314',
+    title: 'Only the first of several debits is taken back',
+    property: 'A debit is counted once: its order does not come back beside the exception that already holds it',
+    foundation: 'RB05: "Reconcile every affected funding/obligation position"',
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: '    v_taken := array_append(v_taken, m.movement_ref);\n',
+      replace: '    v_taken := array_append(v_taken, m.movement_ref);\n    EXIT; -- UNSAFE: the others stay\n',
+    }],
+    probes: [BOOKED],
+    expect: 'killed',
+  },
+  {
+    id: 'U1315',
+    title: 'Every unexplained debit of the account is taken back for one payment',
+    property: 'Only what carries the name of the payment is taken back',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: UNEXPLAINED, find: ' AND o.provider_execution_id = r.provider_execution_id', replace: ' /* UNSAFE: whatever its name */',
+    }],
+    probes: [ONLY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1316',
+    title: 'A debit of the same name through another account is taken back',
+    property: 'Only what left through the account of the payment is taken back',
+    foundation: ORIGINAL_KEYS,
+    edits: [{
+      kind: 'function', fn: UNEXPLAINED, find: ' AND o.perimeter_id = r.perimeter_id', replace: ' /* UNSAFE: through whatever account */',
+    }],
+    probes: [ONLY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1317',
+    title: 'Whoever writes the tables can remove a debit',
+    property: 'A movement never changes, and it goes only if it was taken back',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: 'vr.guard_movement()', find: "  IF TG_OP = 'DELETE' AND EXISTS (", replace: "  IF TG_OP = 'DELETE' OR /* UNSAFE */ EXISTS (",
+    }],
+    probes: [ONLY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1318',
+    title: 'Whoever writes the tables can say that a debit was taken back',
+    property: 'What was taken back is reversed, belongs to the payment that came back, and somebody asks about it again',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: 'vr.assert_withdrawn_debit()', find: 'BEGIN\n', replace: 'BEGIN\n  RETURN NULL; -- UNSAFE: nobody looks at it\n',
+    }],
+    probes: [ONLY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1319',
+    title: 'What takes a debit back has the time of the approval',
+    property: 'A linked reversal keeps the time of the event',
+    foundation: LINKED_CORRECTION,
+    edits: [{
+      kind: 'function', fn: TAKE_BACK, find: ', p_occurred_at => j.occurred_at);', replace: '); -- UNSAFE: now',
+    }],
+    probes: [ONLY_ITS_NAME],
+    expect: 'killed',
+  },
+  {
+    id: 'U1320',
+    title: 'A correction that names a journal that was taken back is approved for the one that holds the debit now',
+    property: 'An approval changes only what its two people have seen',
+    foundation: SHOWN,
+    edits: [{
+      kind: 'function', fn: APPROVE_DEBIT, find: '  IF b.corrected_journal_id <> p.target_journal_id THEN',
+      replace: '  IF false THEN -- UNSAFE: whatever holds it now',
+    }],
+    probes: [{ file: T.orderReconstruction, test: 'a correction of it that was proposed before' }],
+    expect: 'killed',
+  },
 ];
 
 const LISTED: UnsafeVariant[] = [...LISTED_TO_0070, ...LISTED_SINCE_0071];
@@ -16457,6 +17755,8 @@ const FENCED: ReadonlyArray<readonly [first: number, what: string, approve: stri
   [344, 'the correction of a fee', APPROVE_FEE, FEE_DIGEST],
   // The correction of a debit came with 0042.
   [368, 'the correction of a debit', APPROVE_DEBIT, DEBIT_DIGEST],
+  // The match of a payment and a request came with 0075.
+  [1215, 'the match of a payment and a request', APPROVE_MATCH, 'vr.collection_match_digest(vr.approval_proposal)'],
 ];
 
 function fenced(first: number, what: string, approve: string, digest: string): UnsafeVariant[] {
@@ -16514,7 +17814,7 @@ const LAYERED: ReadonlyArray<readonly [id: string, of: string]> = [
   ['U121', 'U09'], ['U122', 'U22'], ['U123', 'U25'], ['U124', 'U31'], ['U125', 'U35'], ['U126', 'U105'],
   ['U127', 'U113'], ['U128', 'U116'], ['U212', 'U211'], ['U241', 'U240'],
   ['U267', 'U266'], ['U277', 'U276'], ['U302', 'U301'],
-  ['U324', 'U323'], ['U348', 'U347'],
+  ['U324', 'U323'], ['U348', 'U347'], ['U1219', 'U1218'],
 ];
 
 function layered(id: string, of: string): UnsafeVariant {

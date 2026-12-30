@@ -23,7 +23,7 @@ import {
   financeFor, merchantWorld, notExecuted, orderFacts, orderState, payout, prefund, proposeReconstruction, proposeResume, proposeUnfreeze,
   provisioner, rejectsWith, row, scalar, sha, stopsAtCommit, uid, waitsForLock, worldIn, type MerchantWorld,
 } from './harness.ts';
-import { agrees, ask, asks, dispatched, hear, link, outcomes, pay, said, statement, wants, workerOf, type Link } from './link.ts';
+import { agrees, ask, asks, dispatched, hear, link, on, outcomes, pay, recovers, said, statement, wants, type Link } from './link.ts';
 import { Reads } from './reads.ts';
 
 const REASON = 'the books do not know what has left: the database was restored';
@@ -49,26 +49,11 @@ const turn = async (w: MerchantWorld): Promise<string> => {
   const i = (await items(w)).find((x) => x.queue === 'STOPPED' && x.subject_type === 'tenant');
   return i ? `${i.owner} ${i.next_action} ${i.facts.lost_sends}` : 'nobody';
 };
-/** A recovery whose receipt store has listed these receipts. */
-const recovers = async (prov: Kernel, w: MerchantWorld, ...receipts: Receipt[]): Promise<{ epoch: number; outcomes: string[] }> => {
-  const { recovery_id, recovery_epoch } = await prov.call<{ recovery_id: string; recovery_epoch: number }>('prov_begin_recovery', ['the primary was lost']);
-  const told: string[] = [];
-  for (const x of receipts) {
-    told.push((await w.recon.call<{ outcome: string }>('reconstruct_dispatch', Object.fromEntries(Object.entries(x).map(([k, v]) => [`p_${k}`, v])))).outcome);
-  }
-  await prov.call('prov_complete_recovery_inventory', [recovery_id, receipts.length]);
-  return { epoch: Number(recovery_epoch), outcomes: told };
-};
 /** The receipt of a payment that these books have never heard of. */
 const receiptOf = (w: MerchantWorld, instruction_id: string): Receipt => ({
   receipt_ref: `receipt:${instruction_id}`, perimeter_id: w.perimeter, order_id: crypto.randomUUID(), instruction_id,
   provider_execution_id: crypto.randomUUID(), amount: '100', payload_digest: sha(instruction_id), authorization_epoch: '1',
 });
-/** The same account on the books of another database, at which the processor and the notes are what they were. */
-const on = async (c: Link, database: string): Promise<Link> => {
-  const w = await worldIn(c.w, database);
-  return { ...c, w, db: adminFor(database), worker: workerOf(w, c.processor.account) };
-};
 /** The address at which a sender reaches the kernel. Other books can begin to answer there. */
 const address = (c: Link): { c: Link; leadsTo(other: Link): void } => {
   let now = c.w.gateway;

@@ -29,6 +29,10 @@
 // Two senders of one payment may share the notes, and with them a key and the kernel's answer. The one that marks
 // the key sends; the other one does not.
 //
+// A payment that the kernel does not hand out any more is closed (closeSends, 0079): first in the notes, and then nobody can mark one of
+// its keys, also not whoever has the kernel's answer already. What the notes know then goes to the kernel: whether something of it
+// may still arrive.
+//
 // Nothing here says that a payment was executed or not, or that a player has paid. That is evidence (evidence.ts).
 
 import { randomUUID } from 'node:crypto';
@@ -49,13 +53,20 @@ export interface Receipt {
 }
 
 /** The last key that was written down for something. `used`: a request may have left under it. `left`: one may have left under it or under
- *  one before it. */
-export interface LastKey { key: string; used: boolean; left: boolean }
+ *  one before it. `closed`: nothing leaves any more, neither under a key of it nor under another one. */
+export interface LastKey { key: string; used: boolean; left: boolean; closed: boolean }
+
+/** A key of a payment that is closed. `arrives`: a request has left under it, and the processor has not said that it does not take it. */
+export interface ClosedKey { key: string; arrives: boolean }
 
 /** What is written down with a key that is used: through which account this leaves, what it is, and under which authority epoch it was handed out. */
 export interface SentAs { perimeter_id: string; kind: 'PAYMENT' | 'REQUEST'; epoch: string }
 /** What has left, by the notes: the instruction of a payment, or a request to a player. */
 export interface Left { kind: SentAs['kind']; id: string; epoch: string }
+
+/** So many keys the kernel takes at a time. If a payment has more, the first ones are not named, and count as keys under which a request may
+ *  still arrive. */
+export const CLOSED_KEYS = 1000;
 
 /** So many sends are held against the books at a time, which is as many as the kernel takes: more than ever wait side by side for its answer or to
  *  be written down. Whatever was committed last is among the last ones then, also if others were written down after it. And books that have
@@ -70,12 +81,18 @@ export interface DispatchStore {
   /** Keeps a receipt. The same one again changes nothing. */
   keep(receipt: Receipt): Promise<void>;
   lastKey(id: string): Promise<LastKey | null>;
-  /** Writes a new key behind the last one that the sender has seen. False, and nothing is written, if there is another by now. */
+  /** Writes a new key behind the last one that the sender has seen. False, and nothing is written, if there is another by now, or if all are
+   *  closed. */
   writeKey(id: string, key: string, last: string | null): Promise<boolean>;
   /** Marks a key as used, and with the first one of a payment or a request that this has left through the account. If that takes two steps the
    *  mark comes last: after a crash between them what is marked already would be sent later under another key, and have no place among what has
-   *  left. False if the key was marked already: the request of another sender may have left. */
+   *  left. False if the key was marked already, because the request of another sender may have left, and false if it is closed. */
   useKey(id: string, key: string, as: SentAs): Promise<boolean>;
+  /** Keeps with a key that was used that the processor has said that it does not take this request. */
+  notTaken(id: string, key: string): Promise<void>;
+  /** Closes a payment for good, in one step: from here on no key of it is marked as used and no other one written. Gives all of its keys, in the
+   *  order in which they were written, and the same ones when it is asked again. */
+  closeKeys(id: string): Promise<ClosedKey[]>;
   /** What has left last through an account for the first time, at most so many, without the very last `skip`. What is sent again has its old
    *  place: otherwise the repetitions of a bad hour would hide what the books lack. */
   lastLeft(perimeterId: string, most: number, skip: number): Promise<Left[]>;
@@ -226,12 +243,14 @@ async function go<P extends Handed, S extends string>(way: Way<P, S>, k: Kernel,
       await certain(k, ...way.learn(id), attempts);
       held = await way.read(k, id);
     }
-    if (held.state === 'DISPATCH_COMMITTED' && last?.left) {
-      // An earlier run died after the request may have left. What became of it is not known.
+    if (held.state === 'DISPATCH_COMMITTED' && (last?.left || last?.closed)) {
+      // An earlier run died after the request may have left. What became of it is not known. Or it was closed, and the database was restored
+      // from before that: then the kernel does not hand it out any more once it is in doubt and its time is over.
       await certain(k, way.report, [id, 'UNKNOWN'], attempts);
       held = await way.read(k, id);
     }
     if (![way.unsent, 'DISPATCH_COMMITTED', 'UNKNOWN'].includes(held.state)) return await now(false);
+    if (last?.closed) return { ...await now(false), refused: { code: 'VR412', message: `the sends of this ${way.what} are closed: nothing of it leaves` } };
     const obstacle = await adapter.obstacle(await way.plan(k, id));
     // What was handed out already and has not left is asked for all the same: if its time is over, the kernel says so, and it ends.
     if (obstacle !== null && held.state !== 'DISPATCH_COMMITTED') return await cannot(obstacle);
@@ -239,7 +258,7 @@ async function go<P extends Handed, S extends string>(way: Way<P, S>, k: Kernel,
     if (!last || last.used) {
       const key = `send-${randomUUID()}`;
       if (!await store.writeKey(id, key, last?.key ?? null)) return await now(false);
-      last = { key, used: false, left: last !== null };
+      last = { key, used: false, left: last !== null, closed: false };
       await after('key written');
     }
     const { payload } = await certain<{ payload: P }>(k, held.state === way.unsent ? way.first : way.again, [id, last.key], attempts);
@@ -263,7 +282,9 @@ async function go<P extends Handed, S extends string>(way: Way<P, S>, k: Kernel,
       arrival = 'UNKNOWN';
     }
     await after('submitted');
-    await certain(k, way.report, [id, arrival], attempts);
+    if (arrival === 'NOT_TAKEN') await store.notTaken(id, last.key);
+    // It may have arrived under another key, so it is in doubt all the same.
+    await certain(k, way.report, [id, arrival === 'ACKNOWLEDGED' ? arrival : 'UNKNOWN'], attempts);
     await after('reported');
     return await now(true);
   } catch (err) {
@@ -289,6 +310,20 @@ export async function send(k: Kernel, adapter: Adapter, store: DispatchStore, in
 export async function sendRequest(k: Kernel, adapter: Adapter, store: DispatchStore, intentId: string,
                                   options: SenderOptions = {}): Promise<RequestSent> {
   return { intent_id: intentId, ...await go(REQUEST, k, adapter, store, intentId, options) };
+}
+
+/** Closes a payment that the kernel does not hand out any more: only one that dispatch_work names for CLOSE, because nobody sends it after that.
+ *  If the sender dies in between, or the kernel refuses, it is named again, and the notes say the same. */
+export async function closeSends(k: Kernel, store: DispatchStore, instructionId: string, attempts = ATTEMPTS): Promise<Sent> {
+  const keys = await store.closeKeys(instructionId);
+  const closed = keys.filter((x) => !x.arrives).map((x) => x.key).slice(-CLOSED_KEYS);
+  try {
+    const { state } = await certain<{ state: State }>(k, 'close_sends', [instructionId, closed, keys.length === 0 || keys.some((x) => x.arrives)],
+      attempts);
+    return { instruction_id: instructionId, state, sent: false };
+  } catch (err) {
+    return { instruction_id: instructionId, ...await refused(PAYMENT, k, instructionId, err) };
+  }
 }
 
 /** Ends a request whose time was over before the player was asked. If the notes know of a send, the database was restored from before it: then

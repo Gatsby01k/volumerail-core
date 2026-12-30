@@ -11,9 +11,9 @@
 //
 // Two more are about statements. In one an account has fifteen hundred periods behind it, and a thousand others have statements of
 // the same days, when a statement is compared and when a payment is made. In the other the processor gives the lines of five
-// hundred accounts the same names. In one PostgreSQL last looked at the payments when none was open. And in one eleven hundred payments
+// hundred accounts the same names. In one PostgreSQL last looked at the payments when none was open. In one eleven hundred payments
 // wait for each step of a gateway, which is told of sixteen of them, behind three hundred that it has to wait for. So do the requests to
-// players in another.
+// players in another. And in one there are twice as many in doubt that nobody sends any more.
 
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
@@ -25,13 +25,18 @@ import {
   admin, adminFor, askPlayer, approveBatch, approveResume, approveUnfreeze, askAll, assertComparisons, assertProgress, behindTheTriggers, beneficiary,
   bound, collect, collectionFee, commitBatch, compareStatement, copyDatabase, databaseAt, dbTime, dispatch, dropScratch, executed, executedPayout,
   exportStatement,
-  fee, lowerLimits, merchantWorld, nameless, notExecuted, notificationChannel, observe, openEvidence, payout, PAYOUT_LIMITS, person, prefund,
+  fee, financeFor, hoursPass, integrate, INTEGRATION, lowerLimits, merchantWorld, nameless, notExecuted, notificationChannel, observe, openEvidence, payout,
+  PAYOUT_LIMITS, person, prefund,
   proposeBatch, proposeCollectionCorrection, proposeCollectionMatch, proposeCorrection, proposeDebitCorrection, proposeDestination,
   proposeFeeCorrection, proposeLimits, proposeMatch, proposePaymentReversal, proposeResume, proposeReturn, proposeUnfreeze, provisioner, recognize,
-  recordGroup, releaseEvidence, reportReturn, reportSettlementReturn, saidAgain, scalar, sha, sleep, uid, timeOver, type Accepted, type BookOfWork,
+  recordGroup, releaseEvidence, reportReturn, reportSettlementReturn, resume, saidAgain, scalar, sha, sleep, uid, timeOver, type Accepted, type BookOfWork,
   type Compared, type GatewayWork, type MerchantWorld, type OpenQuestions, type Page, type Proposed, type RequestWork, type StatementLine,
 } from './harness.ts';
 
+/** How long the first statement of a merchant is. */
+const HOURS = 4;
+/** For how many seconds the processor of a merchant that works takes the same request once. The gateway closes what is in doubt for longer. */
+const ONCE = 600;
 /** Rows of one table that one command may read. The big merchant has more in every table that payments fill. */
 const LIMIT = 1_000;
 const FILLED = ['beneficiary_version', 'entry', 'execution_instruction', 'external_movement', 'idempotency', 'journal',
@@ -72,7 +77,7 @@ interface Merchant {
   raises: number;
 }
 
-async function open(database: string): Promise<Merchant> {
+async function open(database: string, resendSeconds?: number): Promise<Merchant> {
   const db = adminFor(database);
   const reads = new Reads();
   // One connection for each login: PostgreSQL keeps a plan after a few calls, and that one is measured as well.
@@ -81,12 +86,13 @@ async function open(database: string): Promise<Merchant> {
     payoutReview: { from: '1000000', newBeneficiaryFrom: '1000000' },
     payoutVelocity: { amount: `1${'0'.repeat(20)}`, count: 1_000_000 },
   });
+  if (resendSeconds !== undefined) await integrate(await provisioner(database), w.processorParty, w.asset, { resendSeconds });
   const login = async (purpose: 'api' | 'finance', name: string): Promise<Kernel> =>
     bound(purpose, w.tenant, await person(name, database), reads.options, 1, database);
   const [payer, approver, maker, checker] = await Promise.all(
     [login('api', 'payer'), login('api', 'approver'), login('finance', 'maker'), login('finance', 'checker')]);
   const { channel_id } = await notificationChannel(w.tenant, 'payments', ['order.executed', 'order.reserved'], { database });
-  const from = new Date(Date.now() - 3_600_000).toISOString();
+  const from = new Date(Date.now() - HOURS * 3_600_000).toISOString();
   const m: Merchant = { db, reads, w, payer, approver, maker, checker, destination: '', channel: channel_id, shown: from,
                         balance: '0', raises: 0 };
   const p = await proposeDestination(maker, w.book);
@@ -237,7 +243,7 @@ async function unshown({ w, db }: Merchant): Promise<StatementLine[]> {
       UNION ALL
      SELECT k.name || i.provider_execution_id, k.event_type, k.direction, i.amount::text, i.provider_execution_id::text
        FROM vr.execution_instruction i, (VALUES ('aside-', 'SET_ASIDE', 'DEBIT'), ('back-', 'SET_ASIDE_RETURNED', 'CREDIT')) k (name, event_type, direction)
-      WHERE i.book_id = $2 AND i.state = 'NO_EXECUTION_PROVEN'
+      WHERE i.book_id = $2 AND i.state = 'NO_EXECUTION_PROVEN' AND i.sends_closed_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM vr.statement_line l WHERE l.tenant_id = i.tenant_id AND l.related_ref = i.provider_execution_id::text
                                                            AND l.event_type IN ('SET_ASIDE', 'SET_ASIDE_RETURNED'))
       UNION ALL
@@ -263,6 +269,18 @@ async function show(m: Merchant): Promise<void> {
   m.balance = right.closing;
 }
 
+/** A payment of which nobody hears anything. Its gateway closes it when its time is over, and the processor does not know it. */
+async function neverArrived({ w, db }: Merchant): Promise<Accepted> {
+  const [p, key] = [await payout(w, { amount: '40', feeCap: '2' }), `send-${uid()}`];
+  await w.gateway.call('commit_dispatch', [p.instruction_id, key]);
+  await w.gateway.call('record_dispatch_outcome', [p.instruction_id, 'UNKNOWN']);
+  await hoursPass(w, 1, db, p.instruction_id);
+  await w.gateway.call('close_sends', [p.instruction_id, [key], false]);
+  await w.evidence.call('record_not_found', [w.perimeter, p.provider_execution_id, INTEGRATION, await dbTime(db), sha(key)]);
+  await hoursPass(w, 2, db, p.instruction_id);
+  return p;
+}
+
 /** An hour of a merchant. One payout is not sent in time, one player is not asked in time, and of another one nobody hears anything. */
 async function work(m: Merchant, payments: number): Promise<void> {
   await prefund(m.w, '50');
@@ -276,7 +294,9 @@ async function work(m: Merchant, payments: number): Promise<void> {
   await correct(m);
   await settle(m);
   await hear(m);
+  const never = await neverArrived(m);
   await show(m);
+  assert.equal((await m.w.recon.call<{ outcome: string }>('recognize_not_received', [never.instruction_id])).outcome, 'NOT_EXECUTED');
   await expired;
   const waiting = await m.w.gateway.call<GatewayWork>('dispatch_work', [m.w.perimeter]);
   assert.ok(waiting.payments.some((p) => p.next_action === 'RELEASE_HOLD' && p.instruction_id === late.instruction_id));
@@ -387,18 +407,20 @@ describe('what a command reads', () => {
 
     // Three hundred merchants that have done everything once.
     const begun = await moment(db);
-    const other = await open(name);
+    const other = await open(name, ONCE);
     await work(other, 1);
     const theirs: Span = [begun, await moment(db)];
-    const [big, small] = await Promise.all([open(name), open(name), repeat(db, [theirs], 300)]);
+    const [big, small] = await Promise.all([open(name, ONCE), open(name, ONCE), repeat(db, [theirs], 300)]);
 
-    // One of the big one's hours, five times as busy, and five such hours before it. Meanwhile the small one has its first.
-    const since = await moment(db);
+    // One statement of the big one, five times as busy, and five such statements before it. Meanwhile the small one has its first.
+    const [since, begins] = [await moment(db), big.shown];
     await work(big, 5);
     const span: Span = [since, await moment(db)];
     await Promise.all([work(small, 5), (async () => {
       const busier = await repeat(db, [span], 4, { keep: ['statement', 'statement_comparison'] });
-      await repeat(db, [span, busier], 5, { hours: 1 });
+      // Each of these begins where the one before it ended, so they are complete, as in an account that somebody attends to.
+      const hours = await scalar<number>('SELECT (extract(epoch FROM $1::timestamptz - $2) / 3600)::float8', [big.shown, begins], db);
+      await repeat(db, [span, busier], 5, { hours });
     })()]);
     await db.query('VACUUM ANALYZE'); // as autovacuum would
     for (const table of FILLED) {
@@ -588,7 +610,7 @@ describe('what a command reads', () => {
       FOR t IN SELECT c.oid FROM pg_class c WHERE c.relnamespace = 'vr'::regnamespace AND c.relkind = 'r' LOOP
         EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = off)', t);
       END LOOP; END $$`);
-    const m = await open(name);
+    const m = await open(name, ONCE);
     const since = await moment(db);
     // One player is paid in every hour and nobody hears what became of it, so an acceptance looks at each of these payments.
     const player = await beneficiary(m.w);
@@ -672,9 +694,58 @@ describe('what a command reads', () => {
       assert.deepEqual([last.payments.length, last.more], [37, ['RELEASE_HOLD', 'SEND']]);
     }
     m.reads.counting = false;
+    // Another integration is put in force, and later a restore begins another epoch: nobody sends any of those in doubt any more.
+    const closes = async (more: string[]): Promise<void> => {
+      m.reads.counting = true;
+      for (let i = 0; i < 6; i++) {
+        const a = await m.w.gateway.call<GatewayWork>('dispatch_work', [m.w.perimeter]);
+        assert.deepEqual([a.payments.filter((p) => p.next_action === 'CLOSE').length, a.more], [16, more]);
+      }
+      m.reads.counting = false;
+    };
+    // The merchant is stopped, so what was not sent yet is not looked at.
+    const prov = await provisioner(name);
+    await m.w.ops.call('pause_tenant', ['the processor is changed']);
+    await integrate(prov, m.w.processorParty, m.w.asset, { integration: 'another-processor/v1/test-pack' });
+    await closes(['CLOSE', 'RELEASE_HOLD']);
+    const { recovery_id } = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['the primary was lost']);
+    await prov.call('prov_complete_recovery_inventory', [recovery_id, 0]);
+    await closes(['CLOSE', 'RELEASE_HOLD']);
     const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
     t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
     assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [], 'a gateway that is told of sixteen reads them all');
+  });
+
+  test('a gateway does not look at what nobody sends any more: neither at what it has closed, nor at what was in doubt before a restore', async (t) => {
+    const name = await copyDatabase('vr_reads');
+    const db = adminFor(name);
+    const m = await open(name);
+    await prefund(m.w, '100');
+    const since = await moment(db);
+    const [closed, doubt] = [await payout(m.w, { amount: '10' }), await payout(m.w, { amount: '10' })];
+    for (const p of [closed, doubt]) await dispatch(m.w, p.instruction_id, 'UNKNOWN');
+    await hoursPass(m.w, 25, db, closed.instruction_id);
+    await m.w.gateway.call('close_sends', [closed.instruction_id, [], true]);
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    const prov = await provisioner(name);
+    const { recovery_id } = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['the primary was lost']);
+    await prov.call('prov_complete_recovery_inventory', [recovery_id, 0]);
+    // The merchant goes on. Of what is in doubt only this one may go out once more.
+    await resume(m.w, await financeFor(m.w.tenant, name));
+    const again = await payout(m.w, { amount: '10' });
+    await dispatch(m.w, again.instruction_id, 'UNKNOWN');
+    await db.query('VACUUM ANALYZE');
+
+    m.reads.counting = true;
+    for (let i = 0; i < 6; i++) {
+      const { payments, more, closed_by } = await m.w.gateway.call<GatewayWork>('dispatch_work', [m.w.perimeter]);
+      assert.deepEqual([closed_by, payments.length, more], [[], 17, ['CLOSE']]);
+      assert.deepEqual(payments.filter((p) => p.next_action !== 'CLOSE').map((p) => [p.next_action, p.instruction_id]), [['SEND_AGAIN', again.instruction_id]]);
+    }
+    m.reads.counting = false;
+    const most = [...m.reads.most].sort((x, y) => y[1] - x[1]);
+    t.diagnostic(most.slice(0, 5).map(([what, n]) => `${what} ${n}`).join(', '));
+    assert.deepEqual(most.filter(([, n]) => n > LIMIT).map(([what]) => what).sort(), [], 'a gateway looks at everything that nobody sends any more');
   });
 
   test('a worker is told of the oldest questions, and not by looking at all that are open', async (t) => {
@@ -692,11 +763,17 @@ describe('what a command reads', () => {
     await repeat(db, [[first, await moment(db)]], LIMIT + 100);
     const since = await moment(db);
     const [doubt, paid] = [await payout(m.w, { amount: '10' }), await payout(m.w, { amount: '10', feeCap: '5' })];
+    // Of those in doubt it is worth knowing that the processor does not know them: everything else that ends them is on record.
     await dispatch(m.w, doubt.instruction_id, 'UNKNOWN');
+    await hoursPass(m.w, 25, db, doubt.instruction_id);
+    await m.w.gateway.call('close_sends', [doubt.instruction_id, [], true]);
+    await (await provisioner(name)).call('prov_record_revocation', [m.w.perimeter, 'the token was revoked']);
     await dispatch(m.w, paid.instruction_id);
     await executed(m.w, paid.provider_execution_id, '10');
     await collect(m.w, '10', false);
-    await repeat(db, [[since, await moment(db)]], LIMIT + 100);
+    await hoursPass(m.w, 2, db, doubt.instruction_id);
+    await compareStatement(m.w, await exportStatement(m.w, [], { from: new Date(Date.now() - 5 * 86_400_000).toISOString(), db }));
+    await repeat(db, [[since, await moment(db)]], LIMIT + 100, { keep: ['statement', 'statement_comparison', 'revocation'] });
     await db.query('VACUUM ANALYZE');
     const ask = async (o: Record<string, unknown> = {}): Promise<OpenQuestions> =>
       m.w.recon.call('open_questions', { p_perimeter_id: m.w.perimeter, ...o });
@@ -709,6 +786,7 @@ describe('what a command reads', () => {
       for (const o of [{}, behind]) {
         const a = await ask(o);
         assert.deepEqual([a.questions.length, a.more], [300, ['FEE', 'RELEASE', 'RESULT']]);
+        assert.ok(a.questions.every((q) => q.not_found_through === (q.about === 'RESULT' ? INTEGRATION : null)));
       }
     }
     m.reads.counting = false;

@@ -1,10 +1,10 @@
-// How far back a sender shows its notes to the books (0077). What the kernel answers is played here; the real one is asked in
-// tests/postgres/restored-books.test.ts.
+// How far back a sender shows its notes to the books (0077), and what it says of a payment that it closes (0079). What the kernel answers is
+// played here; the real one is asked in tests/postgres/restored-books.test.ts and tests/postgres/never-arrived.test.ts.
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { LAST_SENDS, objection, type DispatchStore, type Left } from '../../modules/execution/sender.ts';
-import type { Kernel } from '../../modules/finance/kernel.ts';
+import { CLOSED_KEYS, closeSends, LAST_SENDS, objection, type ClosedKey, type DispatchStore, type Left } from '../../modules/execution/sender.ts';
+import { KernelError, OutcomeUnknownError, type Kernel } from '../../modules/finance/kernel.ts';
 
 const LOST = 'the books do not know what has left: the database was restored';
 const sent = (n: number): Left => ({ kind: 'PAYMENT', id: String(n), epoch: '1' });
@@ -57,5 +57,51 @@ describe('the notes are shown to the books from the end', () => {
     assert.deepEqual(await asked({ noted: 500, own: 500, missing: [500], about: { ...sent(500), epoch: '2' } }), { shown: ['401-500'], why: LOST });
     assert.deepEqual(await asked({ noted: 0, own: 500, about: sent(500) }),
       { shown: ['500-500'], why: 'a recovery has begun since the kernel permitted this' });
+  });
+});
+
+/** Closes a payment with these keys. The kernel answers with each of these in turn. */
+async function closed(keys: ClosedKey[], ...answers: (object | Error)[]) {
+  const steps: unknown[] = [];
+  const store = { async closeKeys(id: string) { steps.push(`notes ${id}`); return keys; } } as unknown as DispatchStore;
+  const k = {
+    async call(command: string, args: unknown[]) {
+      steps.push([command, ...args]);
+      const answer = answers.shift()!;
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+    pool: { query: async () => ({ rowCount: 1, rows: [{ state: 'EXECUTED' }] }) },
+  } as unknown as Kernel;
+  return { said: await closeSends(k, store, 'p'), steps };
+}
+
+describe('a payment is closed in the notes first, and then the kernel hears what they know', () => {
+  const never = (key: string): ClosedKey => ({ key, arrives: false });
+  const left = (key: string): ClosedKey => ({ key, arrives: true });
+  const UNKNOWN = { state: 'UNKNOWN' };
+
+  test('every key under which nothing can arrive, and whether there is another one; of a payment without a key nobody knows it', async () => {
+    for (const [keys, named, arrives] of [
+      [[never('a'), never('b')], ['a', 'b'], false], [[never('a'), left('b')], ['a'], true], [[left('a'), never('b')], ['b'], true],
+      [[left('a')], [], true], [[], [], true]] as const) {
+      assert.deepEqual(await closed([...keys], UNKNOWN), { said: { instruction_id: 'p', state: 'UNKNOWN', sent: false },
+                                                           steps: ['notes p', ['close_sends', 'p', named, arrives]] });
+    }
+  });
+
+  test('the kernel takes so many keys at a time: the first ones are left out, and count as others under which something has left', async () => {
+    const { steps } = await closed(Array.from({ length: CLOSED_KEYS + 2 }, (_, n) => never(String(n))), UNKNOWN);
+    const [, , named] = steps[1] as [string, string, string[]];
+    assert.deepEqual([named.length, named[0], named.at(-1)], [CLOSED_KEYS, '2', String(CLOSED_KEYS + 1)]);
+  });
+
+  test('an answer that is lost is asked for again, and what the kernel refuses is told with its state', async () => {
+    const said = ['close_sends', 'p', ['a'], false];
+    const lost = await closed([never('a')], new OutcomeUnknownError('close_sends'), UNKNOWN);
+    assert.deepEqual([lost.steps, lost.said.state], [['notes p', said, said], 'UNKNOWN']);
+    const no = await closed([never('a')], new KernelError('close_sends', 'VR412', 'not yet'));
+    assert.deepEqual(no.said, { instruction_id: 'p', state: 'EXECUTED', sent: false, refused: { code: 'VR412', message: 'close_sends: VR412 not yet' } });
+    await assert.rejects(closed([never('a')], new KernelError('close_sends', 'VR403', 'no')), /VR403/);
   });
 });

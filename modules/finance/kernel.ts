@@ -21,17 +21,17 @@ export const COMMANDS = [
   'collection_status', 'settlement_status', 'merchant_payments', 'find_payments',
   'accept_collection', 'cancel_collection', 'collection_intent_status', 'payment_figures',
   // gateway
-  'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold', 'dispatch_work',
+  'commit_dispatch', 'authorize_send', 'record_dispatch_outcome', 'expire_hold', 'dispatch_work', 'close_sends',
   'dispatch_collection', 'record_collection_outcome', 'expire_collection', 'collection_work', 'check_sends',
   // evidence
-  'record_observation', 'record_observations', 'record_statement',
+  'record_observation', 'record_observations', 'record_statement', 'record_not_found',
   // reconciliation
   'recognize_prefund', 'recognize_collection', 'release_collection', 'recognize_collection_fee',
   'recognize_execution', 'recognize_no_execution', 'recognize_fee', 'register_bank_receipt', 'allocate_receipt',
   'reconstruct_dispatch', 'reconstruct_settlement', 'claim_notifications', 'report_notification',
   'report_payment_reversal', 'report_settlement_reversal', 'compare_statement', 'check_statement_coverage', 'check_overdue_work',
   'announce_late_work',
-  'recognize_observation', 'open_questions', 'open_observations',
+  'recognize_observation', 'open_questions', 'open_observations', 'recognize_not_received',
   // operations
   'pause_tenant', 'commit_settlement', 'apply_freeze', 'revoke_settlement_destination', 'propose_resume',
   'propose_unfreeze', 'propose_payout_limits', 'lower_payout_limits', 'disable_notification_channel',
@@ -54,7 +54,7 @@ export const COMMANDS = [
   'prov_create_perimeter', 'prov_create_servicing_book', 'prov_create_corporate_book', 'prov_advance_epoch',
   'prov_begin_recovery', 'prov_complete_recovery_inventory',
   'prov_grant_party_role', 'prov_revoke_party_role', 'prov_create_notification_channel',
-  'prov_record_integration', 'prov_retire_integration',
+  'prov_record_integration', 'prov_retire_integration', 'prov_record_revocation',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 const KNOWN = new Set<string>(COMMANDS);

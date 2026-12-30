@@ -1,4 +1,4 @@
-// What waits for a gateway (0068). The kernel always said of one payment whether it may go out. Now it says which ones wait, and with
+// What waits for a gateway (0068, 0079). The kernel always said of one payment whether it may go out. Now it says which ones wait, and with
 // which command. After every story of this repository the list is held against those commands, payment by payment (assertGatewayWork).
 // Here are the stories of the list itself: what is in it and when, in which order, and what it says of an account that is closed.
 
@@ -7,7 +7,7 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import {
   adminFor, admin, anotherAccount, apiKey, assertBookIntegrity, assertGatewayWork, behindTheTriggers, copyDatabase, dispatch, dropDatabase,
-  financeFor, integrate, merchantWorld, payout, person, prefund, provisioner, rejectsWith, resume, scalar, uid,
+  financeFor, hoursPass, integrate, INTEGRATION, merchantWorld, payout, person, prefund, provisioner, rejectsWith, resume, scalar, uid,
   type Accepted, type GatewayWork, type MerchantWorld,
 } from './harness.ts';
 
@@ -29,6 +29,8 @@ const send = (w: MerchantWorld, p: Accepted, command: 'commit_dispatch' | 'autho
   w.gateway.call<{ exchange: number }>(command, [p.instruction_id, `send-${uid()}`]);
 const reported = (w: MerchantWorld, p: Accepted, outcome: 'ACKNOWLEDGED' | 'UNKNOWN') =>
   w.gateway.call('record_dispatch_outcome', [p.instruction_id, outcome]);
+/** The gateway has closed the keys of a payment, and a request may still arrive (never-arrived.test.ts). */
+const closed = (w: MerchantWorld, p: Accepted) => w.gateway.call('close_sends', [p.instruction_id, [], true]);
 /** The hold of a payment ended this long ago. */
 const over = (p: Accepted, seconds = 1, db = admin) => behindTheTriggers(
   'UPDATE vr.reservation SET expires_at = clock_timestamp() - make_interval(secs => $2) WHERE order_id = $1', [p.order_id, seconds], db);
@@ -130,24 +132,70 @@ describe('what waits for a gateway', { concurrency: 8 }, () => {
     assert.deepEqual(steps(await work(w, { left: 0 }), made), all.slice(2));
   });
 
-  test('a payment in doubt goes out again only while the processor takes the same request once; after that evidence decides', async () => {
+  test('a payment in doubt goes out again only while the processor takes the same request once; after that the gateway closes it, and evidence '
+     + 'decides', async () => {
     const w = await merchantWorld();
     const known = async (answer: string, resendSeconds: number | null) =>
       integrate(await provisioner(), w.processorParty, w.asset, { answers: { SAME_REQUEST_ONCE: answer }, resendSeconds });
     await prefund(w, '1000');
     const p = await payout(w, { amount: '100' });
     await dispatch(w, p.instruction_id, 'UNKNOWN');
+    const close = { instruction_id: p.instruction_id, provider_execution_id: p.provider_execution_id, next_action: 'CLOSE', until: null };
     for (const answer of ['NO', 'UNKNOWN']) {
       await known(answer, null);
-      assert.deepEqual((await work(w, { left: 0 })).payments, []);
+      assert.deepEqual((await work(w)).payments, [close]);
       await assertGatewayWork(w.book);
     }
     await known('YES', 3600);
     const [again] = (await work(w)).payments;
     assert.deepEqual([again!.next_action, seconds(await handedOut(p), again!.until)], ['SEND_AGAIN', 3600]);
-    await behindTheTriggers(`UPDATE vr.send_authorization SET authorized_at = clock_timestamp() - interval '1 hour' WHERE instruction_id = $1`,
-                            [p.instruction_id]);
-    assert.deepEqual((await work(w)).payments, []);
+    await hoursPass(w, 1);
+    assert.deepEqual((await work(w)).payments, [close]);
+    await closed(w, p);
+    assert.deepEqual((await work(w, { left: 0 })).payments, []);
+    await known('YES', 86_400);
+    assert.deepEqual((await work(w, { left: 0 })).payments, [], 'what was closed is never handed out again, whatever changes');
+    await assertBookIntegrity(w.book);
+  });
+
+  test('a payment that was written for another integration than the one in force is closed as soon as no gateway has it in its hands, whether '
+     + 'it had left or not, and the oldest first', async () => {
+    const w = await merchantWorld();
+    await prefund(w, '1000');
+    const made: Record<string, Accepted> = {};
+    for (const name of ['unsent', 'doubt', 'taken', 'arrived', 'held']) made[name] = await payout(w, { amount: '10' });
+    await w.gateway.call('commit_dispatch', [made.unsent!.instruction_id]);
+    await dispatch(w, made.doubt!.instruction_id, 'UNKNOWN');
+    await send(w, made.taken!);
+    await dispatch(w, made.arrived!.instruction_id, 'ACKNOWLEDGED');
+    const before = ['REPORT taken', 'SEND unsent', 'SEND held', 'SEND_AGAIN doubt'];
+    assert.deepEqual(steps(await work(w, { left: 0 }), made), before);
+    const use = async (integration: string) => integrate(await provisioner(), w.processorParty, w.asset, { integration });
+    await use('another-processor/v2/test-pack');
+    assert.deepEqual(steps(await work(w), made), ['CLOSE doubt'], 'a gateway may still have the others in its hands');
+    const all = ['CLOSE unsent', 'CLOSE doubt', 'CLOSE taken'];
+    assert.deepEqual(steps(await work(w, { left: 0 }), made), all);
+    const some = async (o: Parameters<typeof work>[1]) => { const a = await work(w, { left: 0, ...o }); return [steps(a, made), a.more]; };
+    assert.deepEqual(await some({ limit: 2 }), [all.slice(0, 2), ['CLOSE']]);
+    assert.deepEqual(await some({ limit: 1, leave: [made.unsent!, made.taken!] }), [[all[1]], []]);
+    await assertBookIntegrity(w.book);
+    // Two hours later the last one turns out to be committed after that, by a command that had begun before it and waited for most of an hour.
+    await hoursPass(w, 2);
+    await behindTheTriggers(`UPDATE vr.integration_version SET recorded_at = recorded_at - interval '2 hours' WHERE fund_holder_party_id = $1`,
+      [w.processorParty]);
+    await behindTheTriggers(`UPDATE vr.execution_instruction SET dispatch_committed_at = (
+        SELECT max(v.recorded_at) + interval '59 minutes' FROM vr.integration_version v WHERE v.fund_holder_party_id = $2) WHERE instruction_id = $1`,
+      [made.taken!.instruction_id, w.processorParty]);
+    assert.deepEqual(steps(await work(w), made), all);
+    await assertBookIntegrity(w.book);
+    // None is in force: then nothing that was committed is handed out.
+    await (await provisioner()).call('prov_retire_integration', [w.processorParty, w.asset, 'the contract with this processor ends']);
+    assert.deepEqual(steps(await work(w), made), all);
+    await assertBookIntegrity(w.book);
+    await closed(w, made.unsent!);
+    await closed(w, made.doubt!);
+    await use(INTEGRATION);
+    assert.deepEqual(steps(await work(w, { left: 0 }), made), ['REPORT taken', 'SEND held'], 'the two others stay closed');
     await assertBookIntegrity(w.book);
   });
 
@@ -167,7 +215,7 @@ describe('what waits for a gateway', { concurrency: 8 }, () => {
       assert.equal((await send(w, unsent)).exchange, 1);
       assert.deepEqual(steps(await work(w, { left: 0 }), { unsent, held }), ['REPORT unsent', 'SEND held']);
       await reported(w, unsent, 'UNKNOWN');
-      assert.deepEqual(steps(await work(w, { left: 0 }), { unsent, held }), ['SEND held']);
+      assert.deepEqual(steps(await work(w, { left: 0 }), { unsent, held }), ['CLOSE unsent', 'SEND held']);
       await assertBookIntegrity(w.book);
     });
 
@@ -204,7 +252,8 @@ describe('what waits for a gateway', { concurrency: 8 }, () => {
 });
 
 describe('a gateway after a restore', () => {
-  test('nothing of before goes out, and no hold is given back before the receipts are complete: the lost database may have sent it',
+  test('nothing of before goes out, and what was committed is closed; no hold is given back before the receipts are complete: the lost database '
+     + 'may have sent it',
     async () => {
       const database = await copyDatabase('vr_gateway');
       const db = adminFor(database);
@@ -220,14 +269,18 @@ describe('a gateway after a restore', () => {
         const prov = await provisioner(database);
         const { recovery_id } = await prov.call<{ recovery_id: string }>('prov_begin_recovery', ['primary lost; restored from the last backup']);
         const told = async () => { const a = await work(w, { left: 0 }); return [a.closed_by, steps(a, made)]; };
-        assert.deepEqual(await told(), [['PAUSED'], ['REPORT taken']]);
+        const committed = ['CLOSE unsent', 'CLOSE taken', 'CLOSE doubt'];
+        assert.deepEqual(await told(), [['PAUSED'], committed]);
         await assertBookIntegrity(w.book, db);
+        await closed(w, made.taken!);
         await prov.call('prov_complete_recovery_inventory', [recovery_id, 0]);
-        assert.deepEqual(await told(), [['PAUSED'], ['RELEASE_HOLD late', 'REPORT taken']]);
+        assert.deepEqual(await told(), [['PAUSED'], ['CLOSE unsent', 'CLOSE doubt', 'RELEASE_HOLD late']]);
         await assertBookIntegrity(w.book, db);
         await resume(w, await financeFor(w.tenant, database));
         made.fresh = await payout(w, { amount: '20' });
-        assert.deepEqual(await told(), [[], ['RELEASE_HOLD late', 'REPORT taken', 'SEND fresh']]);
+        assert.deepEqual(await told(), [[], ['CLOSE unsent', 'CLOSE doubt', 'RELEASE_HOLD late', 'SEND fresh']]);
+        for (const p of [made.unsent!, made.doubt!]) await closed(w, p);
+        assert.deepEqual(await told(), [[], ['RELEASE_HOLD late', 'SEND fresh']]);
         await assertBookIntegrity(w.book, db);
       } finally {
         await dropDatabase(database);

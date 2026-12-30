@@ -8,9 +8,9 @@ import { describe, test } from 'node:test';
 import type { Kernel } from '../../modules/finance/kernel.ts';
 import { deliverOnce } from '../../modules/notifications/worker.ts';
 import {
-  admin, approveBatch, approveDestination, askPlayer, bound, compareStatement, correctedPrefund, dispatch, executed, exportStatement,
-  financeFor, IDENTITY_COLUMNS_SQL, merchantWorld, notificationChannel, payout, person, proposeBatch, rejectsWith, reportReturn, resume, scalar, settleBatch,
-  timeOver, uid, type MerchantWorld, type Proposed,
+  admin, approveBatch, approveDestination, askPlayer, bound, compareStatement, correctedPrefund, dbTime, dispatch, executed, exportStatement,
+  financeFor, hoursPass, IDENTITY_COLUMNS_SQL, INTEGRATION, merchantWorld, notificationChannel, payout, person, proposeBatch, provisioner,
+  rejectsWith, reportReturn, resume, scalar, settleBatch, sha, timeOver, uid, type MerchantWorld, type Proposed,
 } from './harness.ts';
 
 const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
@@ -27,13 +27,13 @@ interface Readable { table: string; columns: string[] }
 interface Identity { table: string; column: string }
 
 const NARROWED = ['approval_consumption', 'approval_proposal', 'beneficiary_version', 'collection_intent', 'journal', 'lost_send',
-                  'notification_channel',
-                  'observation', 'payment_reversal', 'payout_limit_change', 'payout_review', 'recovery_receipt', 'send_authorization',
-                  'send_exchange', 'settlement_batch', 'settlement_destination', 'statement', 'statement_comparison'];
+                  'not_found', 'notification_channel', 'observation', 'payment_reversal', 'payout_limit_change', 'payout_review',
+                  'recovery_receipt', 'revocation', 'send_authorization', 'send_exchange', 'settlement_batch', 'settlement_destination',
+                  'statement', 'statement_comparison'];
 /** Service logins read delivery attempts too, which the merchant-facing group does not read at all. */
 const SERVICE_NARROWED = [...NARROWED, 'notification_attempt'].sort();
-/** What else they do not read: why nobody waits any more for the answer of a player (0074). */
-const REASONS: Record<string, string[]> = { collection_intent: ['closed_reason'] };
+/** What else they do not read: why nobody waits any more for the answer of a player (0074), and what shows that credentials were revoked (0079). */
+const REASONS: Record<string, string[]> = { collection_intent: ['closed_reason'], revocation: ['evidence_ref'] };
 
 /** Everything a login can read in the kernel schema, as JSON text per table. */
 async function everythingReadable(k: Kernel): Promise<Map<string, string>> {
@@ -78,7 +78,8 @@ async function identitiesOf(tenant: string): Promise<{ all: Set<string>; recorde
 
 /** A merchant tenant after two people allowlist a destination and correct a prefund, a payout that a
  *  merchant's checker approved goes out through the gateway and one the checker rejected is released, two
- *  people post the part of that payout that came back and one rejects the evidence of another part, two
+ *  people post the part of that payout that came back and one rejects the evidence of another part, a payout that
+ *  the processor does not know waits after its credentials were revoked, two
  *  people approve a settlement batch that operations commits, a finance checker rejects another, a third
  *  finance person cancels one that two people approved, operations revokes the destination, the tenant is
  *  paused and resumed by two people, two people raise the book's payout limits, the notifications worker
@@ -107,6 +108,14 @@ async function busyTenant(): Promise<{ w: MerchantWorld; fin: Awaited<ReturnType
   await fin.checkerB.call('approve_payment_reversal', [returned.proposal_id, returned.payload_digest]);
   const unproven = await reportReturn(w, { ...paid, amount: '40' });
   await fin.checkerB.call('reject_reversal_evidence', [unproven.reversal_id, 'the statement shows no such credit']);
+  const lost = await payout(w, { amount: '100' });
+  await checker.call('approve_payout', [lost.instruction_id, await scalar<string>(
+    'SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1', [lost.instruction_id])]);
+  await dispatch(w, lost.instruction_id, 'UNKNOWN');
+  await hoursPass(w, 25, admin, lost.instruction_id);
+  await w.gateway.call('close_sends', [lost.instruction_id, [], true]);
+  await (await provisioner()).call('prov_record_revocation', [w.perimeter, `ticket-${uid()}`]);
+  await w.evidence.call('record_not_found', [w.perimeter, lost.provider_execution_id, INTEGRATION, await dbTime(), sha('not found')]);
   const refused = await payout(w, { amount: '100' });
   const refusedDigest = await scalar<string>(
     'SELECT payload_digest FROM vr.execution_instruction WHERE instruction_id = $1', [refused.instruction_id]);
